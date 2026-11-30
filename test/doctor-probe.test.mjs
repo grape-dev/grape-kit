@@ -1,6 +1,6 @@
 import { test, after } from 'node:test'
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
+import { spawn } from 'node:child_process'
 import { createServer } from 'node:net'
 import { createServer as createHttpServer } from 'node:http'
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs'
@@ -25,30 +25,42 @@ after(() => {
   for (const h of homes) rmSync(h, { recursive: true, force: true })
 })
 
-/** 隔离 HOME / 凭据通道：GRAPE_HOME 与 GRAPE_AUTH_FILE 显式指向临时目录（win32 上 HOME 不影响 homedir()） */
+/** 隔离 HOME / 凭据通道：GRAPE_HOME 与 GRAPE_AUTH_FILE 显式指向临时目录（win32 上 HOME 不影响 homedir()）。
+ *  ⚠️ 必须异步起子进程：本地 stub server 与用例同进程，spawnSync 会阻塞事件循环 → stub 永不回包（探针假超时）。 */
 function run(args, h, extraEnv = {}) {
-  return spawnSync(process.execPath, [SETUP, ...args], {
-    encoding: 'utf8',
-    cwd: h,
-    env: {
-      ...process.env,
-      HOME: h,
-      GRAPE_HOME: join(h, '.grape'),
-      GRAPE_AUTH_FILE: join(h, 'auth.json'),
-      GRAPE_API_TOKEN: '',
-      GRAPE_API_TOKEN_ONCE: '',
-      GRAPE_CODEARTS_CONFIG: '',
-      GRAPE_OFFICEACE_MANIFEST: '',
-      GRAPE_CODEX_CONFIG: '',
-      GRAPE_OPENCLAW_CONFIG: '',
-      GRAPE_HERMES_CONFIG: '',
-      GRAPE_TRAE_CONFIG: '',
-      HERMES_HOME: '',
-      ATOMCODE_HOME: '',
-      DSH_HOME: '',
-      ...extraEnv,
-    },
-    timeout: 60_000,
+  return new Promise((resolve) => {
+    const p = spawn(process.execPath, [SETUP, ...args], {
+      cwd: h,
+      env: {
+        ...process.env,
+        HOME: h,
+        GRAPE_HOME: join(h, '.grape'),
+        GRAPE_AUTH_FILE: join(h, 'auth.json'),
+        GRAPE_API_TOKEN: '',
+        GRAPE_API_TOKEN_ONCE: '',
+        GRAPE_CODEARTS_CONFIG: '',
+        GRAPE_OFFICEACE_MANIFEST: '',
+        GRAPE_CODEX_CONFIG: '',
+        GRAPE_OPENCLAW_CONFIG: '',
+        GRAPE_HERMES_CONFIG: '',
+        GRAPE_TRAE_CONFIG: '',
+        HERMES_HOME: '',
+        ATOMCODE_HOME: '',
+        DSH_HOME: '',
+        ...extraEnv,
+      },
+    })
+    let stdout = ''
+    let stderr = ''
+    p.stdout.setEncoding('utf8')
+    p.stderr.setEncoding('utf8')
+    p.stdout.on('data', (d) => { stdout += d })
+    p.stderr.on('data', (d) => { stderr += d })
+    const timer = setTimeout(() => p.kill('SIGKILL'), 60_000)
+    p.on('close', (code) => {
+      clearTimeout(timer)
+      resolve({ status: code, stdout, stderr })
+    })
   })
 }
 
@@ -94,7 +106,7 @@ test('doctor --probe：有效 token（200）新增 [ok] 行并显示用户名与
     return jsonReply(200, {})(req, res)
   })
   try {
-    const r = run(['doctor', '--target', 'codex', '--probe'], h, {
+    const r = await run(['doctor', '--target', 'codex', '--probe'], h, {
       GRAPE_BASE_URL: `http://127.0.0.1:${port}`,
       GRAPE_API_TOKEN: TOKEN,
     })
@@ -116,7 +128,7 @@ test('医生汇总模式（裸 doctor --probe）同样带探针且退出码 0（
     return jsonReply(200, {})(req, res)
   })
   try {
-    const r = run(['doctor', '--probe'], h, {
+    const r = await run(['doctor', '--probe'], h, {
       GRAPE_BASE_URL: `http://127.0.0.1:${port}`,
       GRAPE_API_TOKEN: TOKEN,
     })
@@ -134,12 +146,12 @@ test('doctor --probe：失效 token（401）→ [!!] 含 401 / 恢复指引 / en
     return jsonReply(200, {})(req, res)
   })
   try {
-    const r = run(['doctor', '--target', 'codex', '--probe'], h, {
+    const r = await run(['doctor', '--target', 'codex', '--probe'], h, {
       GRAPE_BASE_URL: `http://127.0.0.1:${port}`,
       GRAPE_API_TOKEN: TOKEN,
     })
     assert.equal(r.status, 0, r.stderr)
-    assert.match(r.stdout, /\[!!\] 凭据有效性（GET \/api\/auth\/me）: token 无效或过期（401）：/)
+    assert.match(r.stdout, /\[!!\] 凭据有效性（GET \/api\/auth\/me）: 401 鉴权失败：token 无效或过期：/)
     assert.match(r.stdout, /app\/#account\/profile/, '401 必须带恢复指引（生成/重置 API Key 地址）')
     assert.match(r.stdout, /当前生效档位 ② env GRAPE_API_TOKEN/)
     assert.match(r.stdout, /覆盖 file/, 'env 档命中时提示 env 覆盖了 file 档')
@@ -151,7 +163,7 @@ test('doctor --probe：失效 token（401）→ [!!] 含 401 / 恢复指引 / en
 test('doctor --probe：网络不可达 → [--] note（非凭据结论），与 401 的 [!!] 明确区分', async () => {
   const h = home()
   const port = await closedPort()
-  const r = run(['doctor', '--target', 'codex', '--probe'], h, {
+  const r = await run(['doctor', '--target', 'codex', '--probe'], h, {
     GRAPE_BASE_URL: `http://127.0.0.1:${port}`,
     GRAPE_API_TOKEN: 'grape_fake_probe_net_0004',
   })
@@ -164,7 +176,7 @@ test('doctor --probe：无 token → 维持「未设置（需配置凭据）」�
   const h = home()
   const { srv, port, paths } = await serveStub((req, res) => jsonReply(200, {})(req, res))
   try {
-    const r = run(['doctor', '--probe'], h, { GRAPE_BASE_URL: `http://127.0.0.1:${port}` })
+    const r = await run(['doctor', '--probe'], h, { GRAPE_BASE_URL: `http://127.0.0.1:${port}` })
     assert.equal(r.status, 0, r.stderr)
     assert.match(r.stdout, /未设置（需配置凭据）/, '无 token 时既有 Missing token 文案必须保留')
     assert.doesNotMatch(r.stdout, /凭据有效性/, '无 token 不应新增探针行')
@@ -176,7 +188,7 @@ test('doctor（不带 --probe）：零网络行为不变，stub 收不到任何�
   const h = home()
   const { srv, port, paths } = await serveStub((req, res) => jsonReply(200, {})(req, res))
   try {
-    const r = run(['doctor', '--target', 'codex'], h, {
+    const r = await run(['doctor', '--target', 'codex'], h, {
       GRAPE_BASE_URL: `http://127.0.0.1:${port}`,
       GRAPE_API_TOKEN: 'grape_fake_probe_noprobe_0005',
     })
@@ -196,13 +208,14 @@ test('doctor --probe：file 档失效 token（401）→ 档位标为 ③ file <a
   const authFile = join(h, 'auth.json')
   writeFileSync(authFile, JSON.stringify({ token: TOKEN, base_url: `http://127.0.0.1:${port}` }))
   try {
-    const r = run(['doctor', '--target', 'codex', '--probe'], h, { GRAPE_AUTH_FILE: authFile })
+    const r = await run(['doctor', '--target', 'codex', '--probe'], h, { GRAPE_AUTH_FILE: authFile })
     assert.equal(r.status, 0, r.stderr)
-    assert.match(r.stdout, /\[!!\] 凭据有效性（GET \/api\/auth\/me）: token 无效或过期（401）：/)
-    assert.match(r.stdout, /当前生效档位 ③ file /)
-    assert.ok(r.stdout.includes(authFile), 'file 档应标出 authFile 路径')
-    assert.doesNotMatch(r.stdout, /② env/, 'file 档不得误标 env 档（env 已清空）')
-    assert.doesNotMatch(r.stdout, /覆盖 file/, 'file 档不追加 env 覆盖提示')
+    assert.match(r.stdout, /\[!!\] 凭据有效性（GET \/api\/auth\/me）: 401 鉴权失败：/)
+    const probeLine = r.stdout.split('\n').find((l) => l.includes('凭据有效性')) || ''
+    assert.ok(probeLine.includes('当前生效档位 ③ file '), `file 档应标出档位与 authFile：${probeLine}`)
+    assert.ok(probeLine.includes(authFile), `file 档应标出 authFile 路径：${probeLine}`)
+    assert.ok(!probeLine.includes('② env'), `file 档不得误标 env 档（env 已清空）：${probeLine}`)
+    assert.ok(!probeLine.includes('覆盖 file'), `file 档不追加 env 覆盖提示：${probeLine}`)
     assertNoToken(r, TOKEN)
   } finally { srv.close() }
 })
@@ -214,7 +227,7 @@ test('doctor --probe：服务端 5xx → [--] note（非凭据结论），不误
     return jsonReply(200, {})(req, res)
   })
   try {
-    const r = run(['doctor', '--target', 'codex', '--probe'], h, {
+    const r = await run(['doctor', '--target', 'codex', '--probe'], h, {
       GRAPE_BASE_URL: `http://127.0.0.1:${port}`,
       GRAPE_API_TOKEN: 'grape_fake_probe_5xx_0007',
     })
