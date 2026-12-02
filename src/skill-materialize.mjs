@@ -718,7 +718,21 @@ function ensureTakeoverTokenIgnored(baseDir, tokenRel = TAKEOVER_TOKEN_FILENAME)
   } catch (e) {
     throw new MaterializeError(`无法确认 ${tokenRel} 已被 git 排除（${toReason(e)}），拒绝落盘凭据`)
   }
-  return { is_git: true, excluded: true, exclude_path: excludePath }
+  return { is_git: true, excluded: true, exclude_path: excludePath, rule }
+}
+
+/** 自定义 GRAPE_AUTH_FILE 的中间目录逐段校验：已存在段必须是真实目录（拒符号链接/落盘逃逸） */
+function assertNoSymlinkParents(baseDir, rel) {
+  const segments = String(rel || '').split('/').filter(Boolean)
+  segments.pop()
+  let cur = resolve(baseDir)
+  for (const seg of segments) {
+    cur = join(cur, seg)
+    const st = lstatOrNull(cur)
+    if (!st) break
+    if (st.isSymbolicLink()) throw new MaterializeError(`凭据父目录 "${cur}" 是符号链接，拒绝写入（逃逸防护）`)
+    if (!st.isDirectory()) throw new MaterializeError(`凭据父路径 "${cur}" 已存在且不是目录`)
+  }
 }
 
 /**
@@ -764,6 +778,7 @@ export async function materializeTakeoverToken(token, cwd, options = {}) {
       if (st.isSymbolicLink()) return fail(`凭据文件 "${target}" 是符号链接，拒绝写入（逃逸防护）`)
       if (st.isDirectory()) return fail(`凭据文件 "${target}" 已被同名目录占用`)
     }
+    assertNoSymlinkParents(baseDir, tokenRel)
     let gitIgnore
     try {
       gitIgnore = ensureTakeoverTokenIgnored(baseDir, tokenRel)

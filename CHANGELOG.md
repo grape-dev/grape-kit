@@ -15,7 +15,10 @@
 ### Changed
 
 - **接管落盘收敛为单一实现（#53）**：dev 分支并行落地的 `src/takeover-packaging.mjs`（脚本写 `.grape-takeover/` 扁平目录、token 写纯文本）与 Spec 指定的 `src/skill-materialize.mjs` 重复；本版保留 `skill-materialize.mjs` 一套（脚本目录 0700 / 普通 0600 / exec 0700、subdir 保留、token 为 `{token, base_url}` JSON auth 文件、`.git/info/exclude` 复核），删除重复模块与其测试——纯文本 token 无法被 `GRAPE_AUTH_FILE` 的 JSON 文件通道读取，属不可用实现。同时保留 dev 侧 `renderPipeline` 的「业务状态（阶段/节点态/审核/SRE）」行。
-- **接管凭据路径沿用平台下发**：`materializeTakeoverToken` 接受 `bundle.env.GRAPE_AUTH_FILE`，`{{CWD}}` 按本地 workspace 渲染；仅当解析后仍在工作区内才沿用该路径，上跳/越界路径拒绝并退回 `.grape-takeover-token`。
+- **接管凭据路径沿用平台下发**：`materializeTakeoverToken` 接受 `bundle.env.GRAPE_AUTH_FILE`，`{{CWD}}` 按本地 workspace 渲染；仅当解析后仍在工作区内才沿用该路径，上跳/越界路径拒绝并退回 `.grape-takeover-token`。落盘前逐段校验自定义路径的中间目录，父目录为符号链接时拒绝写入（防凭据被写到工作区外）；渲染的 git 排除规则改用实际落盘相对路径，不再硬编码默认文件名。
+- **接管脚本字符串数组缺 filename 的行为收窄**：`bundle.assets.scripts` 为字符串数组且无 filename/name 时，由早期实现的默认命名改为显式 `status:'failed'` + reason（不猜扩展名、不静默丢弃）。
+- **只读 PR 渲染别名与默认过滤对齐既有工具**：`grape_list_pulls` 未传 `state` 时默认 `open`（不再放大为 `all`）；`grape_list_pulls` / `grape_get_pull` / `grape_get_pull_files` 渲染恢复 `source_branch`/`target_branch`、`mergeable`/`merge_status`、`additions_count`/`deletions_count`/`path` 等旧字段别名。
+- **request-finish 内部会话读取改用只读 `AUTH_ANY`**：洁净工作区仅提供 tko_ 时也能读到会话 `agent_type`，不再静默跳过 coding 产物校验；`required_auth` 指引按实际端点区分（只读 pulls 不再误写为 progress / request-finish）。
 
 
 ## 0.5.3-next.0 (2026-12-02)

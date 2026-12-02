@@ -296,7 +296,8 @@ export function renderPulls(data) {
     { h: '#', v: (r) => r.number ?? r.iid ?? r.id ?? '' },
     { h: '标题', v: (r) => String(r.title ?? '').slice(0, 60) },
     { h: '状态', v: (r) => r.state ?? r.status ?? '' },
-    { h: '分支', v: (r) => `${refOf(r.head) || '?'} → ${refOf(r.base) || '?'}` },
+    { h: '分支', v: (r) => `${refOf(r.head) || r.source_branch || '?'} → ${refOf(r.base) || r.target_branch || '?'}` },
+    { h: '可合', v: (r) => String(r.mergeable ?? r.merge_status ?? '-') },
     { h: '作者', v: (r) => r.user?.login ?? r.author?.login ?? r.user?.name ?? '' },
     { h: '更新', v: (r) => String(r.updated_at ?? r.updatedAt ?? '').slice(0, 16) },
   ])
@@ -307,8 +308,8 @@ export function renderPull(data) {
   if (!data || typeof data !== 'object') return fallbackJson(data)
   const num = data.number ?? data.iid ?? data.id ?? ''
   const lines = [`### PR #${num} ${String(data.title ?? '').slice(0, 80)}`, '']
-  lines.push(`- 状态: ${data.state ?? data.status ?? '-'}`)
-  lines.push(`- 分支: ${refOf(data.head) || '?'} → ${refOf(data.base) || '?'}`)
+  lines.push(`- 状态: ${data.state ?? data.status ?? '-'} · mergeable: ${data.mergeable ?? data.merge_status ?? '-'}`)
+  lines.push(`- 分支: ${refOf(data.head) || data.source_branch || '?'} → ${refOf(data.base) || data.target_branch || '?'}`)
   const author = data.user?.login ?? data.author?.login ?? ''
   if (author) lines.push(`- 作者: ${author}`)
   const url = data.html_url || data.web_url || data.url || ''
@@ -365,10 +366,10 @@ export function renderPullFiles(data) {
     lines.push('', '_（无变更文件）_')
   } else {
     lines.push('', mdTable(files, [
-      { h: '文件', v: (f) => f.filename ?? f.new_path ?? f.old_path ?? '' },
+      { h: '文件', v: (f) => f.filename ?? f.new_path ?? f.old_path ?? f.path ?? '' },
       { h: '状态', v: (f) => f.status ?? '' },
-      { h: '+', v: (f) => f.additions ?? '' },
-      { h: '−', v: (f) => f.deletions ?? '' },
+      { h: '+', v: (f) => f.additions ?? f.additions_count ?? '' },
+      { h: '−', v: (f) => f.deletions ?? f.deletions_count ?? '' },
       { h: 'diff', v: (f) => (patchTextOf(f) ? '有' : '无') },
     ]))
   }

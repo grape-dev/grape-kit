@@ -1036,6 +1036,15 @@ function structuredOf(event) {
   } catch { return {} }
 }
 
+/** 决定事件类型判定：review_pass / reviewed / approved 等变体与 verdictOfEvent 共用同一口径 */
+function reviewTypeVerdict(type) {
+  const t = String(type ?? '').trim().toLowerCase()
+  if (!/^review[._-]/.test(t)) return ''
+  if (/(?:reject|fail)/.test(t)) return 'rejected'
+  if (/(?:pass|approve)/.test(t)) return 'passed'
+  return ''
+}
+
 /**
  * 真正决定事件判据：事件类型为 review_pass / review_reject，或结构化交回含 decision/verdict。
  * a2a_event 派发/进行中（`A2A: → qa`）不是审核决定——即便 agent_type=qa 也不得纳入。
@@ -1043,19 +1052,15 @@ function structuredOf(event) {
 function isReviewDecisionEvent(event) {
   const so = structuredOf(event)
   if (so.decision !== undefined || so.verdict !== undefined) return true
-  const type = String(event?.event_type ?? event?.type ?? '').trim().toLowerCase()
-  return /^review[._-](?:pass|reject)$/.test(type)
+  return reviewTypeVerdict(event?.event_type ?? event?.type) !== ''
 }
 
-/** 判定单条决定事件：结构化 decision/verdict 优先，仅 review_pass/review_reject 类型兜底，都不命中即 unknown */
+/** 判定单条决定事件：结构化 decision/verdict 优先，review_* 类型兜底，都不命中即 unknown */
 function verdictOfEvent(event) {
   const so = structuredOf(event)
   const byField = normalizeVerdict(so.decision ?? so.verdict ?? so.review_status ?? so.status)
   if (byField) return byField
-  const type = String(event?.event_type ?? event?.type ?? '').trim().toLowerCase()
-  if (/review[._-]?(?:reject|fail)/.test(type)) return 'rejected'
-  if (/review[._-]?(?:pass|approve)/.test(type)) return 'passed'
-  return 'unknown'
+  return reviewTypeVerdict(event?.event_type ?? event?.type) || 'unknown'
 }
 
 /**
@@ -2403,7 +2408,7 @@ export const TOOLS = [
           lines.push(`- 接管凭据已落盘: ${tk.path}（权限 ${tk.mode}，GRAPE_AUTH_FILE 已指向该文件）`)
           lines.push('- 用法：`export GRAPE_AUTH_FILE=' + tk.path + '`（子进程/后续会话按该文件读取 tko_；token 明文不在此处回显）。')
           const gi = tk.git_ignore
-          if (gi && gi.is_git) lines.push(`- git 排除: \`/${TAKEOVER_TOKEN_FILENAME}\` 已写入 \`${gi.exclude_path}\` 并 check-ignore 复核通过（不得提交）`)
+          if (gi && gi.is_git) lines.push(`- git 排除: \`${gi.rule || `/${TAKEOVER_TOKEN_FILENAME}`}\` 已写入 \`${gi.exclude_path}\` 并 check-ignore 复核通过（不得提交）`)
         } else {
           lines.push('', `- ⚠️ 接管凭据未能落盘：${tk.reason || '未知原因'}（接管会话仍有效；本次仍可用 env.GRAPE_SESSION_TOKEN 继续）`)
         }
@@ -2612,7 +2617,7 @@ export const TOOLS = [
       const needsSession = !declared || (!workspaceArg && !ASKPASS_REGISTRY.has(String(a.session_id)))
       let session = null
       if (needsSession) {
-        try { session = await api.takeoverGet(a.session_id) } catch { /* 会话不可读：无法证明 coding 时按未声明处理（保持既有行为） */ }
+        try { session = await api.takeoverGet(a.session_id, false, { auth: AUTH_ANY }) } catch { /* 会话不可读：无法证明 coding 时按未声明处理（保持既有行为） */ }
       }
       const sessionAgent = asAgentType((session?.session ?? session ?? {}).agent_type)
       const effective = declared || sessionAgent
@@ -3057,7 +3062,7 @@ export const TOOLS = [
       properties: {
         owner: str('owner'),
         repo: str('repo'),
-        state: str('PR 状态过滤：open / closed / merged / all（默认 all）'),
+        state: str('PR 状态过滤：open / closed / merged / all（默认 open）'),
         page: num('页码（默认 1）'),
         per_page: num('每页条数（默认服务端分页）'),
       },
@@ -3067,7 +3072,7 @@ export const TOOLS = [
       assertRepoSeg(a.owner, a.repo)
       try {
         return await api.listPulls(a.owner, a.repo, {
-          state: a.state || 'all',
+          state: a.state || 'open',
           ...(a.page ? { page: a.page } : {}),
           ...(a.per_page ? { per_page: a.per_page } : {}),
         })
@@ -3085,7 +3090,7 @@ export const TOOLS = [
     description:
       '只读：读单个 PR 详情（状态/分支/链接/合并就绪度 merge_readiness），核查 PR 是否已创建、是否可合、合并被哪一条件挡住时用。' +
       '不要用它评审、批准或合并 PR——本工具只 GET。端点 GET /api/git-repo/{owner}/{repo}/pulls/{number}，scope=session（tk_/tko_）；' +
-      '用户级 grape_ 403 时渲染 required_auth，不要换 token。判据：number 与 html_url 一致即 PR 存在；merge_readiness 三项全 true 才可合（仅信息）。',
+      '用户级 grape_ 403 时渲染 required_auth，不要换 token。判据：number 与 html_url 一致即 PR 存在；合并就绪度以 merge_readiness.ready / verdict 为准（fields 内 mergeable / can_merge_check / approval_reviewers_required_passed 仅作展示），ready=true 或 verdict 为可合状态才可合（仅信息）。',
     schema: {
       type: 'object',
       properties: { owner: str('owner'), repo: str('repo'), number: num('PR 编号') },
@@ -3109,7 +3114,7 @@ export const TOOLS = [
     description:
       '只读：列 PR diff 的文件清单（文件名/状态/增删行/是否含 diff 内容），审查改动面、核对是否漏改文件时用。' +
       '不要用它改文件、评审或合并；本工具只 GET。端点 GET /api/git-repo/{owner}/{repo}/pulls/{number}/files，scope=session（tk_/tko_）。' +
-      '该端点实测一次性返回全部改动文件、且忽略 page/per_page，故本工具不分页；若响应自带 _pagination 则以 changed_files 为权威总数并标注 has_more。' +
+      '该端点一次性返回全部改动文件、不提供分页参数；仅当响应自带 _pagination 时以 changed_files 为权威总数并标注 has_more。' +
       '需要严格分页的全量清单时改用 `grape git-repo pulls files`（CLI 自动翻页并返回 _pagination）。403 渲染 required_auth，不换 token。',
     schema: {
       type: 'object',

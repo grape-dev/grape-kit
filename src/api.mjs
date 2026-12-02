@@ -167,16 +167,22 @@ export function resolveUserCredentials(env = process.env) {
 
 /** required_auth 的行动指引（按身份分别给：会话级去拿 tko_，用户级去配 grape_） */
 function requiredAuthHint(auth, path) {
+  const p = String(path || '').trim()
+  const takeoverWrite = /\/takeover\/sessions\/[^/]+\/(?:progress|request-finish)$|(?:^|\/)(?:progress|request-finish)$/.test(p)
   if (auth === AUTH_SESSION) {
-    return 'progress / request-finish 只接受接管凭据 tko_（会话级 repo_session）。请在接管会话内调用（env.GRAPE_SESSION_TOKEN=tko_…；'
-      + `或让 GRAPE_AUTH_FILE 指向 takeover_start 落盘的 .grape-takeover-token），或用 grape_takeover_start 重开接管取得新 tko_。`
-      + `不会自动改用用户级 grape_（那是 ${path} 之外的 finish 身份）。`
+    if (takeoverWrite) {
+      return `${p} 只接受接管凭据 tko_（会话级 repo_session）。请在接管会话内调用（env.GRAPE_SESSION_TOKEN=tko_…；`
+        + `或让 GRAPE_AUTH_FILE 指向 takeover_start 落盘的 .grape-takeover-token），或用 grape_takeover_start 重开接管取得新 tko_。`
+        + `不会自动改用用户级 grape_（那是 finish 身份）；tko_ 也不得用于 finish。`
+    }
+    return `${p} 需要会话级凭据（tko_ 接管凭据 / tk_ worker 凭据；或让 GRAPE_AUTH_FILE 指向 takeover_start 落盘的 .grape-takeover-token）。`
+      + '用户级 grape_ 调该端点会 403，属预期角色分工；不要换 token 重试，也不要拿 finish/abort 的用户级身份替代。'
   }
   if (auth === AUTH_USER) {
-    return 'status / abort / finish 需要用户级凭据（grape_ API Key 或 Web JWT）。请在有 GRAPE_API_TOKEN / GRAPE_AUTH_FILE / ~/.grape/config.json 的会话执行。'
+    return `${p} 需要用户级凭据（grape_ API Key 或 Web JWT）。请在有 GRAPE_API_TOKEN / GRAPE_AUTH_FILE / ~/.grape/config.json 的会话执行。`
       + '不会自动改用 tko_（tko_ 调 finish 必 403，属角色分工而非权限缺失）。标准路径：request-finish → 用户确认 → 用户级会话 finish。'
   }
-  return '该只读端点需要会话级 tko_（env.GRAPE_SESSION_TOKEN）或用户级 grape_（GRAPE_API_TOKEN / GRAPE_AUTH_FILE / ~/.grape/config.json）；当前两者都未提供。'
+  return `该只读端点 ${p} 需要会话级 tko_（env.GRAPE_SESSION_TOKEN）或用户级 grape_（GRAPE_API_TOKEN / GRAPE_AUTH_FILE / ~/.grape/config.json）；当前两者都未提供。`
 }
 
 /** 缺少/错配身份时的统一错误（message 前缀 required_auth 供渲染与脚本判别） */
@@ -563,7 +569,7 @@ export const api = {
     }),
   getPull: (owner, repo, number, { env } = {}) =>
     apiRequest('GET', `/api/git-repo/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pulls/${encodeURIComponent(String(number ?? '').trim())}`, { auth: AUTH_SESSION, env }),
-  // 实测（#61）：该端点忽略 page/per_page（page=2 首文件不变、恒返全量），故不透传分页参数。
+  // 该端点一次性返回全部改动文件、不提供分页参数，故不透传 page/per_page。
   pullFiles: (owner, repo, number, { env } = {}) =>
     apiRequest('GET', `/api/git-repo/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pulls/${encodeURIComponent(String(number ?? '').trim())}/files`, { auth: AUTH_SESSION, env }),
 
