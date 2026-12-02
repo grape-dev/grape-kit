@@ -150,7 +150,18 @@ export const api = {
   issuePipeline: (owner, repo, number) => apiRequest('GET', `/api/issues/${owner}/${repo}/${number}/pipeline`),
   repoRoadmap: (owner, repo) => apiRequest('GET', `/api/pipeline/${owner}/${repo}`),
 
+  // PR 只读（#53：WorkBuddy 报告缺少 PR / diff 查询）
+  pullsList: (owner, repo, state = 'open') =>
+    apiRequest('GET', `/api/git-repo/${owner}/${repo}/pulls`, { query: { state } }),
+  pullGet: (owner, repo, number) =>
+    apiRequest('GET', `/api/git-repo/${owner}/${repo}/pulls/${number}`),
+  pullFiles: (owner, repo, number) =>
+    apiRequest('GET', `/api/git-repo/${owner}/${repo}/pulls/${number}/files`),
   // issues
+  reviewPass: (owner, repo, number, comment = '') =>
+    apiRequest('POST', `/api/issues/${owner}/${repo}/${number}/review-pass`, { body: comment ? { comment } : {} }),
+  reviewReject: (owner, repo, number, comment = '') =>
+    apiRequest('POST', `/api/issues/${owner}/${repo}/${number}/review-reject`, { body: { comment } }),
   listIssues: (owner, repo, status) => apiRequest('GET', `/api/issues/${owner}/${repo}`, { query: status ? { status } : {} }),
   myIssues: (status) => apiRequest('GET', '/api/issues/mine', { query: status ? { status } : {} }),
   issueDetail: (owner, repo, number) => apiRequest('GET', `/api/issues/${owner}/${repo}/${number}`),

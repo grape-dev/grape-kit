@@ -15,6 +15,7 @@ import * as R from './render.mjs'
 import { hostname } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { api } from './api.mjs'
+import { materializeTakeoverBundle, takeoverMaterializationNote } from './takeover-materialize.mjs'
 
 /** kit 安装根（发布包含 skills/，Node 版接管脚本随 skill 副本分发） */
 const KIT_ROOT = fileURLToPath(new URL('..', import.meta.url)).replace(/[\\/]+$/, '')
@@ -166,6 +167,64 @@ export const TOOLS = [
     render: R.renderIssues,
   },
   {
+    name: 'grape_list_pulls',
+    description: '列出仓库 PR（只读）：状态、head/base、mergeable。用于接管前确认云端是否已开 PR。',
+    schema: {
+      type: 'object',
+      properties: {
+        owner: str('owner'),
+        repo: str('repo'),
+        state: str('状态过滤：open/closed/all（默认 open）'),
+      },
+      required: ['owner', 'repo'],
+    },
+    buildArgs(a) { return ['git-repo', 'pulls', 'list', '--owner', a.owner, '--repo', a.repo, '--state', a.state || 'open'] },
+    async native(a) { return api.pullsList(a.owner, a.repo, a.state || 'open') },
+    render(json) {
+      const rows = Array.isArray(json) ? json : (json?.pulls || json?.items || [])
+      if (!rows.length) return '没有 PR。'
+      return R.mdTable(rows, [
+        { h: '#', v: (r) => r.number ?? r.iid ?? '' },
+        { h: '标题', v: (r) => String(r.title ?? '').slice(0, 60) },
+        { h: 'head → base', v: (r) => `${r.head?.ref ?? r.source_branch ?? '-'} → ${r.base?.ref ?? r.target_branch ?? '-'}` },
+        { h: '状态', v: (r) => r.state ?? '' },
+        { h: 'mergeable', v: (r) => String(r.mergeable ?? r.merge_status ?? '-') },
+      ])
+    },
+  },
+  {
+    name: 'grape_get_pull',
+    description: '读取单个 PR 的详情与 merge readiness（只读，不合并）。',
+    schema: { type: 'object', properties: { ...OWNER_REPO_NUM, number: num('PR 编号') }, required: ['owner', 'repo', 'number'] },
+    buildArgs(a) { return ['git-repo', 'pulls', 'get', '--owner', a.owner, '--repo', a.repo, '--number', String(a.number)] },
+    async native(a) { return api.pullGet(a.owner, a.repo, a.number) },
+    render(json) {
+      if (!json || typeof json !== 'object') return R.fallbackJson(json)
+      const lines = [`### PR #${json.number ?? '-'}`, '', `- 标题: ${json.title ?? '-'}`]
+      lines.push(`- head → base: ${json.head?.ref ?? '-'} → ${json.base?.ref ?? '-'}`)
+      lines.push(`- 状态: ${json.state ?? '-'} · mergeable: ${json.mergeable ?? json.merge_status ?? '-'}`)
+      if (json.body) lines.push('', String(json.body).slice(0, 3000))
+      return lines.join('\n')
+    },
+  },
+  {
+    name: 'grape_get_pull_files',
+    description: '列出 PR 改动文件与增删行数（只读）。用于评审与 QA 证据。',
+    schema: { type: 'object', properties: { ...OWNER_REPO_NUM, number: num('PR 编号') }, required: ['owner', 'repo', 'number'] },
+    buildArgs(a) { return ['git-repo', 'pulls', 'files', '--owner', a.owner, '--repo', a.repo, '--number', String(a.number)] },
+    async native(a) { return api.pullFiles(a.owner, a.repo, a.number) },
+    render(json) {
+      const rows = Array.isArray(json) ? json : (json?.files || json?.items || [])
+      if (!rows.length) return '没有改动文件。'
+      return R.mdTable(rows, [
+        { h: '文件', v: (r) => r.filename ?? r.new_path ?? r.path ?? '' },
+        { h: '+', v: (r) => r.additions ?? r.additions_count ?? '' },
+        { h: '-', v: (r) => r.deletions ?? r.deletions_count ?? '' },
+        { h: '状态', v: (r) => r.status ?? '' },
+      ])
+    },
+  },
+  {
     name: 'grape_get_issue_detail',
     description: '查看 issue 详情（含验收要求正文），开始实现前必读。',
     schema: { type: 'object', properties: OWNER_REPO_NUM, required: ['owner', 'repo', 'number'] },
@@ -303,10 +362,10 @@ export const TOOLS = [
 
   {
     name: 'grape_review_pass',
-    description: '审核通过：对处于 pending_review 的 issue 点审通过（节点放行、流水线继续）。若当前身份权限不足会如实返回 403 与指引。',
+    description: '审核通过：对处于 pending_review 的 issue 点审通过（节点放行、流水线继续）。该动作只允许 tk_ 会话或接管 tko_；用户级 grape_ 会返回 403（不是 405），请改用 takeover/WebUI。',
     schema: { type: 'object', properties: { owner: str('仓库 owner'), repo: str('仓库名'), number: num('issue 编号'), comment: str('审批意见（可选）') }, required: ['owner', 'repo', 'number'] },
     async native(a) {
-      return api.apiRequest('POST', `/api/issues/${a.owner}/${a.repo}/${a.number}/review-pass`, { body: { ...(a.comment ? { comment: a.comment } : {}) } })
+      return api.reviewPass(a.owner, a.repo, a.number, a.comment || '')
     },
     render(json) {
       return json && typeof json === 'object' && !json.detail
@@ -319,7 +378,7 @@ export const TOOLS = [
     description: '审核打回：对 pending_review 的 issue 打回并附意见（打回后按平台规则重派整改）。⚠️ 用户决策层动作：打回前向用户确认。',
     schema: { type: 'object', properties: { owner: str('仓库 owner'), repo: str('仓库名'), number: num('issue 编号'), comment: str('打回意见（必填，说明原因）') }, required: ['owner', 'repo', 'number', 'comment'] },
     async native(a) {
-      return api.apiRequest('POST', `/api/issues/${a.owner}/${a.repo}/${a.number}/review-reject`, { body: { comment: a.comment } })
+      return api.reviewReject(a.owner, a.repo, a.number, a.comment || '')
     },
     render(json) {
       return json && typeof json === 'object' && !json.detail
@@ -650,7 +709,11 @@ export const TOOLS = [
       },
       required: ['owner', 'repo', 'number'],
     },
-    async native(a) { return api.takeoverStart(a.owner, a.repo, a.number, a.agent_type) },
+    async native(a) {
+      const res = await api.takeoverStart(a.owner, a.repo, a.number, a.agent_type)
+      try { res.__materialized = materializeTakeoverBundle(res) } catch (e) { res.__materialize_error = String(e.message || e) }
+      return res
+    },
     render(json) {
       if (!json || typeof json !== 'object') return R.fallbackJson(json)
       if (json.detail) return `接管发起失败：${typeof json.detail === 'string' ? json.detail : JSON.stringify(json.detail)}`
@@ -670,6 +733,13 @@ export const TOOLS = [
       lines.push('- `tko_` 只覆盖 repo_session：可继续该节点工作、回报进度、`request-finish`；**不含 git 凭据注入**，不能直接 push。')
       lines.push('- 本机已有用户级凭据（`grape git` 注入 / 自有 PAT / SSH key）→ 正常 commit & push；洁净机器必须先由用户配置其中一种。')
       lines.push('- 洁净机器回推路径：① 用户在本机配置用户级 PAT 或 SSH key；② `grape git push origin <branch>`（凭据注入通道）；③ 或让用户在其已有凭据的机器上推送同一提交。不要假设 tko_ 能 push。')
+      const materialized = json.__materialized
+      if (materialized) {
+        const note = takeoverMaterializationNote(materialized)
+        if (note) lines.push('', '**落盘结果**', '', note)
+      } else if (json.__materialize_error) {
+        lines.push('', `**落盘失败**: ${json.__materialize_error}`)
+      }
       const bundleScripts = renderBundleScripts(b.assets?.scripts ?? b.scripts, cwd)
       if (bundleScripts) {
         lines.push('', '**接管脚本（平台渲染，路径占位符已本地替换为实际路径）**', '', '```bash', ...bundleScripts, '```')
