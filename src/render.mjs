@@ -148,6 +148,12 @@ export function renderPipeline(data) {
   if (current) verdict += ` · 当前：${current.agent ?? current.tag ?? '?'} ${String(current.status).toLowerCase() === 'takeover' ? '已被本地接管' : '执行中'}`
   lines.push(`│  进度 [${bar}] ${pct}%`)
   lines.push(`└─ ${verdict}${overall}`)
+  const biz = []
+  if (data.issue_stage || data.stage) biz.push(`阶段=${data.issue_stage ?? data.stage}`)
+  if (data.issue_task_status) biz.push(`节点态=${data.issue_task_status}`)
+  if (data.review_status) biz.push(`审核=${data.review_status}`)
+  if (data.sre_result) biz.push(`SRE=${data.sre_result}`)
+  if (biz.length) lines.push(`   业务状态: ${biz.join(' · ')}`)
   // Mermaid 图形（宿主支持则渲染为图，不支持则忽略）
   const mm = ['```mermaid', 'flowchart LR']
   nodes.forEach((n, i) => {

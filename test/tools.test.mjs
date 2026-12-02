@@ -5,14 +5,14 @@ import { tmpdir } from 'node:os'
 import { TOOLS, toolDefs, findTool } from '../src/tools.mjs'
 import * as R from '../src/render.mjs'
 
-test('工具面共 50 个且命名规范', () => {
-  assert.equal(TOOLS.length, 50)
+test('工具面共 53 个且命名规范', () => {
+  assert.equal(TOOLS.length, 53)
   for (const t of TOOLS) {
     assert.match(t.name, /^grape_[a-z_]+$/)
     assert.ok(t.description.length >= 12, `${t.name} 描述过短`)
     assert.equal(t.schema.type, 'object')
   }
-  assert.equal(toolDefs().length, 50)
+  assert.equal(toolDefs().length, 53)
   assert.ok(findTool('grape_trigger_pipeline'))
   assert.equal(findTool('nope'), null)
 })
