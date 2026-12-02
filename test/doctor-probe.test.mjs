@@ -236,3 +236,32 @@ test('doctor --probe：服务端 5xx → [--] note（非凭据结论），不误
     assert.doesNotMatch(r.stdout, /\[!!\] 凭据有效性/)
   } finally { srv.close() }
 })
+
+/* Issue #52：契约连通性的返回值必须遵循 printChecks 的三态前缀约定（ok / note / 其它=失败），
+ * 否则成功（contract 200）会被渲染成 [!!]，破坏「没有 [!!] 即就绪」的 doctor 退出约定。
+ * Seam 与 #46 同一条：CLI 公开入口 `doctor --probe` 的用户可见输出，不测内部 helper。 */
+
+test('Issue #52 doctor --probe：契约连通性可达（contract 200）→ [ok] ok（contract 200），不再误标 [!!]', async () => {
+  const h = home()
+  // 回显服务对所有路径（含 /static/openapi.json）回 200 → 契约连通性可判定为成功
+  const { srv, port } = await serveStub((req, res) => jsonReply(200, {})(req, res))
+  try {
+    const r = await run(['doctor', '--target', 'codex', '--probe'], h, {
+      GRAPE_BASE_URL: `http://127.0.0.1:${port}`,
+    })
+    assert.equal(r.status, 0, r.stderr)
+    assert.match(r.stdout, /\[ok\] 契约连通性: ok（contract 200）/)
+    assert.doesNotMatch(r.stdout, /\[!!\] 契约连通性/, '成功路径不得渲染为失败标记')
+  } finally { srv.close() }
+})
+
+test('Issue #52 doctor --probe：契约连通性不可达 → [--] note（非失败结论），不误报 [!!]', async () => {
+  const h = home()
+  const port = await closedPort()
+  const r = await run(['doctor', '--target', 'codex', '--probe'], h, {
+    GRAPE_BASE_URL: `http://127.0.0.1:${port}`,
+  })
+  assert.equal(r.status, 0, r.stderr)
+  assert.match(r.stdout, /\[--\] 契约连通性: note（网络不可达\/超时，非凭据结论/)
+  assert.doesNotMatch(r.stdout, /\[!!\] 契约连通性/)
+})
