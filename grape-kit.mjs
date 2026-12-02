@@ -19,7 +19,7 @@ import { join, dirname, resolve, basename } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { spawnSync } from 'node:child_process'
 import { checkUpdateStatus, formatUpdateNotice } from './src/update-check.mjs'
-import { resolveCredentials, getBaseUrl, grapeHome, readAuthChannel, npxCacheRoot } from './src/api.mjs'
+import { resolveCredentials, getBaseUrl, grapeHome, readAuthChannel, npxCacheRoot, apiRequest, hintFor } from './src/api.mjs'
 import { classifyRegQuery, REG_QUERY } from './src/registry.mjs'
 import { CREDENTIAL_ENV_KEYS, BACKUP_NAMESPACE, scanRcResidues, cleanCredentialChannels } from './src/credential-channels.mjs'
 
@@ -216,6 +216,51 @@ function printChecks(checks) {
   }
 }
 
+/** 当前生效档位标签：由 resolveCredentials 的 sourceKind 派生（与 credentialSourceCheck 同源，
+ *  不做 source 字符串反推，不回显 token）。 */
+function credentialTier(sourceKind, source) {
+  if (sourceKind === 'runtime') return '① runtime GRAPE_API_TOKEN_ONCE'
+  if (sourceKind === 'env') return '② env GRAPE_API_TOKEN'
+  if (sourceKind === 'file') return `③ file ${String(source).slice('file:'.length)}`
+  return '（未知档位）'
+}
+
+/**
+ * `--probe` 凭据有效性探针（全宿主单源）：用 resolveCredentials 解析出的**实际生效** token
+ * 真调 GET /api/auth/me，把「doctor 全绿但调用 401」变成「明确 FAIL + 一步修复」。
+ *
+ * 何时用：仅 doctor 加 `--probe` 时调用；无 token 直接返回 []（不发请求，保持既有
+ * 「未设置（需配置凭据）」行为），不带 `--probe` 的 doctor 零网络行为不变。
+ * 判定边界：只有 401 判失败（[!!]，附 hintFor(401) 恢复指引 + 当前档位）；网络不可达/超时（status=0）
+ * 与其它状态码一律 note（[--]，非凭据结论）——否则网络故障会被二次误报成凭据故障。
+ * 输出纪律：token 明文永不回显，只给档位标签与 file 档的 authFile 路径。
+ */
+async function authProbeChecks() {
+  const c = resolveCredentials(process.env)
+  if (!c.token) return []
+  const label = '凭据有效性（GET /api/auth/me）'
+  const tier = credentialTier(c.sourceKind, c.source)
+  try {
+    const me = await apiRequest('GET', '/api/auth/me', { timeoutMs: 8000 })
+    const user = (me && typeof me.user === 'object' && me.user) || {}
+    const name = [user.name, user.username, me?.name, me?.username, me?.email]
+      .map((v) => (typeof v === 'string' ? v.trim() : ''))
+      .find(Boolean) || '（未返回用户名）'
+    return [[label, `ok（token 有效，用户：${name}；当前档位 ${tier}，不回显 token）`]]
+  } catch (e) {
+    if (e.status === 401) {
+      // hint 由 apiRequest 按实际 baseUrl 生成（自部署实例不会被指向生产域名）；兜底同源 hintFor
+      const hint = e.hint || hintFor(401, { baseUrl: c.baseUrl })
+      const envWins = c.sourceKind === 'env'
+        ? '；env 值覆盖 file 档：优先清理 GRAPE_API_TOKEN（或 `auth init` 覆写全部通道）'
+        : ''
+      return [[label, `401 鉴权失败：${hint}；当前生效档位 ${tier}${envWins}`]]
+    }
+    if (e.status === 0) return [[label, 'note（未完成：网络不可达/超时，非凭据结论；见「契约连通性」）']]
+    return [[label, `note（未完成：服务端 ${e.status}，非凭据结论）`]]
+  }
+}
+
 /** 纯 JSON 宿主（mcpServers 容器）条目检出；解析失败带 error，供 doctor 区分「未装配」与「配置损坏」 */
 function detectJsonEntry(file, rootKey, name = 'grape-kit') {
   if (!existsSync(file)) return { ok: false, path: file }
@@ -344,13 +389,16 @@ function detectWorkbuddy() {
 /** workbuddy 卸载预览（--dry-run）：与 uninstallWorkbuddy 同一路径/判定，只列不删 */
 function planUninstallWorkbuddy() { return planUninstallSteps(inspectUninstallWorkbuddy(), WORKBUDDY_COPY) }
 
-function doctorWorkbuddy(probe) {
+async function doctorWorkbuddy(probe) {
   const p = workbuddyPaths()
   const checks = baseChecks()
   const found = detectWorkbuddy()
   checks.push(entryCheck('workbuddy mcpServers.grape-kit', found, 'npx -y @grape-dev/grape-kit install --target workbuddy'))
   checks.push(['workbuddy skill 副本', existsSync(join(p.skillsDir, 'grape-remote', 'SKILL.md')) ? 'ok' : '未安装'])
-  if (probe) checks.push(['契约连通性', connectivityCheck(getBaseUrl())])
+  if (probe) {
+    checks.push(['契约连通性', connectivityCheck(getBaseUrl())])
+    checks.push(...(await authProbeChecks()))
+  }
   printChecks(checks)
 }
 
@@ -452,11 +500,14 @@ function detectCodearts() {
 /** codearts 卸载预览（--dry-run）：与 uninstallCodearts 同一路径/判定，只列不删 */
 function planUninstallCodearts() { return planUninstallSteps(inspectUninstallCodearts(), CODEARTS_COPY) }
 
-function doctorCodearts(probe) {
+async function doctorCodearts(probe) {
   const checks = baseChecks()
   const found = detectCodearts()
   checks.push(entryCheck('codearts mcp.grape-kit', found, 'npx -y @grape-dev/grape-kit install --target codearts'))
-  if (probe) checks.push(['契约连通性', connectivityCheck(getBaseUrl())])
+  if (probe) {
+    checks.push(['契约连通性', connectivityCheck(getBaseUrl())])
+    checks.push(...(await authProbeChecks()))
+  }
   printChecks(checks)
 }
 
@@ -538,12 +589,15 @@ function detectOfficeace() {
 /** officeace 卸载预览（--dry-run）：与 uninstallOfficeace 同一路径/判定，只列不删 */
 function planUninstallOfficeace() { return planUninstallSteps(inspectUninstallOfficeace(), OFFICEACE_COPY) }
 
-function doctorOfficeace(probe) {
+async function doctorOfficeace(probe) {
   const checks = baseChecks()
   const found = detectOfficeace()
   checks.push(entryCheck('officeace mcpServers.grape-kit', found, 'npx -y @grape-dev/grape-kit install --target officeace'))
   if (found.ok) checks.push(['officeace 导入状态', '需在客户端「扩展 → 连接器」中确认已连接（清单存在 ≠ 已导入）'])
-  if (probe) checks.push(['契约连通性', connectivityCheck(getBaseUrl())])
+  if (probe) {
+    checks.push(['契约连通性', connectivityCheck(getBaseUrl())])
+    checks.push(...(await authProbeChecks()))
+  }
   printChecks(checks)
 }
 
@@ -807,7 +861,7 @@ function planUninstallDsh() {
   return lines
 }
 
-function doctorDsh(probe) {
+async function doctorDsh(probe) {
   const p = dshPaths()
   const checks = baseChecks()
   const found = detectDsh()
@@ -818,7 +872,10 @@ function doctorDsh(probe) {
   checks.push([`${DSH_CLIENT_PKG} 依赖`, dshClientInstalled(dirname(p.patch))
     ? 'ok（dsh web profile 已声明/已安装）'
     : `未安装（npx @deepseek-ai/dsh plugin --profile web add ${DSH_CLIENT_PKG}）`])
-  if (probe) checks.push(['契约连通性', connectivityCheck(getBaseUrl())])
+  if (probe) {
+    checks.push(['契约连通性', connectivityCheck(getBaseUrl())])
+    checks.push(...(await authProbeChecks()))
+  }
   printChecks(checks)
 }
 
@@ -1034,11 +1091,14 @@ function detectCodex() {
   }
 }
 
-function doctorCodex(probe) {
+async function doctorCodex(probe) {
   const checks = baseChecks()
   const found = detectCodex()
   checks.push(entryCheck('codex mcp_servers.grape-kit', found, 'npx -y @grape-dev/grape-kit install --target codex'))
-  if (probe) checks.push(['契约连通性', connectivityCheck(getBaseUrl())])
+  if (probe) {
+    checks.push(['契约连通性', connectivityCheck(getBaseUrl())])
+    checks.push(...(await authProbeChecks()))
+  }
   printChecks(checks)
 }
 
@@ -1088,11 +1148,14 @@ function uninstallOpenclaw() { applyUninstallSteps(inspectUninstallOpenclaw(), O
 function planUninstallOpenclaw() { return planUninstallSteps(inspectUninstallOpenclaw(), OPENCLAW_COPY) }
 function detectOpenclaw() { return detectJsonContainer(openclawPaths().config, openclawContainer) }
 
-function doctorOpenclaw(probe) {
+async function doctorOpenclaw(probe) {
   const checks = baseChecks()
   const found = detectOpenclaw()
   checks.push(entryCheck('openclaw mcp.servers.grape-kit', found, 'npx -y @grape-dev/grape-kit install --target openclaw'))
-  if (probe) checks.push(['契约连通性', connectivityCheck(getBaseUrl())])
+  if (probe) {
+    checks.push(['契约连通性', connectivityCheck(getBaseUrl())])
+    checks.push(...(await authProbeChecks()))
+  }
   printChecks(checks)
 }
 
@@ -1355,13 +1418,16 @@ function detectHermes() {
   if (!existsSync(p.config)) return { ok: false, path: p.config }
   try { return { ok: hermesHasEntry(readFileSync(p.config, 'utf8')), path: p.config } } catch (e) { return { ok: false, path: p.config, error: e.message } }
 }
-function doctorHermes(probe) {
+async function doctorHermes(probe) {
   const p = hermesPaths()
   const checks = baseChecks()
   const found = detectHermes()
   checks.push(entryCheck('hermes mcp_servers.grape-kit', found, 'npx -y @grape-dev/grape-kit install --target hermes'))
   checks.push(['hermes skill 副本', existsSync(join(p.skillsDir, 'grape-remote', 'SKILL.md')) ? 'ok' : '未安装'])
-  if (probe) checks.push(['契约连通性', connectivityCheck(getBaseUrl())])
+  if (probe) {
+    checks.push(['契约连通性', connectivityCheck(getBaseUrl())])
+    checks.push(...(await authProbeChecks()))
+  }
   printChecks(checks)
 }
 
@@ -1396,11 +1462,14 @@ function inspectUninstallAtomcode() { return inspectJsonContainerUninstall(atomc
 function uninstallAtomcode() { applyUninstallSteps(inspectUninstallAtomcode(), ATOMCODE_COPY) }
 function planUninstallAtomcode() { return planUninstallSteps(inspectUninstallAtomcode(), ATOMCODE_COPY) }
 function detectAtomcode() { return detectJsonContainer(atomcodePaths().config, atomcodeContainer) }
-function doctorAtomcode(probe) {
+async function doctorAtomcode(probe) {
   const checks = baseChecks()
   const found = detectAtomcode()
   checks.push(entryCheck('atomcode mcpServers.grape-kit', found, 'npx -y @grape-dev/grape-kit install --target atomcode'))
-  if (probe) checks.push(['契约连通性', connectivityCheck(getBaseUrl())])
+  if (probe) {
+    checks.push(['契约连通性', connectivityCheck(getBaseUrl())])
+    checks.push(...(await authProbeChecks()))
+  }
   printChecks(checks)
 }
 
@@ -1458,13 +1527,16 @@ function detectTrae() {
   if (p.userLevel) return { ok: false, path: p.config }
   return detectJsonContainer(p.config, traeContainer)
 }
-function doctorTrae(probe) {
+async function doctorTrae(probe) {
   const p = traePaths()
   const checks = baseChecks()
   const found = detectTrae()
   checks.push(entryCheck('trae mcpServers.grape-kit', found, 'npx -y @grape-dev/grape-kit install --target trae'))
   if (p.userLevel) checks.push(['trae 项目级位置', '当前目录与 $HOME 相同：请在目标项目目录执行 --target trae（不做用户级）'])
-  if (probe) checks.push(['契约连通性', connectivityCheck(getBaseUrl())])
+  if (probe) {
+    checks.push(['契约连通性', connectivityCheck(getBaseUrl())])
+    checks.push(...(await authProbeChecks()))
+  }
   printChecks(checks)
 }
 
@@ -1932,6 +2004,7 @@ Promise.all([
 ]).then(l => console.log(l.join(' | ')))
 `, baseUrl], { encoding: 'utf8', timeout: 20_000 })
     checks.push(['服务端能力探测', String(ok.stdout).trim() || '探测失败'])
+    checks.push(...(await authProbeChecks()))
   }
   // check_update：复用 src/update-check.mjs（24h 缓存 + 5s 有界超时，失败静默，不阻塞其它检查）
   const pkgVersion = JSON.parse(readFileSync(join(HERE, 'package.json'), 'utf8')).version
@@ -1980,7 +2053,10 @@ async function doctorAll(probe) {
     const found = host.detect()
     checks.push(entryCheck(`${name} 条目`, found, `npx -y @grape-dev/grape-kit install --target ${name}`))
   }
-  if (probe) checks.push(['契约连通性', connectivityCheck(getBaseUrl())])
+  if (probe) {
+    checks.push(['契约连通性', connectivityCheck(getBaseUrl())])
+    checks.push(...(await authProbeChecks()))
+  }
   // check_update：汇总模式同样提示版本（24h 缓存 + 5s 有界超时，失败静默）
   const pkgVersion = JSON.parse(readFileSync(join(HERE, 'package.json'), 'utf8')).version
   let updateStatus = { state: 'unavailable' }
@@ -2568,7 +2644,7 @@ if (cmd === 'intro') {
   }
   // doctor 未显式指定 --target 时汇总全部宿主；install/uninstall 仍默认 opencode
   if (cmd === 'doctor' && !process.argv.slice(2).some((a) => a === '--target' || a.startsWith('--target='))) {
-    doctorAll(!!arg('probe'))
+    await doctorAll(!!arg('probe'))
   } else if (cleanGlobalWanted && !targetExplicit) {
     // QA 复审 P1（#20）：`uninstall --clean-global` 是 README 与残留提示推荐的主命令，
     // 全局清理不得被宿主解析短路——无宿主痕迹时 resolveTargetAuto() 会 exit 1，清理从未执行。

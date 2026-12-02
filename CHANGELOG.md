@@ -8,7 +8,11 @@
 
 ### Changed
 
-- **服务端契约联动（服务端 2.3.1a1，来源：版本联动发版单 #50）**：按最新 `GET /api/health` 握手（`version=2.3.1a1`、`capabilities=["review.decide"]`）刷新内置端点快照。审核工具对齐 `review.decide` 决定语义：`grape_review_pass` / `grape_review_reject` 端点由旧 `/api/issues/{owner}/{repo}/{number}/review-*` 改为契约端点 `/api/issues/{issue_id}/review-*`（直读 `GET /api/issues/{owner}/{repo}/{number}` 解析内部 `issue_id`，与 `confirm-done` 共用 resolver；避开列表默认 `per_page=20` 导致待审 issue 不在首页时误报 404）；请求体对齐 `_ReviewPassBody`（`target`/`evidence`/`pr_number`，`target` 仅 `processing`，`done` 只走人工 `confirm-done`）与 `_ReviewRejectBody`（`target`/`reason`，`target=processing|awaiting_input`）；旧 `comment` 入参保留为 `evidence`/`reason` 别名，既有调用不破坏。回执按 `changed`/`status`/`reason` 渲染真实结果，未命中给下一步（`grape_get_pipeline_info` 核对）。客户端能力握手新增声明 `review.decide=true`（`X-Grape-Client-Capabilities` 由能力映射单源生成，能力名常量 `CAP_REVIEW_DECIDE` 与 `capabilities.mjs` 门禁复用同一份字面量）。
+- **服务端契约联动（服务端 2.3.1a1，来源：版本联动发版单 #50）**：按最新 `GET /api/health` 握手（`version=2.3.1a1`、`capabilities=["review.decide"]`）刷新内置端点快照。审核工具对齐 `review.decide` 决定语义：`grape_review_pass` / `grape_grape_review_reject` 端点由旧 `/api/issues/{owner}/{repo}/{number}/review-*` 改为契约端点 `/api/issues/{issue_id}/review-*`（直读 `GET /api/issues/{owner}/{repo}/{number}` 解析内部 `issue_id`，与 `confirm-done` 共用 resolver；避开列表默认 `per_page=20` 导致待审 issue 不在首页时误报 404）；请求体对齐 `_ReviewPassBody`（`target`/`evidence`/`pr_number`，`target` 仅 `processing`，`done` 只走人工 `confirm-done`）与 `_ReviewRejectBody`（`target`/`reason`，`target=processing|awaiting_input`）；旧 `comment` 入参保留为 `evidence`/`reason` 别名，既有调用不破坏。回执按 `changed`/`status`/`reason` 渲染真实结果，未命中给下一步（`grape_get_pipeline_info` 核对）。客户端能力握手新增声明 `review.decide=true`（`X-Grape-Client-Capabilities` 由能力映射单源生成，能力名常量 `CAP_REVIEW_DECIDE` 与 `capabilities.mjs` 门禁复用同一份字面量）。
+
+### Fixed
+
+- `doctor --probe` 增加凭据有效性探针（#46）：用 `resolveCredentials()` 解析出的**实际生效** token 真调 `GET /api/auth/me`，把「doctor 全绿但调用 401」变成「明确 FAIL + 一步修复」。200 → 新增 `[ok]`（含用户名与当前档位）；401 → `[!!]` 附 `hintFor(401)` 恢复指引与档位标签（runtime `①` / env `②` / file `③`），env 档额外提示「覆盖 file 档，优先清理 `GRAPE_API_TOKEN`」；网络不可达/超时与 5xx 一律 `note`（`[--]`，非凭据结论），不与凭据故障混淆。探针行紧邻「契约连通性」，11 个 doctor 入口（10 单宿主 + 裸 doctor 汇总）统一接入；无 token 时不发请求（维持「未设置（需配置凭据）」），不带 `--probe` 零网络行为不变，输出不回显 token。
 
 ## 0.5.2 (2026-11-26)
 
