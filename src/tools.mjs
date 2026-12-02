@@ -1,10 +1,11 @@
 /**
- * 精选工具面 —— 随服务端最新契约刷新，人工筛选的 50 个工具（scope 硬门禁先行）。
+ * 精选工具面 —— 随服务端最新契约刷新，人工筛选的 54 个工具（scope 硬门禁先行）。
  *
  * 纳入原则（对齐设计文档 §11 + grape-dsh CLI-CAPABILITY-BOUNDARY / DESIGN-A-MCP）：
  * - 只触发、只观察、可推进（start/resume/cancel 属用户决策层，工具描述里强制「需用户确认」）；
  * - 不暴露 A2A 节点间交接（trigger 是唯一入口，节点流转由服务端 pipelines.json 驱动）；
- * - session_only 命令（git-repo 等 28 个）不纳入 —— 外部 grape_ token 必 403；
+ * - session_only 命令（git-repo 等 28 个）默认不纳入 —— 外部 grape_ token 必 403；
+*   例外：只读 GET 的 git-repo（list/get pulls、pull files）按会话级 tko_/tk_ 纳入，不暴露写/合 PR；
  * - 高危动作（terminate / remove / delete）不纳管，兜底走 `grape` CLI 原生命令。
  *
  * 每个工具：{ name, description, schema, buildArgs, render }
@@ -1018,13 +1019,8 @@ function requiredAuthOrThrow(e, endpoint) {
 
 /* ── Issue #53：QA 审核结论派生（只读；事件流 + review_point 两个事实源） ── */
 
-const REVIEW_ALIASES = {
-  pass: 'passed', passed: 'passed', approved: 'passed', approve: 'passed', ok: 'passed', success: 'passed',
-  reject: 'rejected', rejected: 'rejected', failed: 'rejected', fail: 'rejected', request_changes: 'rejected',
-  pending: 'pending', pending_review: 'pending', awaiting_input: 'pending', in_progress: 'pending',
-}
-
-const normalizeVerdict = (raw) => REVIEW_ALIASES[String(raw ?? '').trim().toLowerCase().replace(/[\s-]+/g, '_')] || ''
+/** verdict 别名单源在 render.mjs（展示层也用它），此处只做只读引用，禁止再复制一份。 */
+const normalizeVerdict = R.normalizeVerdict
 
 /** 事件的结构化交回可能是对象、JSON 字符串或缺失（不猜，缺失即空对象） */
 function structuredOf(event) {
@@ -1037,15 +1033,25 @@ function structuredOf(event) {
   } catch { return {} }
 }
 
-/** 判定单条审核事件：结构化 decision/verdict 优先，事件类型兜底，都不命中即 unknown */
+/**
+ * 真正决定事件判据：事件类型为 review_pass / review_reject，或结构化交回含 decision/verdict。
+ * a2a_event 派发/进行中（`A2A: → qa`）不是审核决定——即便 agent_type=qa 也不得纳入。
+ */
+function isReviewDecisionEvent(event) {
+  const so = structuredOf(event)
+  if (so.decision !== undefined || so.verdict !== undefined) return true
+  const type = String(event?.event_type ?? event?.type ?? '').trim().toLowerCase()
+  return /^review[._-](?:pass|reject)$/.test(type)
+}
+
+/** 判定单条决定事件：结构化 decision/verdict 优先，仅 review_pass/review_reject 类型兜底，都不命中即 unknown */
 function verdictOfEvent(event) {
   const so = structuredOf(event)
   const byField = normalizeVerdict(so.decision ?? so.verdict ?? so.review_status ?? so.status)
   if (byField) return byField
-  const type = String(event?.event_type ?? event?.type ?? '').toLowerCase()
-  if (/reject|fail/.test(type)) return 'rejected'
-  if (/review_pass|approve|confirm_done|done/.test(type)) return 'passed'
-  if (/pending_review|awaiting_input/.test(type)) return 'pending'
+  const type = String(event?.event_type ?? event?.type ?? '').trim().toLowerCase()
+  if (/review[._-]?(?:reject|fail)/.test(type)) return 'rejected'
+  if (/review[._-]?(?:pass|approve)/.test(type)) return 'passed'
   return 'unknown'
 }
 
@@ -1060,14 +1066,13 @@ async function deriveReviewResult(owner, repo, number) {
     api.issueEvents(owner, repo, number, { auth: AUTH_ANY }),
   ])
   const events = Array.isArray(eventsPayload) ? eventsPayload : (eventsPayload?.events || [])
-  const reviewEvents = events.filter((e) => /review|qa/i.test(`${e.event_type ?? e.type ?? ''} ${e.agent_type ?? ''}`))
+  const reviewEvents = events.filter(isReviewDecisionEvent)
   const last = reviewEvents[reviewEvents.length - 1]
   const so = last ? structuredOf(last) : {}
   const reviewPoint = detail?.review_point ?? null
   const reviewStatus = String(detail?.pipeline?.review_status ?? reviewPoint?.status ?? '')
-  let verdict = last ? verdictOfEvent(last) : 'unknown'
-  // 无审核事件时按平台 review_status 兜底（pending_review 等可观测状态），仍无从判断即 unknown
-  if (verdict === 'unknown') verdict = normalizeVerdict(reviewStatus) || 'unknown'
+  // 只有决定事件才派生 verdict；review_status 仅作独立字段，不能把派发/进行中状态当结论。
+  const verdict = last ? verdictOfEvent(last) : 'unknown'
   return {
     issue_number: Number(number),
     verdict,

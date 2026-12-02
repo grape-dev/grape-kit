@@ -300,7 +300,7 @@ export function renderPulls(data) {
     { h: '作者', v: (r) => r.user?.login ?? r.author?.login ?? r.user?.name ?? '' },
     { h: '更新', v: (r) => String(r.updated_at ?? r.updatedAt ?? '').slice(0, 16) },
   ])
-  return `${table}\n\n_只读：本工具只列 PR，不建 PR、不合并。_`
+  return `${table}\n\n_只读：本工具只列 PR，不建 PR、不合并。_\n\n_下一步：看单个 PR 详情/合并判读用 \`grape_get_pull\`（传 owner/repo/number）；看 diff 文件清单用 \`grape_get_pull_files\`。_`
 }
 
 export function renderPull(data) {
@@ -340,24 +340,27 @@ export function renderPullFiles(data) {
   lines.push(`- 变更文件: ${total} 个${pg.has_more ? `（当前第 ${pg.page ?? 1}/${pg.total_pages ?? '?'} 页，还有更多）` : ''}`)
   if (!files.length) {
     lines.push('', '_（无变更文件）_')
-    return lines.join('\n')
+  } else {
+    lines.push('', mdTable(files, [
+      { h: '文件', v: (f) => f.filename ?? f.new_path ?? f.old_path ?? '' },
+      { h: '状态', v: (f) => f.status ?? '' },
+      { h: '+', v: (f) => f.additions ?? '' },
+      { h: '−', v: (f) => f.deletions ?? '' },
+      { h: 'diff', v: (f) => (patchTextOf(f) ? '有' : '无') },
+    ]))
   }
-  lines.push('', mdTable(files, [
-    { h: '文件', v: (f) => f.filename ?? f.new_path ?? f.old_path ?? '' },
-    { h: '状态', v: (f) => f.status ?? '' },
-    { h: '+', v: (f) => f.additions ?? '' },
-    { h: '−', v: (f) => f.deletions ?? '' },
-    { h: 'diff', v: (f) => (patchTextOf(f) ? '有' : '无') },
-  ]))
   lines.push('', '_只读：本工具只列 diff 文件清单与增删行，不修改文件、不评审。_')
+  lines.push('', '_下一步：看 PR 详情/合并判读用 `grape_get_pull`；需要 QA 结论用 `grape_get_issue_review_result`，审核动作走人工或 `grape_review_pass` / `grape_review_reject`。_')
   return lines.join('\n')
 }
 
-const REVIEW_VERDICTS = {
-  pass: 'passed', passed: 'passed', approved: 'passed', approve: 'passed', ok: 'passed',
+export const REVIEW_VERDICTS = {
+  pass: 'passed', passed: 'passed', approved: 'passed', approve: 'passed', ok: 'passed', success: 'passed',
   reject: 'rejected', rejected: 'rejected', failed: 'rejected', fail: 'rejected', request_changes: 'rejected',
-  pending: 'pending', pending_review: 'pending', awaiting_input: 'pending',
+  pending: 'pending', pending_review: 'pending', awaiting_input: 'pending', in_progress: 'pending',
 }
+
+export const normalizeVerdict = (raw) => REVIEW_VERDICTS[String(raw ?? '').trim().toLowerCase().replace(/[\s-]+/g, '_')] || ''
 const VERDICT_LABEL = { passed: '通过', rejected: '未通过', pending: '待审', unknown: '未知' }
 
 export function verdictLabel(verdict) {

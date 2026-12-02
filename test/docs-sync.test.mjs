@@ -325,6 +325,21 @@ test('Issue #53 README 双语：只读四工具逐个点名 + required_auth + �
   }
 })
 
+test('Issue #53 插件清单 / 集成 README 工具面与 TOOL_NAMES 同源（manifest 不得残留 50）', () => {
+  const n = String(TOOL_NAMES.size)
+  const checks = [
+    ['plugin.json', new RegExp(`\\b${n} MCP tools\\b`)],
+    ['integrations/atomcode/.atomcode-plugin/marketplace.json', new RegExp(`\\b${n} 个 MCP 工具`)],
+    ['integrations/atomcode/plugins/grape-kit/plugin.json', new RegExp(`\\b${n} MCP tools\\b`)],
+    ['integrations/atomcode/plugins/grape-kit/README.md', new RegExp(`\\b${n} 工具`)],
+  ]
+  for (const [f, re] of checks) {
+    const text = read(f)
+    assert.match(text, re, `${f} 工具面应为 ${n}`)
+    assert.doesNotMatch(text, /50 MCP tools|50 个 MCP 工具|50 工具/, `${f} 不得残留旧口径 50`)
+  }
+})
+
 test('Issue #53 CHANGELOG Unreleased 覆盖落盘 / 凭据分流 / 只读工具（Added 归类）', () => {
   const md = read('CHANGELOG.md')
   const at = md.search(/^## Unreleased$/m)

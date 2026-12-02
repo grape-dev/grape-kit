@@ -4,7 +4,7 @@ Grape DevOps 流水线遥控插件：触发/跟踪多 agent 流水线（vod→is
 
 ## 组成
 
-- **MCP server**：`mcp.json` 声明 `@grape-dev/grape-kit`（npx stdio，50 工具）。**实测（atomcode 5.2.8）插件内 mcp.json 不自动注册**，装完插件后执行下面一条命令注册（也写进了手动兜底）：
+- **MCP server**：`mcp.json` 声明 `@grape-dev/grape-kit`（npx stdio，54 工具）。**实测（atomcode 5.2.8）插件内 mcp.json 不自动注册**，装完插件后执行下面一条命令注册（也写进了手动兜底）：
   ```bash
   atomcode mcp add --global grape-kit npx -- -y -p @grape-dev/grape-kit grape-kit-mcp
   ```

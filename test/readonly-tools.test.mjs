@@ -217,6 +217,58 @@ test('R5 review_result：通过态与「无审核事件」显式区分', async (
   } finally { none.restore() }
 })
 
+test('R5b review_result：a2a 派发/进行中事件不算审核决定（实测 Issue #53 场景）', async () => {
+  const s = stubFetch((u) => {
+    if (/\/events$/.test(u)) {
+      return {
+        status: 200,
+        body: {
+          events: [
+            { seq: 157329, event_type: 'a2a_event', agent_type: 'qa', status: 'completed', summary: 'A2A: → qa' },
+            { seq: 157355, event_type: 'a2a_event', agent_type: 'coding', status: 'running', summary: 'A2A: → coding' },
+          ],
+        },
+      }
+    }
+    return { status: 200, body: { number: 53, review_point: null, pipeline: { review_status: 'pending' } } }
+  })
+  try {
+    await withEnv({ GRAPE_SESSION_TOKEN: 'tko_sess', GRAPE_API_TOKEN: undefined }, async () => {
+      const t = findTool('grape_get_issue_review_result')
+      const json = await t.native({ owner: 'o', repo: 'r', number: 53 })
+      assert.equal(json.verdict, 'unknown', '派发事件不得派生审核结论')
+      assert.equal(json.seq, 0, '不得把派发 seq 当最近决定')
+      assert.deepEqual(json.events, [], '无决定事件时 events 必须为空')
+      assert.equal(json.review_status, 'pending', 'review_status 仅作独立字段')
+      const out = t.render(json)
+      assert.match(out, /未发现审核事件/)
+      assert.doesNotMatch(out, /最近决定/)
+      assert.doesNotMatch(out, /157329|A2A/)
+    })
+  } finally { s.restore() }
+})
+
+test('R5c review_result：done / confirm_done 事件类型不得兜底为 passed', async () => {
+  const s = stubFetch((u) => {
+    if (/\/events$/.test(u)) {
+      return {
+        status: 200,
+        body: { events: [{ seq: 9, event_type: 'confirm_done', agent_type: 'qa', status: 'completed', summary: 'done' }] },
+      }
+    }
+    return { status: 200, body: { number: 53 } }
+  })
+  try {
+    await withEnv({ GRAPE_SESSION_TOKEN: 'tko_sess', GRAPE_API_TOKEN: undefined }, async () => {
+      const t = findTool('grape_get_issue_review_result')
+      const json = await t.native({ owner: 'o', repo: 'r', number: 53 })
+      assert.equal(json.verdict, 'unknown')
+      assert.deepEqual(json.events, [])
+      assert.match(t.render(json), /未发现审核事件/)
+    })
+  } finally { s.restore() }
+})
+
 test('R6 只读工具身份边界：pulls 需会话级 tko_；缺省输出 required_auth 可读', async () => {
   const s = stubFetch(() => ({ status: 200, body: PULLS }))
   try {
@@ -229,6 +281,21 @@ test('R6 只读工具身份边界：pulls 需会话级 tko_；缺省输出 requi
       assert.match(out, /tko_/)
     })
     assert.equal(s.calls.length, 0)
+  } finally { s.restore() }
+})
+
+test('R6b 只读端点：AUTH_SESSION / AUTH_USER 两种 token 均缺失 → required_auth（不发请求）', async () => {
+  const s = stubFetch(() => ({ status: 200, body: {} }))
+  try {
+    await withEnv({ GRAPE_SESSION_TOKEN: undefined, GRAPE_API_TOKEN: undefined, GRAPE_AUTH_FILE: '/nonexistent/gk-test-auth.json' }, async () => {
+      const t = findTool('grape_get_issue_review_result')
+      const json = await t.native({ owner: 'o', repo: 'r', number: 53 })
+      assert.ok(json.required_auth, '两种身份 token 均缺失应输出 required_auth')
+      const out = t.render(json)
+      assert.match(out, /required_auth/)
+      assert.match(out, /tko_/)
+    })
+    assert.equal(s.calls.length, 0, '缺凭据时不得发出任何请求')
   } finally { s.restore() }
 })
 
