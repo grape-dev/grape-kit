@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { api } from '../src/api.mjs'
 import {
   CAP_SKILLS_MULTI,
+  CAP_REVIEW_DECIDE,
   E_CAP_UNSUPPORTED_MULTI_SKILL,
   getServerCapabilities,
   normalizeCapabilities,
@@ -23,6 +24,10 @@ const installHealth = (impl) => {
 }
 
 beforeEach(() => resetCapabilitiesCache())
+
+test('review.decide 能力常量与最新服务端能力名一致', () => {
+  assert.equal(CAP_REVIEW_DECIDE, 'review.decide')
+})
 
 test('normalizeCapabilities 兼容 string[] / {name:boolean} / items[] 三形态', () => {
   assert.deepEqual(normalizeCapabilities(['skills.multi', 'takeover_bundle.v2']), ['skills.multi', 'takeover_bundle.v2'])

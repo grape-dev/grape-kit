@@ -1,5 +1,5 @@
 /**
- * 精选工具面 —— 契约 v2.1.0 中人工筛选的 13 个工具（scope 硬门禁先行）。
+ * 精选工具面 —— 随服务端最新契约刷新，人工筛选的 50 个工具（scope 硬门禁先行）。
  *
  * 纳入原则（对齐设计文档 §11 + grape-dsh CLI-CAPABILITY-BOUNDARY / DESIGN-A-MCP）：
  * - 只触发、只观察、可推进（start/resume/cancel 属用户决策层，工具描述里强制「需用户确认」）；
@@ -969,6 +969,43 @@ async function reviewPost(path, body) {
   }
 }
 
+/**
+ * 契约端点（review-* / confirm-done）要求内部 issue_id，而不是 owner/repo/number。
+ * 直读 issue detail 解析真值：列表默认 per_page=20，待审 issue 不在首页时会被误判 404。
+ * 找不到或响应缺 id 时给可执行错误，不猜路径。
+ */
+async function resolveIssueId(owner, repo, number) {
+  const det = await api.issueDetail(owner, repo, number)
+  const id = det && (det.issue_id ?? det.id)
+  if (!id) throw new GrapeApiError(`#${number} 缺少内部 issue_id，无法调用契约端点`, { status: 502, hint: '回读 issue detail 确认服务端返回 issue_id；缺失属平台响应异常，不要改用旧路径。' })
+  return id
+}
+
+function invalidReviewArg(message, hint) {
+  return new GrapeApiError(message, { status: 400, hint })
+}
+
+/** review.decide 请求体单源：旧 comment 作为 evidence/reason 别名，字段与 _ReviewPassBody/_ReviewRejectBody 对齐。 */
+function reviewPassBody(a) {
+  const target = a.target ?? 'processing'
+  if (target !== 'processing') throw invalidReviewArg(`非法 target：${target}（通过仅允许 processing）`, '通过只能推进流水线；需求完成由人工调用 grape_confirm_done，传 done 会被服务端 400。')
+  const pr = a.pr_number
+  if (pr !== undefined && pr !== null && pr !== '' && (!Number.isInteger(Number(pr)) || Number(pr) < 0)) {
+    throw invalidReviewArg(`非法 pr_number：${pr}（需非负整数）`, '省略 pr_number 或传关联 PR 的正整数编号。')
+  }
+  return { target, evidence: String(a.evidence ?? a.comment ?? ''), pr_number: pr === undefined || pr === null || pr === '' ? 0 : Number(pr) }
+}
+
+function reviewRejectBody(a) {
+  const target = a.target ?? 'processing'
+  if (!['processing', 'awaiting_input'].includes(target)) {
+    throw invalidReviewArg(`非法 target：${target}（打回仅允许 processing / awaiting_input）`, '打回整改用 processing；转澄清等用户输入用 awaiting_input。')
+  }
+  const reason = String(a.reason ?? a.comment ?? '').trim()
+  if (!reason) throw invalidReviewArg('打回意见必填（reason 或 comment）', '说明未通过原因后再调用，便于平台按规则重派整改。')
+  return { target, reason }
+}
+
 /* ── 技能上传：本地预检 + ZIP 打包（对齐服务端 validate_skill 口径） ── */
 
 /** 系统标签（与 Agent 类型同名会被服务端 400「标签不能与系统标签重名」拦掉） */
@@ -1655,28 +1692,65 @@ export const TOOLS = [
 
   {
     name: 'grape_review_pass',
-    description: '审核通过：对处于 pending_review 的 issue 点审通过（节点放行、流水线继续）。通道：/api/issues/{n}/review-pass 仅放行会话级 tk_ token，用户级 grape_ Key 会 403（请用 WebUI 或持有 tk_ 会话的宿主执行）。',
-    schema: { type: 'object', properties: { owner: str('仓库 owner'), repo: str('仓库名'), number: num('issue 编号'), comment: str('审批意见（可选）') }, required: ['owner', 'repo', 'number'] },
+    description:
+      '审核通过（服务端能力 review.decide）：issue 处于 pending_review、你已核对审核点时用；不要用它确认需求完成——done 只能由人工 grape_confirm_done，传 done 会被 400。'
+      + '端点：先按 owner/repo/number 解析内部 issue_id，再 POST /api/issues/{issue_id}/review-pass，请求体 target/evidence/pr_number（target 仅 processing）。'
+      + '回读判据：响应 changed/status/reason——changed=false 时按 reason（如 not_pending_review）先用 grape_get_pipeline_info 核对状态，再决定是否重试。'
+      + '通道：仅放行会话级 tk_ token，用户级 grape_ Key 会 403（改用 WebUI 或持有 tk_ 会话的宿主）。旧入参 comment 作为 evidence 别名保留。',
+    schema: {
+      type: 'object',
+      properties: {
+        owner: str('仓库 owner'), repo: str('仓库名'), number: num('issue 编号'),
+        target: { type: 'string', enum: ['processing'], default: 'processing', description: '通过后的目标状态：仅 processing（推进继续）；done 属人工 confirm-done，不受理' },
+        evidence: str('放行依据/证据（可选）'),
+        pr_number: num('关联 PR 编号（可选，非负整数）'),
+        comment: str('兼容旧调用的审批意见（可选，映射为 evidence）'),
+      },
+      required: ['owner', 'repo', 'number'],
+    },
     async native(a) {
-      return reviewPost(`/api/issues/${a.owner}/${a.repo}/${a.number}/review-pass`, { ...(a.comment ? { comment: a.comment } : {}) })
+      const body = reviewPassBody(a)
+      const id = await resolveIssueId(a.owner, a.repo, a.number)
+      return reviewPost(`/api/issues/${id}/review-pass`, body)
     },
     render(json) {
-      return json && typeof json === 'object' && !json.detail
-        ? `审核通过 ✓（#${json.issue_number ?? ''}）——流水线将放行继续`
-        : R.fallbackJson(json)
+      if (!json || typeof json !== 'object' || json.detail) return R.fallbackJson(json)
+      const status = json.status ?? json.issue_task_status ?? ''
+      if (json.changed === false) {
+        return `### ⚠️ 审核通过未生效\n\n- reason: \`${json.reason || 'unknown'}\` · 回读 status: \`${status || '—'}\`\n- 先用 \`grape_get_pipeline_info\` 核对 issue 是否仍在 pending_review，再决定重试。`
+      }
+      return `审核通过 ✓${status ? `（status: ${status}）` : ''}——流水线将放行继续`
     },
   },
   {
     name: 'grape_review_reject',
-    description: '审核打回：对 pending_review 的 issue 打回并附意见（打回后按平台规则重派整改）。通道：仅放行会话级 tk_ token，用户级 grape_ Key 会 403。⚠️ 用户决策层动作：打回前向用户确认。',
-    schema: { type: 'object', properties: { owner: str('仓库 owner'), repo: str('仓库名'), number: num('issue 编号'), comment: str('打回意见（必填，说明原因）') }, required: ['owner', 'repo', 'number', 'comment'] },
+    description:
+      '审核打回（服务端能力 review.decide）：issue 处于 pending_review、你判定未通过时用。⚠️ 用户决策层动作：打回前必须先向用户确认。'
+      + '端点：先解析内部 issue_id，再 POST /api/issues/{issue_id}/review-reject，请求体 target/reason（target=processing 打回整改，或 awaiting_input 转澄清；reason 必填）。'
+      + '回读判据：响应 changed/status/reason——changed=false 时按 reason 先用 grape_get_pipeline_info 核对状态。'
+      + '通道：仅放行会话级 tk_ token，用户级 grape_ Key 会 403。旧入参 comment 作为 reason 别名保留。',
+    schema: {
+      type: 'object',
+      properties: {
+        owner: str('仓库 owner'), repo: str('仓库名'), number: num('issue 编号'),
+        target: { type: 'string', enum: ['processing', 'awaiting_input'], default: 'processing', description: '打回目标：processing=重派整改，awaiting_input=转澄清等用户输入' },
+        reason: str('打回原因（必填；旧 comment 可作别名）'),
+        comment: str('兼容旧调用的打回意见（必填，映射为 reason）'),
+      },
+      required: ['owner', 'repo', 'number'],
+    },
     async native(a) {
-      return reviewPost(`/api/issues/${a.owner}/${a.repo}/${a.number}/review-reject`, { comment: a.comment })
+      const body = reviewRejectBody(a)
+      const id = await resolveIssueId(a.owner, a.repo, a.number)
+      return reviewPost(`/api/issues/${id}/review-reject`, body)
     },
     render(json) {
-      return json && typeof json === 'object' && !json.detail
-        ? `已打回（附意见）——流水线将按平台规则重派整改`
-        : R.fallbackJson(json)
+      if (!json || typeof json !== 'object' || json.detail) return R.fallbackJson(json)
+      const status = json.status ?? json.issue_task_status ?? ''
+      if (json.changed === false) {
+        return `### ⚠️ 打回未生效\n\n- reason: \`${json.reason || 'unknown'}\` · 回读 status: \`${status || '—'}\`\n- 先用 \`grape_get_pipeline_info\` 核对 issue 是否仍在 pending_review，再决定重试。`
+      }
+      return `已打回${status ? `（status: ${status}）` : ''}——流水线将按平台规则重派整改`
     },
   },
   {
@@ -1684,10 +1758,8 @@ export const TOOLS = [
     description: '确认完成（开发者确认通道）：issue 实际已完成但单据未落终态时，以开发者身份确认收尾（效果等同 WebUI 确认完成/CLI issues confirm done）。通道：confirm-done 仅放行会话级 tk_ token，用户级 grape_ Key 会 403。⚠️ 用户决策层动作：确认前向用户核实成果真实存在。',
     schema: { type: 'object', properties: { owner: str('仓库 owner'), repo: str('仓库名'), number: num('issue 编号'), confirmation: str('完成确认说明（必填）') }, required: ['owner', 'repo', 'number', 'confirmation'] },
     async native(a) {
-      const list = await api.listIssues(a.owner, a.repo)
-      const row = (list.issues || []).find((i) => Number(i.issue_number) === Number(a.number))
-      if (!row) throw new Error(`未找到 #${a.number}`)
-      return reviewPost(`/api/issues/${row.id}/confirm-done`, { confirmation: a.confirmation })
+      const id = await resolveIssueId(a.owner, a.repo, a.number)
+      return reviewPost(`/api/issues/${id}/confirm-done`, { confirmation: a.confirmation })
     },
     render(json) {
       return json && typeof json === 'object' && !json.detail

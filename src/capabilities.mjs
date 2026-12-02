@@ -10,9 +10,10 @@
  *   TTL 过期后重取失败可回退 `stale-cache`（保留上一份真实握手结果）。
  * - 拒绝以结构化 payload 交给 render，不抛 MCP error（错误通道会丢结构字段）。
  */
-import { api } from './api.mjs'
+import { api, CAP_SKILLS_MULTI, CAP_REVIEW_DECIDE } from './api.mjs'
 
-export const CAP_SKILLS_MULTI = 'skills.multi'
+/** 能力名常量单源在 api.mjs（CLIENT_CAPABILITIES 同源），此处仅转出供门禁与测试复用。 */
+export { CAP_SKILLS_MULTI, CAP_REVIEW_DECIDE }
 export const E_CAP_UNSUPPORTED_MULTI_SKILL = 'E_CAP_UNSUPPORTED_MULTI_SKILL'
 
 const DEFAULT_TTL_MS = 300_000
