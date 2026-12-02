@@ -1303,6 +1303,60 @@ function skillMaterializeNextStep(reason) {
   return '按失败原因修正技能包（命名/路径/正文），由平台重新下发后再接管；安全校验类失败（上跳/绝对路径/符号链接）不落任何文件。'
 }
 
+/* ── Issue #54：pipeline 响应只含 segments 时，客户端补齐完整场景节点链 ── */
+const SCENE_CHAIN_TTL_MS = 300_000
+const SCENE_CHAIN_FAIL_TTL_MS = 60_000
+const sceneChainCache = new Map()
+
+/** 测试/排障用：清空场景链进程内缓存。 */
+export function resetSceneChainCache() { sceneChainCache.clear() }
+
+/**
+ * 场景链补齐：pipeline 已下发 nodes 时直接采用；否则从 issue detail 取 scene_id，
+ * 再取场景节点链挂到 scene_nodes。任一步失败只附 scene_nodes_error，不抛错——渲染层降级为事件流。
+ * 进程内按 scene_id 缓存（成功 300s，失败 60s），避免每次查询都多打两次 HTTP。
+ */
+async function attachSceneNodes(p, args) {
+  if (!p || typeof p !== 'object') return p
+  const direct = p.nodes ?? p.pipeline?.nodes
+  if (Array.isArray(direct) && direct.length) return p
+  const sess = p.session || {}
+  let sceneId = String(p.scene_id ?? p.scene?.id ?? p.scene?.scene_id ?? sess.scene_id ?? '').trim()
+  let detailError = ''
+  if (!sceneId) {
+    try {
+      const det = await api.issueDetail(args.owner, args.repo, args.number)
+      sceneId = String(det?.scene_id ?? det?.scene?.id ?? det?.scene?.scene_id ?? '').trim()
+    } catch (e) {
+      detailError = String(e?.message || e)
+    }
+  }
+  if (!sceneId) {
+    p.scene_nodes_error = detailError ? `issue detail 取 scene_id 失败：${detailError.slice(0, 160)}` : 'issue detail 缺 scene_id'
+    return p
+  }
+  const now = Date.now()
+  const cached = sceneChainCache.get(sceneId)
+  if (cached && now - cached.fetchedAt < cached.ttl) {
+    if (cached.nodes) p.scene_nodes = cached.nodes
+    else p.scene_nodes_error = cached.error
+    return p
+  }
+  try {
+    const scene = await api.scenesDetail(sceneId)
+    const nodes = (Array.isArray(scene?.nodes) ? scene.nodes : [])
+      .map((n) => ({ tag: String(n?.tag ?? n?.id ?? n?.agent ?? n?.skill ?? n?.name ?? '').trim(), skill: String(n?.skill ?? '').trim() }))
+      .filter((n) => n.tag)
+    if (!nodes.length) throw new Error('场景未返回节点链')
+    p.scene_nodes = nodes
+    sceneChainCache.set(sceneId, { fetchedAt: now, ttl: SCENE_CHAIN_TTL_MS, nodes })
+  } catch (e) {
+    p.scene_nodes_error = String(e?.message || e).slice(0, 200)
+    sceneChainCache.set(sceneId, { fetchedAt: now, ttl: SCENE_CHAIN_FAIL_TTL_MS, error: p.scene_nodes_error })
+  }
+  return p
+}
+
 export const TOOLS = [
   {
     name: 'grape_trigger_pipeline',
@@ -1477,7 +1531,10 @@ export const TOOLS = [
     description: '查看 issue 的流水线节点状态（vod→issue→coding→qa→sre 各节点进度）。',
     schema: { type: 'object', properties: OWNER_REPO_NUM, required: ['owner', 'repo', 'number'] },
     buildArgs(a) { return ['issues', 'pipeline', '--owner', a.owner, '--repo', a.repo, '--number', String(a.number)] },
-    async native(a) { return api.issuePipeline(a.owner, a.repo, a.number) },
+    async native(a) {
+      const p = await api.issuePipeline(a.owner, a.repo, a.number)
+      return attachSceneNodes(p, a)
+    },
     render: R.renderPipeline,
   },
   {
