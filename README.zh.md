@@ -104,6 +104,18 @@ npx -y @grape-dev/grape-kit uninstall --clean-global
 
 > 卸载口径：各宿主只删自己写的条目；若配置里只剩本次写入的空容器（如 hermes 的空 `mcp_servers`、JSON 宿主的空 `mcpServers`），则连同该文件一起删除（写前备份，`--dry-run` 同样披露）。
 
+### Review 凭据权限矩阵（Issue #54）
+
+`grape_review_pass` / `grape_review_reject` 先解析内部 `issue_id`，再调 `/api/issues/{issue_id}/review-pass` / `review-reject`。
+
+| 凭据 | review-pass / review-reject | confirm-done | 读取（pipeline / list） |
+|---|---|---|---|
+| `tk_`（会话） | ✅ 可用 | ✅ 可用 | ✅ |
+| `tko_`（接管，repo_session） | ❌ 不可用——仅继续节点 / 上报进度 | ✅ request-finish；最终 finish 需 `grape_` | ✅ |
+| `grape_`（用户 API Key） | ❌ 按设计 403——改用 takeover（`tko_`）会话或 Grape WebUI | ❌ 403 | ✅ |
+
+服务端在这两个端点回 `405` 时，客户端归一为 `403`、错误码 `E_REVIEW_CHANNEL`，并在 `details.original_status` 保留 `405`，避免把「方法不允许」误读成路径写错。
+
 ### OpenCode
 
 ```bash
@@ -309,7 +321,7 @@ npx -y @grape-dev/grape-kit intro     # 随时重看能力地图
 ```bash
 npm install
 
-npm test        # 534 个单测（fake-grape 替身，不依赖真实服务端）
+npm test        # 541 个单测（fake-grape 替身，不依赖真实服务端）
 
 npm run smoke   # 真实 stdio JSON-RPC 往返：initialize → tools/list → tools/call
 ```

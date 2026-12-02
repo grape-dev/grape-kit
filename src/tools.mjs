@@ -1540,7 +1540,7 @@ export const TOOLS = [
   },
   {
     name: 'grape_get_pipeline_info',
-    description: '查看 issue 的流水线节点状态（vod→issue→coding→qa→sre 各节点进度）。',
+    description: '查看 issue 的流水线节点状态与业务态（vod→issue→coding→qa→sre）。读 issue pipeline 后按需补场景节点链，未派发节点显示 [WAIT]，页脚给出 issue_stage / issue_task_status / review_status / sre_result；场景链取不到时降级为事件流并提示，不报错。',
     schema: { type: 'object', properties: OWNER_REPO_NUM, required: ['owner', 'repo', 'number'] },
     buildArgs(a) { return ['issues', 'pipeline', '--owner', a.owner, '--repo', a.repo, '--number', String(a.number)] },
     async native(a) {
@@ -1825,7 +1825,7 @@ export const TOOLS = [
       '审核通过（服务端能力 review.decide）：issue 处于 pending_review、你已核对审核点时用；不要用它确认需求完成——done 只能由人工 grape_confirm_done，传 done 会被 400。'
       + '端点：先按 owner/repo/number 解析内部 issue_id，再 POST /api/issues/{issue_id}/review-pass，请求体 target/evidence/pr_number（target 仅 processing）。'
       + '回读判据：响应 changed/status/reason——changed=false 时按 reason（如 not_pending_review）先用 grape_get_pipeline_info 核对状态，再决定是否重试。'
-      + '通道：仅放行会话级 tk_ token，用户级 grape_ Key 会 403（改用 WebUI 或持有 tk_ 会话的宿主）。旧入参 comment 作为 evidence 别名保留。',
+      + '通道：仅放行会话级 tk_ token，用户级 grape_ Key 会 403（改用 takeover（tko_）会话或 Grape WebUI）；服务端回 405 时客户端归一为 403，原始状态见 details.original_status。旧入参 comment 作为 evidence 别名保留。',
     schema: {
       type: 'object',
       properties: {
@@ -1857,7 +1857,7 @@ export const TOOLS = [
       '审核打回（服务端能力 review.decide）：issue 处于 pending_review、你判定未通过时用。⚠️ 用户决策层动作：打回前必须先向用户确认。'
       + '端点：先解析内部 issue_id，再 POST /api/issues/{issue_id}/review-reject，请求体 target/reason（target=processing 打回整改，或 awaiting_input 转澄清；reason 必填）。'
       + '回读判据：响应 changed/status/reason——changed=false 时按 reason 先用 grape_get_pipeline_info 核对状态。'
-      + '通道：仅放行会话级 tk_ token，用户级 grape_ Key 会 403。旧入参 comment 作为 reason 别名保留。',
+      + '通道：仅放行会话级 tk_ token，用户级 grape_ Key 会 403（改用 takeover（tko_）会话或 Grape WebUI）；服务端回 405 时客户端归一为 403，原始状态见 details.original_status。旧入参 comment 作为 reason 别名保留。',
     schema: {
       type: 'object',
       properties: {

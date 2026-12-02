@@ -104,6 +104,18 @@ npx -y @grape-dev/grape-kit uninstall --clean-global
 
 > Uninstall scope: each host removes only the entry it wrote; when the config is left with nothing but the empty container it created (hermes' empty `mcp_servers`, JSON hosts' empty `mcpServers`), the file itself is removed too (backed up first, disclosed by `--dry-run` as well).
 
+### Review credential matrix (Issue #54)
+
+`grape_review_pass` / `grape_review_reject` resolve the internal `issue_id` and then call `/api/issues/{issue_id}/review-pass` / `review-reject`.
+
+| Credential | review-pass / review-reject | confirm-done | Read (pipeline / list) |
+|---|---|---|---|
+| `tk_` (session) | ✅ allowed | ✅ allowed | ✅ |
+| `tko_` (takeover, repo_session) | ❌ not allowed — keep working the node / report progress only | ✅ request-finish; final finish needs `grape_` | ✅ |
+| `grape_` (user API Key) | ❌ 403 by design — use a takeover (`tko_`) session or the Grape WebUI | ❌ 403 | ✅ |
+
+When the server answers these endpoints with `405`, the client normalizes it to `403` with code `E_REVIEW_CHANNEL` and keeps `details.original_status = 405`, so "method not allowed" is never misread as a wrong path.
+
 ### OpenCode
 
 ```bash
@@ -309,7 +321,7 @@ Full release notes: [CHANGELOG.md](CHANGELOG.md) — 26 条发布记录（含 0.
 ```bash
 npm install
 
-npm test        # 534 unit tests (fake-grape stub, no live server)
+npm test        # 541 unit tests (fake-grape stub, no live server)
 
 npm run smoke   # real stdio JSON-RPC round-trip: initialize → tools/list → tools/call
 ```

@@ -6,6 +6,12 @@
 
 ## Unreleased
 
+### Fixed
+
+- **pipeline 5 节点与业务态口径（#54）**：`grape_get_pipeline_info` 在 pipeline 响应只含 `segments` 时，客户端经 issue detail 取 `scene_id`、再取场景节点链补齐 `scene_nodes`（进程内成功缓存 300s、失败 60s 后重试）。渲染按完整场景链计数——未派发节点显示 `[WAIT]`、不再出现 4/4 与 4/5 两套口径；页脚展示 `issue_stage` / `issue_task_status` / `review_status` / `sre_result`，并在节点态与业务态不一致时给出一句「审核闸门等待决策」解释（不自动改写状态）；场景链获取失败降级为事件流渲染并显式提示，不抛错。
+- **review 决策通道 405→403（#54）**：`grape_review_pass` / `grape_review_reject` 在用户级凭据下若服务端回 `405`，客户端按通道边界归一为 `403`、错误码 `E_REVIEW_CHANNEL`、`details.original_status=405`，hint 同时给出 takeover 会话与 Grape WebUI 两条替代路径；`GrapeApiError` 新增可选 `details`（向后兼容）。
+- **review 权限矩阵（#54）**：双语 README 增 `tk_` / `tko_` / `grape_` 三种凭据对 review-pass/reject、confirm-done 与读取的权限矩阵。
+
 ## 0.5.3-next.0 (2026-12-02)
 
 > **npm next 通道候选版**：以 `npm publish --tag next` 发布——latest 仍指 0.5.2，`npm i -g @grape-dev/grape-kit` 默认不落本版。载荷：服务端 2.3.1a1 契约联动（#50 review.decide）与 doctor 凭据有效性探针（#46）；转正 0.5.3 stable 另批。
