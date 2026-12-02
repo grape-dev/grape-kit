@@ -146,6 +146,9 @@ export function renderPipeline(data) {
   let verdict = `${stats.done}/${total} 节点完成`
   if (stats.fail) verdict += ` · ❌ ${stats.fail} 个失败节点`
   if (current) verdict += ` · 当前：${current.agent ?? current.tag ?? '?'} ${String(current.status).toLowerCase() === 'takeover' ? '已被本地接管' : '执行中'}`
+  const _review = String(data.review_status ?? '').toLowerCase()
+  if (_review === 'pending_review') verdict += ' · 节点已完成但业务待审核'
+  else if (_review && _review !== 'approved' && _review !== 'none') verdict += ` · 审核=${data.review_status}`
   lines.push(`│  进度 [${bar}] ${pct}%`)
   lines.push(`└─ ${verdict}${overall}`)
   const biz = []
