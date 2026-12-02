@@ -322,6 +322,62 @@ test('review.decide 回执按 changed/status/reason 渲染，未命中给下一�
   assert.match(md, /grape_get_pipeline_info|核对|重试/, '未命中应给下一步')
 })
 
+test('pipeline native 补齐场景节点链并渲染 5 节点（Issue #54）', async () => {
+  const calls = []
+  const ok = (o) => new Response(JSON.stringify(o), { status: 200, headers: { 'content-type': 'application/json' } })
+  await withFakeFetch(async (url, opts) => {
+    const u = String(url)
+    calls.push({ url: u, method: opts.method })
+    if (u.endsWith('/api/issues/acme/demo/54/pipeline')) {
+      return ok({
+        issue: { number: 54 },
+        issue_stage: 'qa', issue_task_status: 'pending_review', review_status: 'pending_review',
+        segments: [
+          { seq: 1, agent: 'vod', status: 'completed' },
+          { seq: 2, agent: 'issue', status: 'completed' },
+          { seq: 3, agent: 'coding', status: 'completed' },
+          { seq: 4, agent: 'qa', status: 'completed' },
+        ],
+      })
+    }
+    if (u.endsWith('/api/issues/acme/demo/54')) return ok({ issue_number: 54, issue_id: 9, scene_id: 'scene-54' })
+    if (u.endsWith('/api/scenes/scene-54')) return ok({ id: 'scene-54', nodes: [{ tag: 'vod' }, { tag: 'issue' }, { tag: 'coding' }, { tag: 'qa' }, { tag: 'sre' }] })
+    return ok({})
+  }, async () => {
+    const tool = findTool('grape_get_pipeline_info')
+    const p = await tool.native({ owner: 'acme', repo: 'demo', number: 54 })
+    assert.equal(p.scene_nodes?.length, 5, 'native 应挂上完整 5 节点场景链')
+    assert.ok(calls.some((c) => c.url.endsWith('/api/scenes/scene-54')), '应按 scene_id 取场景节点')
+    const md = tool.render(p)
+    assert.match(md, /sre\s+\[WAIT\]/, '未执行节点 sre 显示 [WAIT]')
+    assert.match(md, /4\/5 节点完成/, '进度按 5 节点计数')
+    assert.match(md, /review_status=pending_review/, '渲染 review_status')
+    assert.match(md, /节点态 vs 业务态/, '给出解释句')
+  })
+})
+
+test('pipeline native 场景链取失败降级为事件流并显式提示，不抛错（Issue #54）', async () => {
+  const ok = (o) => new Response(JSON.stringify(o), { status: 200, headers: { 'content-type': 'application/json' } })
+  await withFakeFetch(async (url) => {
+    const u = String(url)
+    if (u.endsWith('/api/issues/acme/demo/55/pipeline')) {
+      return ok({ issue: { number: 55 }, segments: [{ seq: 1, agent: 'vod', status: 'completed' }, { seq: 2, agent: 'issue', status: 'running' }] })
+    }
+    if (u.endsWith('/api/issues/acme/demo/55')) return ok({ issue_number: 55, issue_id: 10, scene_id: 'scene-55' })
+    if (u.endsWith('/api/scenes/scene-55')) return new Response(JSON.stringify({ detail: 'boom' }), { status: 500, headers: { 'content-type': 'application/json' } })
+    return ok({})
+  }, async () => {
+    const tool = findTool('grape_get_pipeline_info')
+    let p
+    await assert.doesNotReject(async () => { p = await tool.native({ owner: 'acme', repo: 'demo', number: 55 }) }, '取链失败不得抛错')
+    assert.ok(p.scene_nodes_error, '应附 scene_nodes_error 供渲染降级')
+    assert.ok(!p.scene_nodes || p.scene_nodes.length === 0, '失败时不伪造场景链')
+    const md = tool.render(p)
+    assert.match(md, /vod/, '降级仍渲染事件流节点')
+    assert.match(md, /场景节点链获取失败/, '显式提示降级原因')
+  })
+})
+
 test('审核工具 403 抛出带修复动作的通道提示', async () => {
   const calls = []
   await withFakeFetch(
