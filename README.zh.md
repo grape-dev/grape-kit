@@ -271,6 +271,7 @@ npx -y @grape-dev/grape-kit intro     # 随时重看能力地图
 
 | 版本 | 日期 | 要点 |
 |---|---|---|
+| 0.5.3-next.1 | 2026-12-02 | npm next 通道候选（`--tag next` 发布，latest 仍为 0.5.2，转正 0.5.3 另批）：doctor 契约连通性显示修复（#52）——`connectivityCheck()` 返回值对齐 `printChecks()` 三态前缀：2xx → `ok（contract <code>）` 渲染 `[ok]`，不可达/超时/无输出 → `note（网络不可达/超时，非凭据结论；请确认服务端已启动且地址可达）` 渲染 `[--]`，其它状态码原样返回仍 `[!!]`（契约端点真故障需修复）；三态判定仍只在 `printChecks()` 一处。不发额外网络请求、不带 `--probe` 零网络行为不变、无 API/MCP 契约变化 |
 | 0.5.3-next.0 | 2026-12-02 | npm next 通道候选（`--tag next` 发布，latest 仍为 0.5.2，转正 0.5.3 另批）：审核工具对齐 `review.decide` 契约（#50，服务端 2.3.1a1）——`grape_review_pass` / `grape_review_reject` 改走 `/api/issues/{issue_id}/review-pass` / `review-reject`（内部 `issue_id` 由 `GET /api/issues/{owner}/{repo}/{number}` 直读解析，与 `confirm-done` 共用 resolver，避开列表默认 `per_page=20` 导致待审 issue 不在首页时的误报 404），请求体对齐 `_ReviewPassBody`（`target`/`evidence`/`pr_number`）与 `_ReviewRejectBody`（`target`/`reason`），旧 `comment` 入参保留为 `evidence`/`reason` 别名，回执渲染真实 `changed`/`status`/`reason`；客户端能力握手声明 `review.decide=true` · doctor `--probe` 凭据有效性探针（#46）——用 `resolveCredentials()` 实际生效 token 真调 `GET /api/auth/me`，把「doctor 全绿但调用 401」变成明确 FAIL：200 → `[ok]`（含用户名与档位）、401 → `[!!]` 附 `hintFor(401)` 恢复指引与档位标签、网络与 5xx → `[--]` 备注，无 token 不发请求，不带 `--probe` 零网络，不回显 token |
 | 0.5.2-next.0 | 2026-11-26 | npm next 通道候选（`--tag next` 发布，latest 仍为 0.5.1，转正 0.5.2 另批）：本地接管 workspace 覆盖（#37）——`grape_takeover_start` 新增可选 `workspace` 入参，统一解析优先级 `args.workspace` > `bundle.workspace.cwd_hint` > `process.cwd()`（`resolveLocalWorkspace`），技能物化 / 接管脚本 `{{CWD}}` / `GRAPE_AUTH_FILE` 均以解析出的本地路径为准，返回体带 `workspace_effective`，与云端路径不一致显式披露、不静默替换 · `GRAPE_AUTH_FILE` 本地化（#37）——`{{CWD}}` 占位符按本地 workspace 填充，`cwd_hint` 根内云端路径按前缀替换为本地 workspace，自定义绝对路径与相对路径一律不改写（绝对路径提示本机可能不可读）· `grape_git_credential` 换券会话根收敛为单一解析器 `resolveCredentialSessionRoot`（#37）——`cwd_hint` 在本机存在时作可信越界边界（工作区外拒绝且不落盘），本地接管时显式 workspace 即会话根并明确降级披露，返回 `session_root` / `session_boundary` / `session_root_note` |
 | 0.5.1 | 2026-11-25 | 0.5.1-next.0 转正版：package.json 新增 `mcpName` 归属字段（Official MCP Registry 验证要求，无功能影响）；next 通道候选全部载荷（#28 技能物化 / #30 派发判据 / #31 git 写回 / #32 capabilities 握手）随本版转正进入 latest |
@@ -290,7 +291,7 @@ npx -y @grape-dev/grape-kit intro     # 随时重看能力地图
 | 0.3.0 | 2026-11-11 | 传输层原生化：原生 HTTP 直连，grape CLI/Python 变可选（401 回退通道） |
 | 0.2.x | 2026-11-09 前 | 13→31 工具扩展 · worker_onboard · B1 接管闭环 |
 
-逐版本完整记录（发布日期、工具面变化、行为修复，覆盖 npm 全部 26 条发布记录——含 `0.0.0-stage` 占位包与 next 通道候选 `0.5.3-next.0`（latest 仍为 0.5.2），0.2.3 从未发布）：[CHANGELOG.md](CHANGELOG.md)
+逐版本完整记录（发布日期、工具面变化、行为修复，覆盖 npm 全部 27 条发布记录——含 `0.0.0-stage` 占位包与 next 通道候选 `0.5.3-next.1`（latest 仍为 0.5.2），0.2.3 从未发布）：[CHANGELOG.md](CHANGELOG.md)
 
 ## 设计原则
 
@@ -309,7 +310,7 @@ npx -y @grape-dev/grape-kit intro     # 随时重看能力地图
 ```bash
 npm install
 
-npm test        # 534 个单测（fake-grape 替身，不依赖真实服务端）
+npm test        # 539 个单测（fake-grape 替身，不依赖真实服务端）
 
 npm run smoke   # 真实 stdio JSON-RPC 往返：initialize → tools/list → tools/call
 ```
