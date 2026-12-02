@@ -258,11 +258,18 @@ export async function apiUpload(path, formData, opts = {}) {
 }
 
 /**
+ * 客户端能力名常量：CLIENT_CAPABILITIES 与 capabilities 门禁共用同一份字面量，
+ * 避免声明与实际判据两处漂移。
+ */
+export const CAP_SKILLS_MULTI = 'skills.multi'
+export const CAP_REVIEW_DECIDE = 'review.decide'
+
+/**
  * 客户端能力声明（Issue #32）：随握手请求上报，供新服务端在 session 建立时
  * 拦截未声明支持的旧客户端。当前 kit 已支持多技能渲染/判据（skills.multi）
  * 与审核决定语义（review.decide），两者一并声明。
  */
-export const CLIENT_CAPABILITIES = { 'skills.multi': true, 'review.decide': true }
+export const CLIENT_CAPABILITIES = { [CAP_SKILLS_MULTI]: true, [CAP_REVIEW_DECIDE]: true }
 
 /** 握手上报头单源：CLIENT_CAPABILITIES → `k=v,k=v`，新增能力不会与手写字符串漂移。 */
 function clientCapabilitiesHeader() {

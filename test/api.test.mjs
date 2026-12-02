@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
-import { resolveCredentials, apiRequest, GrapeApiError, waitTaskNative, api, getBaseUrl, grapeHome, readAuthChannel, npxCacheRoot, AGENT_TYPES, health, CLIENT_CAPABILITIES } from '../src/api.mjs'
+import { resolveCredentials, apiRequest, GrapeApiError, waitTaskNative, api, getBaseUrl, grapeHome, readAuthChannel, npxCacheRoot, AGENT_TYPES, health, CLIENT_CAPABILITIES, CAP_SKILLS_MULTI, CAP_REVIEW_DECIDE } from '../src/api.mjs'
 import { mkdtempSync, writeFileSync, rmSync, mkdirSync } from 'node:fs'
 import { tmpdir, homedir } from 'node:os'
 import { join } from 'node:path'
@@ -320,6 +320,12 @@ test('health：上报 client_capabilities 头并返回服务端能力', async ()
     assert.equal(CLIENT_CAPABILITIES['skills.multi'], true)
     assert.equal(CLIENT_CAPABILITIES['review.decide'], true)
   } finally { srv.close() }
+})
+
+test('能力名常量单源：CLIENT_CAPABILITIES 复用 CAP_* 常量，不与 capabilities 门禁漂移', () => {
+  assert.equal(CAP_SKILLS_MULTI, 'skills.multi')
+  assert.equal(CAP_REVIEW_DECIDE, 'review.decide')
+  assert.deepEqual(CLIENT_CAPABILITIES, { [CAP_SKILLS_MULTI]: true, [CAP_REVIEW_DECIDE]: true })
 })
 
 /* ── Issue #39 QA 复审（PR !37）：skillDownload 端点封装——binary 通道 / timeoutMs 透传 / 403 下一步 ── */

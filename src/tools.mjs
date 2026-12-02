@@ -970,15 +970,14 @@ async function reviewPost(path, body) {
 }
 
 /**
- * 审核端点契约（2.3.1+）要求内部 issue_id，而不是 owner/repo/number。
- * 先按公开列表解析真值再发决定请求；找不到或响应缺 id 时给可执行错误，不猜路径。
+ * 契约端点（review-* / confirm-done）要求内部 issue_id，而不是 owner/repo/number。
+ * 直读 issue detail 解析真值：列表默认 per_page=20，待审 issue 不在首页时会被误判 404。
+ * 找不到或响应缺 id 时给可执行错误，不猜路径。
  */
-async function resolveReviewIssueId(owner, repo, number) {
-  const list = await api.listIssues(owner, repo)
-  const row = (list?.issues || []).find((i) => Number(i.issue_number) === Number(number))
-  if (!row) throw new GrapeApiError(`未找到 #${number}（${owner}/${repo}）`, { status: 404, hint: '先用 grape_list_issues 核对编号与仓库，再重试审核动作。' })
-  const id = row.issue_id ?? row.id
-  if (!id) throw new GrapeApiError(`#${number} 缺少内部 issue_id，无法调用契约审核端点`, { status: 502, hint: '回读 issues 列表确认服务端返回 issue_id；缺失属平台响应异常，不要改用旧路径。' })
+async function resolveIssueId(owner, repo, number) {
+  const det = await api.issueDetail(owner, repo, number)
+  const id = det && (det.issue_id ?? det.id)
+  if (!id) throw new GrapeApiError(`#${number} 缺少内部 issue_id，无法调用契约端点`, { status: 502, hint: '回读 issue detail 确认服务端返回 issue_id；缺失属平台响应异常，不要改用旧路径。' })
   return id
 }
 
@@ -1711,7 +1710,7 @@ export const TOOLS = [
     },
     async native(a) {
       const body = reviewPassBody(a)
-      const id = await resolveReviewIssueId(a.owner, a.repo, a.number)
+      const id = await resolveIssueId(a.owner, a.repo, a.number)
       return reviewPost(`/api/issues/${id}/review-pass`, body)
     },
     render(json) {
@@ -1742,7 +1741,7 @@ export const TOOLS = [
     },
     async native(a) {
       const body = reviewRejectBody(a)
-      const id = await resolveReviewIssueId(a.owner, a.repo, a.number)
+      const id = await resolveIssueId(a.owner, a.repo, a.number)
       return reviewPost(`/api/issues/${id}/review-reject`, body)
     },
     render(json) {
@@ -1759,10 +1758,8 @@ export const TOOLS = [
     description: '确认完成（开发者确认通道）：issue 实际已完成但单据未落终态时，以开发者身份确认收尾（效果等同 WebUI 确认完成/CLI issues confirm done）。通道：confirm-done 仅放行会话级 tk_ token，用户级 grape_ Key 会 403。⚠️ 用户决策层动作：确认前向用户核实成果真实存在。',
     schema: { type: 'object', properties: { owner: str('仓库 owner'), repo: str('仓库名'), number: num('issue 编号'), confirmation: str('完成确认说明（必填）') }, required: ['owner', 'repo', 'number', 'confirmation'] },
     async native(a) {
-      const list = await api.listIssues(a.owner, a.repo)
-      const row = (list.issues || []).find((i) => Number(i.issue_number) === Number(a.number))
-      if (!row) throw new Error(`未找到 #${a.number}`)
-      return reviewPost(`/api/issues/${row.id}/confirm-done`, { confirmation: a.confirmation })
+      const id = await resolveIssueId(a.owner, a.repo, a.number)
+      return reviewPost(`/api/issues/${id}/confirm-done`, { confirmation: a.confirmation })
     },
     render(json) {
       return json && typeof json === 'object' && !json.detail
