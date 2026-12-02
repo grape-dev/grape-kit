@@ -316,7 +316,9 @@ test('health：上报 client_capabilities 头并返回服务端能力', async ()
     const r = await health({ env })
     assert.equal(r.version, '2.0.0')
     assert.match(clientHeader, /skills\.multi=true/)
+    assert.match(clientHeader, /review\.decide=true/)
     assert.equal(CLIENT_CAPABILITIES['skills.multi'], true)
+    assert.equal(CLIENT_CAPABILITIES['review.decide'], true)
   } finally { srv.close() }
 })
 
