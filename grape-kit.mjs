@@ -199,11 +199,19 @@ function printInstallGuide() {
 const baseChecks = () => [nodeCheck(), ...envChecks()]
 /** 单宿主详情与裸 doctor 汇总共用的检查序列（CLI 位于 node 之后），避免位置切片耦合 */
 const baseChecksWithCli = () => [nodeCheck(), cliCheck(), ...envChecks()]
+/** 契约连通性探针：返回值必须自带三态前缀（printChecks 按前缀渲染，裸字符串一律 [!!]）。
+ *  可达且 2xx → `ok（contract <状态码>）`；不可达/超时 → `note（网络不可达…）`（非失败结论，
+ *  避免把网络故障误报成必须修复的故障）；其余状态码原样保留 → [!!]（契约端点真故障）。
+ *  Issue #52：成功路径曾返回裸 `contract 200`，被渲染成 [!!]，破坏「没有 [!!] 即就绪」的约定。 */
 function connectivityCheck(baseUrl) {
   const r = spawnSync(process.execPath, ['-e',
     `fetch(process.argv[1] + '/static/openapi.json').then(r => console.log('contract ' + r.status)).catch(() => console.log('contract unreachable'))`,
     baseUrl], { encoding: 'utf8', timeout: 20_000 })
-  return String(r.stdout).trim() || '探测失败'
+  const out = String(r.stdout).trim()
+  const hit = /^contract (\d+)$/.exec(out)
+  if (hit && Number(hit[1]) >= 200 && Number(hit[1]) < 300) return `ok（contract ${hit[1]}）`
+  if (!hit) return 'note（网络不可达/超时，非凭据结论；请确认服务端已启动且地址可达）'
+  return out
 }
 /** 检查项渲染三态：ok 前缀 → [ok]（通过）；note 前缀 → [--]（信息行，如优先级视图的
  *  未命中/被覆盖档——非失败、无修复动作，混进 [!!] 或 [ok] 都会误导「全部 [ok] 即就绪」的约定）；
