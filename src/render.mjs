@@ -200,7 +200,7 @@ export function renderPipeline(data) {
   if (current) verdict += ` · 当前：${current.agent ?? current.tag ?? '?'} ${String(current.status).toLowerCase() === 'takeover' ? '已被本地接管' : '执行中'}`
   lines.push(`│  进度 [${bar}] ${pct}%`)
   if (data.scene_nodes_error) lines.push(`│  场景节点链获取失败（${String(data.scene_nodes_error).slice(0, 160)}），仅按事件流渲染；节点分解可能少于完整链`)
-  const issueStage = data.issue_stage ?? data.issue?.stage ?? data.issue?.issue_stage
+  const issueStage = data.issue_stage ?? data.issue?.issue_stage ?? data.issue?.stage ?? data.stage
   const taskStatus = data.issue_task_status ?? data.issue?.task_status
   const reviewStatus = data.review_status ?? data.issue?.review_status
   const sreResult = data.sre_result ?? data.issue?.sre_result
@@ -229,12 +229,6 @@ export function renderPipeline(data) {
     lines.push('│  节点态 vs 业务态：节点态表示本 issue 已派发执行的节点事件，业务态表示 issue_stage / review_status；两者不一致属审核闸门等待决策，不是节点漏跑。')
   }
   lines.push(`└─ ${verdict}${overall}`)
-  const biz = []
-  if (data.issue_stage || data.stage) biz.push(`阶段=${data.issue_stage ?? data.stage}`)
-  if (data.issue_task_status) biz.push(`节点态=${data.issue_task_status}`)
-  if (data.review_status) biz.push(`审核=${data.review_status}`)
-  if (data.sre_result) biz.push(`SRE=${data.sre_result}`)
-  if (biz.length) lines.push(`   业务状态: ${biz.join(' · ')}`)
   // Mermaid 图形（宿主支持则渲染为图，不支持则忽略）
   const mm = ['```mermaid', 'flowchart LR']
   nodes.forEach((n, i) => {
