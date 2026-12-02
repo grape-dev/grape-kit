@@ -23,8 +23,7 @@ import { basename, join, resolve, dirname, isAbsolute, resolve as resolvePath } 
 import { fileURLToPath } from 'node:url'
 import { zipDirectory } from './zip.mjs'
 import { api, apiRequest, getBaseUrl, AGENT_TYPES, normalizeTriggerAgent, GrapeApiError } from './api.mjs'
-import { materializeSkillAssets, SKILL_ROOT_DIRNAME } from './skill-materialize.mjs'
-import { materializeTakeoverPackaging } from './takeover-packaging.mjs'
+import { materializeSkillAssets, materializeTakeoverScripts, materializeTakeoverToken, SKILL_ROOT_DIRNAME, SCRIPTS_DIRNAME, TAKEOVER_TOKEN_FILENAME } from './skill-materialize.mjs'
 import { getServerCapabilities, normalizeSkills, evaluateTakeoverGate } from './capabilities.mjs'
 
 /** kit 安装根（发布包含 skills/，Node 版接管脚本随 skill 副本分发） */
@@ -188,25 +187,40 @@ async function attachSkillMaterialization(json, { workspace, repo } = {}) {
     }
   }
   if (json.detail) return json
+  const failShape = (e) => ({
+    status: 'failed',
+    skill: '',
+    path: '',
+    fileCount: 0,
+    hasReferences: false,
+    source: '',
+    reason: e && e.message ? e.message : String(e),
+  })
   try {
     // Issue #39：repo 上下文只喂引用形态的下载端点（repo scope 技能过滤；官方/个人技能自动忽略）；
     // env 走 mergeBundleEnv——bundle.env 不得遮蔽用户级凭据/baseUrl（QA 复审）
     json.skillMaterialization = await materializeSkillAssets(bundle.assets?.skill, cwd, { env: mergeBundleEnv(bundle.env), repo })
   } catch (e) {
-    json.skillMaterialization = {
-      status: 'failed',
-      skill: '',
-      path: '',
-      fileCount: 0,
-      hasReferences: false,
-      source: '',
+    json.skillMaterialization = failShape(e)
+  }
+  // Issue #53：脚本与接管凭据同样落盘；各自失败只告警，不作废已建立会话。
+  // 凭据只认本次接管 bundle.env.GRAPE_SESSION_TOKEN（绝不把宿主自身 token 写进工作区）。
+  try {
+    json.scriptsMaterialization = await materializeTakeoverScripts(bundle.assets?.scripts ?? bundle.scripts, cwd)
+  } catch (e) {
+    json.scriptsMaterialization = { status: 'failed', dir: '', files: [], fileCount: 0, reason: e && e.message ? e.message : String(e) }
+  }
+  try {
+    json.tokenMaterialization = await materializeTakeoverToken((bundle.env || {}).GRAPE_SESSION_TOKEN, cwd, { baseUrl: getBaseUrl() })
+  } catch (e) {
+    json.tokenMaterialization = {
+      status: 'failed', path: '', mode: '', env: {}, git_ignore: { is_git: false, excluded: false },
       reason: e && e.message ? e.message : String(e),
     }
   }
-  try {
-    json.takeoverPackaging = materializeTakeoverPackaging(bundle, cwd)
-  } catch (e) {
-    json.takeoverPackaging = { root: cwd, script_files: [], token_file: '', warnings: [`packaging_failed:${e.message || e}`] }
+  if (json.tokenMaterialization.status === 'ok') {
+    // GRAPE_AUTH_FILE 显式回填到返回的 bundle.env：渲染可见，子进程可继承
+    json.bundle = { ...bundle, env: { ...(bundle.env || {}), ...json.tokenMaterialization.env } }
   }
   return json
 }
@@ -2221,6 +2235,9 @@ export const TOOLS = [
       '或用 grape_takeover_abort 让渡回流水线（当前节点重新派发，链不断）。' +
       '⚠️ push 能力边界：tko_ 仅 repo_session 能力，**不含 git 凭据注入**；洁净机器用 `grape_git_credential` 以 tko_ 换一次性本仓券（600s → GIT_ASKPASS 0700）后 push，PR 用 `grape_create_pull`。' +
       `接管同时把平台下发的 bundle.assets.skill 物化到本地工作区 <cwd>/${SKILL_ROOT_DIRNAME}/<skill>/（SKILL.md + references/），渲染给出落盘路径；旧平台未下发技能包时显式提示未物化。` +
+      `bundle.assets.scripts 物化到 <cwd>/${SCRIPTS_DIRNAME}/（目录 0700、普通脚本 0600、exec 脚本 0700）；` +
+      `bundle.env.GRAPE_SESSION_TOKEN 物化到 <cwd>/${TAKEOVER_TOKEN_FILENAME}（0600，JSON auth 文件）并把 \`GRAPE_AUTH_FILE\` 指向它（工作区内先写 .git/info/exclude 并 check-ignore 复核，凭据不进提交）。` +
+      `脚本/凭据物化失败只置 status:failed + reason 并告警，不作废已建立的接管会话；渲染不回显 token 明文。` +
       '⚠️ 引用形态（Issue #39）：`files` 条目只持 `__obs_key__`（无 content/text/data/body）时，客户端先按资产内短签 URL / 契约端点 `GET /api/skills/by-id/{id}/download` 拉 zip 物化；拉不到即 `failed`，渲染行按失败类别给下一步。失败两类：端点 401/403 属凭据缺口——该端点 scope=user_only，接管凭据（tko_/tk_）不可用，换用户级 grape_ 凭据环境或让服务端转 inline/zip_url；其余（缺 skill_id/短签、条目缺正文、混合形态）属平台下发格式问题——找平台改下发，重试客户端无用。两路都解析不出即 `failed`，盘上零副作用，不再静默落 0 字节空文件。' +
       '本地接管（服务端在别的机器/云端跑）时务必传 `workspace`=本机绝对路径：解析优先级 `workspace` > `bundle.workspace.cwd_hint` > `process.cwd()`，' +
       '物化目录、脚本 `{{CWD}}`、`GRAPE_AUTH_FILE` 一律以解析出的本地路径为准；与 cwd_hint 不一致时渲染显式披露「云端路径在本机不存在，已改用本地路径」，不静默替换。' +
@@ -2329,12 +2346,30 @@ export const TOOLS = [
           lines.push(`- 下一步：${skillMaterializeNextStep(sm.reason)}`)
         }
       }
-      const tp = json.takeoverPackaging
-      if (tp && typeof tp === 'object') {
-        lines.push('', '**接管资产落盘**', '')
-        if (tp.script_files?.length) lines.push(`- 脚本: ${tp.script_files.length} 个 → .grape-takeover/`)
-        if (tp.token_file) lines.push(`- tko_ 凭据: ${tp.token_file}（0600，仅本次会话）`)
-        for (const w of tp.warnings || []) lines.push(`- ⚠️ ${w}`)
+      // Issue #53：脚本与接管凭据落盘结果（native 后置写入；无字段时保持既有渲染）
+      const scm = json.scriptsMaterialization
+      if (scm && typeof scm === 'object' && scm.status !== 'skipped') {
+        lines.push('', '**接管脚本物化（本地工作区）**', '')
+        if (scm.status === 'ok') {
+          lines.push(`- 脚本: ${scm.fileCount} 个 · 目录 ${scm.dir}`)
+          for (const f of (scm.files || []).slice(0, 20)) lines.push(`  - ${f.path}（${f.mode}）`)
+          lines.push('', '_脚本已落盘可直接执行；路径占位符已按本地 workspace 渲染。_')
+        } else {
+          lines.push(`- ⚠️ 脚本未能物化：${scm.reason || '未知原因'}（接管会话不受影响）`)
+          lines.push('- 下一步：按失败原因修正下发脚本（filename/路径/正文）后重开接管；平台内联脚本渲染仍可用于手工执行。')
+        }
+      }
+      const tk = json.tokenMaterialization
+      if (tk && typeof tk === 'object' && tk.status !== 'skipped') {
+        if (tk.status === 'ok') {
+          lines.push('', '**接管凭据落盘**', '')
+          lines.push(`- 接管凭据已落盘: ${tk.path}（权限 ${tk.mode}，GRAPE_AUTH_FILE 已指向该文件）`)
+          lines.push('- 用法：`export GRAPE_AUTH_FILE=' + tk.path + '`（子进程/后续会话按该文件读取 tko_；token 明文不在此处回显）。')
+          const gi = tk.git_ignore
+          if (gi && gi.is_git) lines.push(`- git 排除: \`/${TAKEOVER_TOKEN_FILENAME}\` 已写入 \`${gi.exclude_path}\` 并 check-ignore 复核通过（不得提交）`)
+        } else {
+          lines.push('', `- ⚠️ 接管凭据未能落盘：${tk.reason || '未知原因'}（接管会话仍有效；本次仍可用 env.GRAPE_SESSION_TOKEN 继续）`)
+        }
       }
       if (sid) {
         const scriptDir = `${KIT_ROOT}/skills/grape-remote/scripts/takeover`
