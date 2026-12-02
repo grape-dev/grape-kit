@@ -982,7 +982,7 @@ async function ensureNextNodeDispatched(json, args = {}, apiMod = api) {
  * 审核 = x-token-scope=session/tk_ 专属；confirm-done = x-token-scope=user_only。
  * 共用一个 hint 会把用户推向错误凭据方向（QA 第 9 轮）。
  */
-const REVIEW_TK_ONLY_HINT = '审核端点仅放行会话级 tk_ token；用户级 grape_ Key 会被 403 拒绝（属凭据通道边界，不是权限缺失）。请改用 Grape WebUI 审核，或由持有 tk_ 会话的宿主执行。'
+const REVIEW_TK_ONLY_HINT = '审核端点仅放行会话级 tk_ token；用户级 grape_ Key 会被 403 拒绝（属凭据通道边界，不是权限缺失）。请改用 takeover 接管会话（持 tko_ 的宿主执行），或在 Grape WebUI 审核。'
 const CONFIRM_DONE_USER_ONLY_HINT = 'confirm-done 端点 x-token-scope=user_only：仅放行用户级 grape_ / Web JWT，会话级 tk_ 会被 403 拒绝（属凭据通道边界，不是权限缺失）。请改用用户级 grape_ 凭据（或 GRAPE_CLI_MODE=USER）后重试，或用 Grape WebUI 确认完成。'
 
 async function reviewPost(path, body, hint = REVIEW_TK_ONLY_HINT) {
@@ -991,6 +991,16 @@ async function reviewPost(path, body, hint = REVIEW_TK_ONLY_HINT) {
   } catch (e) {
     if (e instanceof GrapeApiError && e.status === 403) {
       throw new GrapeApiError(e.message, { status: 403, code: e.code, hint })
+    }
+    // 老服务端可能以 405（方法不允许）回应用户级通道：按通道边界归一为 403，
+    // 保留原始状态码，避免被误读成「路径/方法写错」而反复改路径。
+    if (e instanceof GrapeApiError && e.status === 405) {
+      throw new GrapeApiError(`${e.message}（HTTP 405 → 归一为 403：审核通道不接受该凭据通道）`, {
+        status: 403,
+        code: 'E_REVIEW_CHANNEL',
+        hint,
+        details: { original_status: 405 },
+      })
     }
     throw e
   }
