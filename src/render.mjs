@@ -227,6 +227,7 @@ export function renderPipeline(data) {
   const stagedBehind = stageIdx >= 0 && lastDone >= 0 && stageIdx < lastDone
   if (!hasRunning && (String(reviewStatus ?? '').toLowerCase() === 'pending_review' || stagedBehind)) {
     lines.push('│  节点态 vs 业务态：节点态表示本 issue 已派发执行的节点事件，业务态表示 issue_stage / review_status；两者不一致属审核闸门等待决策，不是节点漏跑。')
+    lines.push('│  下一步：审核闸门需人工决策——按 review_status 调 grape_review_pass / grape_review_reject，确认收尾用 grape_confirm_done。')
   }
   lines.push(`└─ ${verdict}${overall}`)
   // Mermaid 图形（宿主支持则渲染为图，不支持则忽略）

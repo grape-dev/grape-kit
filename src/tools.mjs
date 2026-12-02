@@ -960,7 +960,7 @@ async function ensureNextNodeDispatched(json, args = {}, apiMod = api) {
  * （曾误写成 api.apiRequest → 三个工具 native 必崩）。403 属凭据通道边界，
  * 补上可执行的修复动作，避免用户误以为权限缺失而反复重试。
  */
-const REVIEW_CHANNEL_HINT = '审核端点仅放行会话级 tk_ token；用户级 grape_ Key 会被 403 拒绝（属凭据通道边界，不是权限缺失）。请改用 takeover 接管会话（持 tko_ 的宿主执行），或在 Grape WebUI 审核。'
+const REVIEW_CHANNEL_HINT = '审核端点仅放行会话级 tk_ token；用户级 grape_ Key 与 tko_ 接管凭据均会被 403 拒绝（属凭据通道边界，不是权限缺失）。请由持有 tk_ 会话的宿主执行，或在 Grape WebUI 审核。'
 
 async function reviewPost(path, body) {
   try {
@@ -971,6 +971,7 @@ async function reviewPost(path, body) {
         status: 403,
         code: e.code,
         hint: REVIEW_CHANNEL_HINT,
+        details: e.details,
       })
     }
     // 老服务端可能以 405（方法不允许）回应用户级通道：按通道边界归一为 403，
@@ -1328,7 +1329,7 @@ export function resetSceneChainCache() { sceneChainCache.clear() }
  * 再取场景节点链挂到 scene_nodes。任一步失败只附 scene_nodes_error，不抛错——渲染层降级为事件流。
  * 进程内按 scene_id 缓存（成功 300s，失败 60s），避免每次查询都多打两次 HTTP。
  */
-async function attachSceneNodes(p, args) {
+async function attachSceneNodes(p, args, apiMod = api) {
   if (!p || typeof p !== 'object') return p
   const direct = p.nodes ?? p.pipeline?.nodes
   if (Array.isArray(direct) && direct.length) return p
@@ -1337,7 +1338,7 @@ async function attachSceneNodes(p, args) {
   let detailError = ''
   if (!sceneId) {
     try {
-      const det = await api.issueDetail(args.owner, args.repo, args.number)
+      const det = await apiMod.issueDetail(args.owner, args.repo, args.number)
       sceneId = String(det?.scene_id ?? det?.scene?.id ?? det?.scene?.scene_id ?? '').trim()
     } catch (e) {
       detailError = String(e?.message || e)
@@ -1354,16 +1355,15 @@ async function attachSceneNodes(p, args) {
     else p.scene_nodes_error = cached.error
     return p
   }
-  try {
-    const scene = await api.scenesDetail(sceneId)
-    const nodes = (Array.isArray(scene?.nodes) ? scene.nodes : [])
-      .map((n) => ({ tag: String(n?.tag ?? n?.id ?? n?.agent ?? n?.skill ?? n?.name ?? '').trim(), skill: String(n?.skill ?? '').trim() }))
-      .filter((n) => n.tag)
-    if (!nodes.length) throw new Error('场景未返回节点链')
+  // 复用 resolveSceneChain 的取链口径（含 scenesDetail 调用与失败分类），
+  // 不再另写一套 nodes 解析；apiMod 可注入，测试/替代实现不绕过依赖注入。
+  const scene = await resolveSceneChain({ ...p, scene_id: sceneId }, args, apiMod)
+  if (scene.chain.length) {
+    const nodes = scene.chain.map((tag) => ({ tag }))
     p.scene_nodes = nodes
     sceneChainCache.set(sceneId, { fetchedAt: now, ttl: SCENE_CHAIN_TTL_MS, nodes })
-  } catch (e) {
-    p.scene_nodes_error = String(e?.message || e).slice(0, 200)
+  } else {
+    p.scene_nodes_error = scene.source === 'scene_failed' ? '场景接口取链失败' : '场景未返回节点链'
     sceneChainCache.set(sceneId, { fetchedAt: now, ttl: SCENE_CHAIN_FAIL_TTL_MS, error: p.scene_nodes_error })
   }
   return p
@@ -1540,7 +1540,7 @@ export const TOOLS = [
   },
   {
     name: 'grape_get_pipeline_info',
-    description: '查看 issue 的流水线节点状态与业务态（vod→issue→coding→qa→sre）。读 issue pipeline 后按需补场景节点链，未派发节点显示 [WAIT]，页脚给出 issue_stage / issue_task_status / review_status / sre_result；场景链取不到时降级为事件流并提示，不报错。',
+    description: '查看单个 issue 的流水线节点状态与业务态（vod→issue→coding→qa→sre）。何时用：判断 issue 卡在哪个节点、是否等审核闸门、节点态与业务态是否一致；何时别用：仓库级场景蓝图用 grape_get_pipeline_roadmap，事件原文用 grape_get_issue_events。端点：GET issue pipeline 取节点/事件段，缺节点链时经 issue detail 取 scene_id 再读场景节点补齐，未派发节点显示 [WAIT]；页脚回读 issue_stage / issue_task_status / review_status / sre_result。场景链取不到时降级为事件流并显式提示，不抛错。',
     schema: { type: 'object', properties: OWNER_REPO_NUM, required: ['owner', 'repo', 'number'] },
     buildArgs(a) { return ['issues', 'pipeline', '--owner', a.owner, '--repo', a.repo, '--number', String(a.number)] },
     async native(a) {
@@ -1825,7 +1825,7 @@ export const TOOLS = [
       '审核通过（服务端能力 review.decide）：issue 处于 pending_review、你已核对审核点时用；不要用它确认需求完成——done 只能由人工 grape_confirm_done，传 done 会被 400。'
       + '端点：先按 owner/repo/number 解析内部 issue_id，再 POST /api/issues/{issue_id}/review-pass，请求体 target/evidence/pr_number（target 仅 processing）。'
       + '回读判据：响应 changed/status/reason——changed=false 时按 reason（如 not_pending_review）先用 grape_get_pipeline_info 核对状态，再决定是否重试。'
-      + '通道：仅放行会话级 tk_ token，用户级 grape_ Key 会 403（改用 takeover（tko_）会话或 Grape WebUI）；服务端回 405 时客户端归一为 403，原始状态见 details.original_status。旧入参 comment 作为 evidence 别名保留。',
+      + '通道：仅放行会话级 tk_ token；用户级 grape_ Key 与 tko_ 接管凭据均不可用——由持有 tk_ 会话的宿主执行，或在 Grape WebUI 审核。旧入参 comment 作为 evidence 别名保留。',
     schema: {
       type: 'object',
       properties: {
@@ -1857,7 +1857,7 @@ export const TOOLS = [
       '审核打回（服务端能力 review.decide）：issue 处于 pending_review、你判定未通过时用。⚠️ 用户决策层动作：打回前必须先向用户确认。'
       + '端点：先解析内部 issue_id，再 POST /api/issues/{issue_id}/review-reject，请求体 target/reason（target=processing 打回整改，或 awaiting_input 转澄清；reason 必填）。'
       + '回读判据：响应 changed/status/reason——changed=false 时按 reason 先用 grape_get_pipeline_info 核对状态。'
-      + '通道：仅放行会话级 tk_ token，用户级 grape_ Key 会 403（改用 takeover（tko_）会话或 Grape WebUI）；服务端回 405 时客户端归一为 403，原始状态见 details.original_status。旧入参 comment 作为 reason 别名保留。',
+      + '通道：仅放行会话级 tk_ token；用户级 grape_ Key 与 tko_ 接管凭据均不可用——由持有 tk_ 会话的宿主执行，或在 Grape WebUI 审核。旧入参 comment 作为 reason 别名保留。',
     schema: {
       type: 'object',
       properties: {
@@ -1884,7 +1884,7 @@ export const TOOLS = [
   },
   {
     name: 'grape_confirm_done',
-    description: '确认完成（开发者确认通道）：issue 实际已完成但单据未落终态时，以开发者身份确认收尾（效果等同 WebUI 确认完成/CLI issues confirm done）。通道：confirm-done 仅放行会话级 tk_ token，用户级 grape_ Key 会 403。⚠️ 用户决策层动作：确认前向用户核实成果真实存在。',
+    description: '确认完成（开发者确认通道）：issue 实际已完成但单据未落终态时，以开发者身份确认收尾（效果等同 WebUI 确认完成/CLI issues confirm done）。何时用：人工已核实成果真实存在、单据却卡在未终态；何时别用：需求尚未真正完成（确认即落终态）。端点：先按 owner/repo/number 解析内部 issue_id，再 POST /api/issues/{issue_id}/confirm-done，请求体 confirmation 必填。回读判据：确认后复查 issue 详情/事件确认已落终态。通道：仅放行会话级 tk_ token；用户级 grape_ Key 与 tko_ 接管凭据均不可用——由持有 tk_ 会话的宿主执行，或在 Grape WebUI 审核。⚠️ 用户决策层动作：确认前向用户核实成果真实存在。',
     schema: { type: 'object', properties: { owner: str('仓库 owner'), repo: str('仓库名'), number: num('issue 编号'), confirmation: str('完成确认说明（必填）') }, required: ['owner', 'repo', 'number', 'confirmation'] },
     async native(a) {
       const id = await resolveIssueId(a.owner, a.repo, a.number)

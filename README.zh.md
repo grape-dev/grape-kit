@@ -111,8 +111,8 @@ npx -y @grape-dev/grape-kit uninstall --clean-global
 | 凭据 | review-pass / review-reject | confirm-done | 读取（pipeline / list） |
 |---|---|---|---|
 | `tk_`（会话） | ✅ 可用 | ✅ 可用 | ✅ |
-| `tko_`（接管，repo_session） | ❌ 不可用——仅继续节点 / 上报进度 | ✅ request-finish；最终 finish 需 `grape_` | ✅ |
-| `grape_`（用户 API Key） | ❌ 按设计 403——改用 takeover（`tko_`）会话或 Grape WebUI | ❌ 403 | ✅ |
+| `tko_`（接管，repo_session） | ❌ 不可用——仅继续节点 / 上报进度 | ❌ 不可用——接管走 request-finish，最终 finish 需 `grape_` | ✅ |
+| `grape_`（用户 API Key） | ❌ 按设计 403——由持有 `tk_` 会话的宿主执行，或使用 Grape WebUI | ❌ 403——由持有 `tk_` 会话的宿主执行，或使用 Grape WebUI | ✅ |
 
 服务端在这两个端点回 `405` 时，客户端归一为 `403`、错误码 `E_REVIEW_CHANNEL`，并在 `details.original_status` 保留 `405`，避免把「方法不允许」误读成路径写错。
 

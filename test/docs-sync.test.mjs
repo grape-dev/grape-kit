@@ -310,8 +310,8 @@ test('README 双语 --clean-global 说明：Windows 为注册表 + Git Bash rc �
 /* ── Issue #54：review 决策通道的用户级错误码归一为 403，三种凭据的权限矩阵必须双语同步 ── */
 test('Issue #54 README 双语 review 权限矩阵覆盖 tk_/tko_/grape_ × review-pass', () => {
   const cases = [
-    ['README.md', 'Review credential matrix (Issue #54)', /takeover|WebUI/i],
-    ['README.zh.md', 'Review 凭据权限矩阵（Issue #54）', /takeover|WebUI|接管/],
+    ['README.md', 'Review credential matrix (Issue #54)', /tk_.*host|WebUI/i],
+    ['README.zh.md', 'Review 凭据权限矩阵（Issue #54）', /tk_ 会话|WebUI/],
   ]
   for (const [name, title, alt] of cases) {
     const sec = sectionOf(read(name), title)

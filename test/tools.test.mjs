@@ -400,7 +400,7 @@ test('审核工具 403 抛出带修复动作的通道提示', async () => {
   )
 })
 
-test('用户级凭据 review 405 归一为 403（E_REVIEW_CHANNEL，保留 original_status，hint 给 takeover/WebUI）', async () => {
+test('用户级凭据审核 405 归一为 403（E_REVIEW_CHANNEL，保留 original_status，hint 给 tk_ 会话/WebUI）', async () => {
   const ok = (o) => new Response(JSON.stringify(o), { status: 200, headers: { 'content-type': 'application/json' } })
   await withFakeFetch(async (url, opts) => {
     const u = String(url)
@@ -408,22 +408,28 @@ test('用户级凭据 review 405 归一为 403（E_REVIEW_CHANNEL，保留 origi
     return new Response(JSON.stringify({ detail: 'method not allowed' }), { status: 405, headers: { 'content-type': 'application/json' } })
   }, async () => {
     const { GrapeApiError } = await import('../src/api.mjs')
-    for (const name of ['grape_review_pass', 'grape_review_reject']) {
+    const calls = {
+      'grape_review_pass': { owner: 'a', repo: 'b', number: 1, comment: 'x' },
+      'grape_review_reject': { owner: 'a', repo: 'b', number: 1, comment: 'x' },
+      'grape_confirm_done': { owner: 'a', repo: 'b', number: 1, confirmation: '完成' },
+    }
+    for (const [name, args] of Object.entries(calls)) {
       await assert.rejects(
-        findTool(name).native({ owner: 'a', repo: 'b', number: 1, comment: 'x' }),
+        findTool(name).native(args),
         (e) => e instanceof GrapeApiError
           && e.status === 403
           && e.code === 'E_REVIEW_CHANNEL'
           && e.details?.original_status === 405
-          && /takeover/i.test(e.hint)
-          && /WebUI/i.test(e.hint),
+          && /tk_|会话级/.test(e.hint)
+          && /WebUI/i.test(e.hint)
+          && !/takeover/i.test(e.hint),
         `${name} 应把 405 归一为 403 并保留原始状态码`,
       )
     }
   })
 })
 
-test('审核 403 通道提示同时给出 takeover 与 WebUI 两条路径', async () => {
+test('审核 403 通道提示给出 tk_ 会话与 WebUI 两条路径，不再推荐 tko_ takeover', async () => {
   const ok = (o) => new Response(JSON.stringify(o), { status: 200, headers: { 'content-type': 'application/json' } })
   await withFakeFetch(async (url, opts) => {
     const u = String(url)
@@ -432,8 +438,8 @@ test('审核 403 通道提示同时给出 takeover 与 WebUI 两条路径', asyn
   }, async () => {
     await assert.rejects(
       findTool('grape_review_pass').native({ owner: 'a', repo: 'b', number: 1, comment: '放行' }),
-      (e) => e.status === 403 && /takeover/i.test(e.hint) && /WebUI/i.test(e.hint),
-      '403 hint 应同时给出 takeover 会话与 WebUI',
+      (e) => e.status === 403 && /tk_|会话级/.test(e.hint) && /WebUI/i.test(e.hint) && !/takeover/i.test(e.hint),
+      '403 hint 应同时给出 tk_ 会话与 WebUI，且不推荐 tko_',
     )
   })
 })
