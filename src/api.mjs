@@ -350,6 +350,14 @@ export const api = {
   resumeIssue: (issueId) => apiRequest('POST', `/api/issues/${issueId}/resume`),
   startIssue: (issueId) => apiRequest('POST', `/api/issues/${issueId}/start`),
 
+  // PR 只读（#53：WorkBuddy 缺少 PR / diff 查询）
+  pullsList: (owner, repo, state = 'open') =>
+    apiRequest('GET', `/api/git-repo/${owner}/${repo}/pulls`, { query: { state } }),
+  pullGet: (owner, repo, number) =>
+    apiRequest('GET', `/api/git-repo/${owner}/${repo}/pulls/${number}`),
+  pullFiles: (owner, repo, number) =>
+    apiRequest('GET', `/api/git-repo/${owner}/${repo}/pulls/${number}/files`),
+
   // 场景
   //
   // 三条通道语义不同，别再混用（grape-kit 测试报告 P3/P4/P5 实锤）：

@@ -24,6 +24,7 @@ import { fileURLToPath } from 'node:url'
 import { zipDirectory } from './zip.mjs'
 import { api, apiRequest, getBaseUrl, AGENT_TYPES, normalizeTriggerAgent, GrapeApiError } from './api.mjs'
 import { materializeSkillAssets, SKILL_ROOT_DIRNAME } from './skill-materialize.mjs'
+import { materializeTakeoverPackaging } from './takeover-packaging.mjs'
 import { getServerCapabilities, normalizeSkills, evaluateTakeoverGate } from './capabilities.mjs'
 
 /** kit 安装根（发布包含 skills/，Node 版接管脚本随 skill 副本分发） */
@@ -201,6 +202,11 @@ async function attachSkillMaterialization(json, { workspace, repo } = {}) {
       source: '',
       reason: e && e.message ? e.message : String(e),
     }
+  }
+  try {
+    json.takeoverPackaging = materializeTakeoverPackaging(bundle, cwd)
+  } catch (e) {
+    json.takeoverPackaging = { root: cwd, script_files: [], token_file: '', warnings: [`packaging_failed:${e.message || e}`] }
   }
   return json
 }
@@ -1405,6 +1411,60 @@ export const TOOLS = [
     render: R.renderIssues,
   },
   {
+    name: 'grape_list_pulls',
+    description: '列出仓库 PR（只读）：状态、head/base、mergeable。用于接管前确认云端是否已开 PR。',
+    schema: {
+      type: 'object',
+      properties: { owner: str('owner'), repo: str('repo'), state: str('open/closed/all（默认 open）') },
+      required: ['owner', 'repo'],
+    },
+    buildArgs(a) { return ['git-repo', 'pulls', 'list', '--owner', a.owner, '--repo', a.repo, '--state', a.state || 'open'] },
+    async native(a) { return api.pullsList(a.owner, a.repo, a.state || 'open') },
+    render(json) {
+      const rows = Array.isArray(json) ? json : (json?.pulls || json?.items || [])
+      if (!rows.length) return '没有 PR。'
+      return R.mdTable(rows, [
+        { h: '#', v: (r) => r.number ?? r.iid ?? '' },
+        { h: '标题', v: (r) => String(r.title ?? '').slice(0, 60) },
+        { h: 'head → base', v: (r) => `${r.head?.ref ?? r.source_branch ?? '-'} → ${r.base?.ref ?? r.target_branch ?? '-'}` },
+        { h: '状态', v: (r) => r.state ?? '' },
+        { h: 'mergeable', v: (r) => String(r.mergeable ?? r.merge_status ?? '-') },
+      ])
+    },
+  },
+  {
+    name: 'grape_get_pull',
+    description: '读取单个 PR 的详情与 merge readiness（只读，不合并）。',
+    schema: { type: 'object', properties: OWNER_REPO_NUM, required: ['owner', 'repo', 'number'] },
+    buildArgs(a) { return ['git-repo', 'pulls', 'get', '--owner', a.owner, '--repo', a.repo, '--number', String(a.number)] },
+    async native(a) { return api.pullGet(a.owner, a.repo, a.number) },
+    render(json) {
+      if (!json || typeof json !== 'object') return R.fallbackJson(json)
+      const lines = [`### PR #${json.number ?? '-'}`, '', `- 标题: ${json.title ?? '-'}`]
+      lines.push(`- head → base: ${json.head?.ref ?? '-'} → ${json.base?.ref ?? '-'}`)
+      lines.push(`- 状态: ${json.state ?? '-'} · mergeable: ${json.mergeable ?? json.merge_status ?? '-'}`)
+      if (json.body) lines.push('', String(json.body).slice(0, 3000))
+      return lines.join('\n')
+    },
+  },
+  {
+    name: 'grape_get_pull_files',
+    description: '列出 PR 改动文件与增删行数（只读）。用于评审与 QA 证据。',
+    schema: { type: 'object', properties: OWNER_REPO_NUM, required: ['owner', 'repo', 'number'] },
+    buildArgs(a) { return ['git-repo', 'pulls', 'files', '--owner', a.owner, '--repo', a.repo, '--number', String(a.number)] },
+    async native(a) { return api.pullFiles(a.owner, a.repo, a.number) },
+    render(json) {
+      const rows = Array.isArray(json) ? json : (json?.files || json?.items || [])
+      if (!rows.length) return '没有改动文件。'
+      return R.mdTable(rows, [
+        { h: '文件', v: (r) => r.filename ?? r.new_path ?? r.path ?? '' },
+        { h: '+', v: (r) => r.additions ?? r.additions_count ?? '' },
+        { h: '-', v: (r) => r.deletions ?? r.deletions_count ?? '' },
+        { h: '状态', v: (r) => r.status ?? '' },
+      ])
+    },
+  },
+  {
     name: 'grape_get_issue_detail',
     description: '查看 issue 详情（含验收要求正文），开始实现前必读。',
     schema: { type: 'object', properties: OWNER_REPO_NUM, required: ['owner', 'repo', 'number'] },
@@ -2268,6 +2328,13 @@ export const TOOLS = [
           lines.push(`- ⚠️ 技能未能物化：${sm.reason || '未知原因'}（接管会话不受影响）`)
           lines.push(`- 下一步：${skillMaterializeNextStep(sm.reason)}`)
         }
+      }
+      const tp = json.takeoverPackaging
+      if (tp && typeof tp === 'object') {
+        lines.push('', '**接管资产落盘**', '')
+        if (tp.script_files?.length) lines.push(`- 脚本: ${tp.script_files.length} 个 → .grape-takeover/`)
+        if (tp.token_file) lines.push(`- tko_ 凭据: ${tp.token_file}（0600，仅本次会话）`)
+        for (const w of tp.warnings || []) lines.push(`- ⚠️ ${w}`)
       }
       if (sid) {
         const scriptDir = `${KIT_ROOT}/skills/grape-remote/scripts/takeover`
