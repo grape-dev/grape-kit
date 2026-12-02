@@ -41,7 +41,7 @@ agent 宿主（MCP stdio：opencode / CodeArts / WorkBuddy / dsh…；其他 MCP
 - **场景与仓库**：场景列表（市场 / 仓库副本）· 应用场景（建仓库副本，可选设默认）· 设仓库默认场景（决定新建需求走哪条流水线）· 托管仓库 · 同步仓库 · 项目模板 · 项目信息
 - **搜索、知识与技能**：全局搜索（all/event/repo/agent）· 技能 ×6（列表/搜索/详情 + **上传/升级/跨 scope 复制**：本地预检、自动打 ZIP 带顶层目录、服务端 errors 全量透出）· 知识 ×2 · 仪表盘
   - `grape_get_skill_detail` 返回 **SKILL.md 全文**（去掉旧的 3000 字截断）；超过 **64KB（UTF-8 字节）** 时把正文**逐字节**写入临时文件，只返回 2000 字预览并显式标注「已截断，全文在 <path>」（含字节数）。
-  - **能力握手与多技能 fail-closed**（Issue #32）：接管前先握手 `GET /api/health` 读取服务端 `version` + `capabilities[]`（进程内缓存 300s；`GRAPE_CAPABILITIES_TTL_MS` 可覆盖，`GRAPE_CAPABILITIES_REFRESH=1` 强制刷新）。节点 required 技能数 > 1 且服务端未声明 `skills.multi` 时，`grape_takeover_start` **拒绝接管**并返回稳定错误码 `E_CAP_UNSUPPORTED_MULTI_SKILL`，附 required 技能、服务端版本、已声明能力、能力来源、握手时间与三条升级指引——绝不静默只跑第一个技能。旧服务端（404 / 缺字段）视同仅支持单技能，单技能路径行为不变。`takeover_bundle.v2` **不隐含** `skills.multi`，客户端唯一判据是 `skills.multi`。握手请求同时声明 `client_capabilities`（`skills.multi=true`、`review.decide=true`），供新服务端拦截旧客户端。`review.decide`（服务端 2.3.1+）：`grape_review_pass` / `grape_review_reject` 先解析内部 issue_id，再调用 `/api/issues/{issue_id}/review-pass|review-reject`，请求体为 `target`/`evidence`/`pr_number` 或 `target`/`reason`；旧 `comment` 入参映射为 `evidence`/`reason`，回执按 `changed`/`status`/`reason` 渲染，未命中不误报成功。
+  - **能力握手与多技能 fail-closed**（Issue #32）：接管前先握手 `GET /api/health` 读取服务端 `version` + `capabilities[]`（进程内缓存 300s；`GRAPE_CAPABILITIES_TTL_MS` 可覆盖，`GRAPE_CAPABILITIES_REFRESH=1` 强制刷新）。节点 required 技能数 > 1 且服务端未声明 `skills.multi` 时，`grape_takeover_start` **拒绝接管**并返回稳定错误码 `E_CAP_UNSUPPORTED_MULTI_SKILL`，附 required 技能、服务端版本、已声明能力、能力来源、握手时间与三条升级指引——绝不静默只跑第一个技能。旧服务端（404 / 缺字段）视同仅支持单技能，单技能路径行为不变。`takeover_bundle.v2` **不隐含** `skills.multi`，客户端唯一判据是 `skills.multi`。握手请求同时声明 `client_capabilities`（`skills.multi=true`、`review.decide=true`），供新服务端拦截旧客户端。`review.decide`（服务端 2.3.1+）：`grape_review_pass` / `grape_review_reject` 先解析内部 issue_id，再调用 `/api/issues/{issue_id}/review-pass` / `review-reject`，请求体为 `target`/`evidence`/`pr_number` 或 `target`/`reason`；旧 `comment` 入参映射为 `evidence`/`reason`，回执按 `changed`/`status`/`reason` 渲染，未命中不误报成功。
 - **场景与仓库**：场景列表 · 应用场景 · 托管仓库 · 同步仓库 · 项目模板 · 项目信息
 - **搜索、知识与技能**：全局搜索 · 技能 ×3 · 知识库 ×2 · 看板
 - **Worker 接入**：把本机注册为 grape 执行引擎（`grape_worker_onboard`）
@@ -271,6 +271,7 @@ npx -y @grape-dev/grape-kit intro     # 随时重看能力地图
 
 | 版本 | 日期 | 要点 |
 |---|---|---|
+| 0.5.3-next.0 | 2026-12-02 | npm next 通道候选（`--tag next` 发布，latest 仍为 0.5.2，转正 0.5.3 另批）：审核工具对齐 `review.decide` 契约（#50，服务端 2.3.1a1）——`grape_review_pass` / `grape_review_reject` 改走 `/api/issues/{issue_id}/review-pass` / `review-reject`（内部 `issue_id` 由 `GET /api/issues/{owner}/{repo}/{number}` 直读解析，与 `confirm-done` 共用 resolver，避开列表默认 `per_page=20` 导致待审 issue 不在首页时的误报 404），请求体对齐 `_ReviewPassBody`（`target`/`evidence`/`pr_number`）与 `_ReviewRejectBody`（`target`/`reason`），旧 `comment` 入参保留为 `evidence`/`reason` 别名，回执渲染真实 `changed`/`status`/`reason`；客户端能力握手声明 `review.decide=true` · doctor `--probe` 凭据有效性探针（#46）——用 `resolveCredentials()` 实际生效 token 真调 `GET /api/auth/me`，把「doctor 全绿但调用 401」变成明确 FAIL：200 → `[ok]`（含用户名与档位）、401 → `[!!]` 附 `hintFor(401)` 恢复指引与档位标签、网络与 5xx → `[--]` 备注，无 token 不发请求，不带 `--probe` 零网络，不回显 token |
 | 0.5.2-next.0 | 2026-11-26 | npm next 通道候选（`--tag next` 发布，latest 仍为 0.5.1，转正 0.5.2 另批）：本地接管 workspace 覆盖（#37）——`grape_takeover_start` 新增可选 `workspace` 入参，统一解析优先级 `args.workspace` > `bundle.workspace.cwd_hint` > `process.cwd()`（`resolveLocalWorkspace`），技能物化 / 接管脚本 `{{CWD}}` / `GRAPE_AUTH_FILE` 均以解析出的本地路径为准，返回体带 `workspace_effective`，与云端路径不一致显式披露、不静默替换 · `GRAPE_AUTH_FILE` 本地化（#37）——`{{CWD}}` 占位符按本地 workspace 填充，`cwd_hint` 根内云端路径按前缀替换为本地 workspace，自定义绝对路径与相对路径一律不改写（绝对路径提示本机可能不可读）· `grape_git_credential` 换券会话根收敛为单一解析器 `resolveCredentialSessionRoot`（#37）——`cwd_hint` 在本机存在时作可信越界边界（工作区外拒绝且不落盘），本地接管时显式 workspace 即会话根并明确降级披露，返回 `session_root` / `session_boundary` / `session_root_note` |
 | 0.5.1 | 2026-11-25 | 0.5.1-next.0 转正版：package.json 新增 `mcpName` 归属字段（Official MCP Registry 验证要求，无功能影响）；next 通道候选全部载荷（#28 技能物化 / #30 派发判据 / #31 git 写回 / #32 capabilities 握手）随本版转正进入 latest |
 | 0.5.1-next.0 | 2026-11-25 | npm next 通道候选（`--tag next` 发布，latest 仍为 0.5.0，转正 0.5.1 另批）：git 写回闭环（#31，工具面 48→50）——`grape_git_credential`（tko_ 换一次性本仓券 + GIT_ASKPASS 0600，过期自检）· `grape_create_pull`（只建 PR）；接管技能物化（#28）：`bundle.assets.skill` 落 `<cwd>/.grape-takeover-skills/<skill>/`（内联 files / zip_url 双通道，防符号链接与路径逃逸，解压 64MB 封顶 + CRC-32 校验）；客户端 capabilities 握手（#32）：接管前 `GET /api/health`，多技能节点遇未声明 `skills.multi` 的服务端按 `E_CAP_UNSUPPORTED_MULTI_SKILL` fail-closed；派发判据对齐（#30）：已派发 = `handoff.seq>0` / `already_dispatched`，兜底补发按场景链 `next` 推导；`grape_get_skill_detail` ≤64KB 全文直出（去掉 3000 字截断，超限逐字节落临时文件） |
@@ -289,7 +290,7 @@ npx -y @grape-dev/grape-kit intro     # 随时重看能力地图
 | 0.3.0 | 2026-11-11 | 传输层原生化：原生 HTTP 直连，grape CLI/Python 变可选（401 回退通道） |
 | 0.2.x | 2026-11-09 前 | 13→31 工具扩展 · worker_onboard · B1 接管闭环 |
 
-逐版本完整记录（发布日期、工具面变化、行为修复，覆盖 npm 全部 25 条发布记录——含 `0.0.0-stage` 占位包与 next 通道候选 `0.5.2-next.0`（latest 仍为 0.5.1），0.2.3 从未发布）：[CHANGELOG.md](CHANGELOG.md)
+逐版本完整记录（发布日期、工具面变化、行为修复，覆盖 npm 全部 26 条发布记录——含 `0.0.0-stage` 占位包与 next 通道候选 `0.5.3-next.0`（latest 仍为 0.5.2），0.2.3 从未发布）：[CHANGELOG.md](CHANGELOG.md)
 
 ## 设计原则
 

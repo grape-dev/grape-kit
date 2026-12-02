@@ -64,9 +64,11 @@ test('CHANGELOG 保留 Unreleased 段（下一周期入口），候选节 0.5.2-
     !/^- \S/m.test(unreleasedBody) || /### (Added|Changed|Fixed)/.test(unreleasedBody),
     'Unreleased 段有条目时必须按 Added/Changed/Fixed 归类（发版后允许空段）',
   )
-  // 0.5.2-next.0 是 npm next 通道候选节（预发布号），排在全部已发布节之前（changelog.test 同口径断言）
-  // 0.5.2 转正后：首个版本节为 stable 节 0.5.2，next 候选节（next.2/1/0）依次随后（发布史不删）
-  assert.match(md.slice(firstVersion, firstVersion + 40), /^## 0\.5\.2 \(2026-11-26\)/, '首个版本节应为 stable 节 0.5.2 (2026-11-26)')
+  // 0.5.3-next.0 是 npm next 通道候选节（预发布号），排在全部已发布节之前（changelog.test 同口径断言）
+  // 0.5.2 转正后，next 候选节（0.5.3-next.0）重新回到首位，stable 节 0.5.2 紧随其后（发布史不删）
+  assert.match(md.slice(firstVersion, firstVersion + 50), /^## 0\.5\.3-next\.0 \(2026-12-02\)/, '首个版本节应为 next 候选节 0.5.3-next.0 (2026-12-02)')
+  const at052 = md.search(/^## 0\.5\.2 \(2026-11-26\)/m)
+  assert.ok(at052 > firstVersion, 'stable 节 0.5.2 应保留在候选节之后（发布史不删）')
   const atNext2 = md.search(/^## 0\.5\.2-next\.2 \(2026-11-26\)/m)
   assert.ok(atNext2 > firstVersion, '候选节 0.5.2-next.2 应保留在 0.5.2 节之后（发布史不删）')
   const at0n1 = md.search(/^## 0\.5\.2-next\.1 \(2026-11-26\)/m)

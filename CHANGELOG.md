@@ -6,6 +6,10 @@
 
 ## Unreleased
 
+## 0.5.3-next.0 (2026-12-02)
+
+> **npm next 通道候选版**：以 `npm publish --tag next` 发布——latest 仍指 0.5.2，`npm i -g @grape-dev/grape-kit` 默认不落本版。载荷：服务端 2.3.1a1 契约联动（#50 review.decide）与 doctor 凭据有效性探针（#46）；转正 0.5.3 stable 另批。
+
 ### Changed
 
 - **服务端契约联动（服务端 2.3.1a1，来源：版本联动发版单 #50）**：按最新 `GET /api/health` 握手（`version=2.3.1a1`、`capabilities=["review.decide"]`）刷新内置端点快照。审核工具对齐 `review.decide` 决定语义：`grape_review_pass` / `grape_grape_review_reject` 端点由旧 `/api/issues/{owner}/{repo}/{number}/review-*` 改为契约端点 `/api/issues/{issue_id}/review-*`（直读 `GET /api/issues/{owner}/{repo}/{number}` 解析内部 `issue_id`，与 `confirm-done` 共用 resolver；避开列表默认 `per_page=20` 导致待审 issue 不在首页时误报 404）；请求体对齐 `_ReviewPassBody`（`target`/`evidence`/`pr_number`，`target` 仅 `processing`，`done` 只走人工 `confirm-done`）与 `_ReviewRejectBody`（`target`/`reason`，`target=processing|awaiting_input`）；旧 `comment` 入参保留为 `evidence`/`reason` 别名，既有调用不破坏。回执按 `changed`/`status`/`reason` 渲染真实结果，未命中给下一步（`grape_get_pipeline_info` 核对）。客户端能力握手新增声明 `review.decide=true`（`X-Grape-Client-Capabilities` 由能力映射单源生成，能力名常量 `CAP_REVIEW_DECIDE` 与 `capabilities.mjs` 门禁复用同一份字面量）。
