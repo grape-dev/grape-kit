@@ -400,6 +400,44 @@ test('审核工具 403 抛出带修复动作的通道提示', async () => {
   )
 })
 
+test('用户级凭据 review 405 归一为 403（E_REVIEW_CHANNEL，保留 original_status，hint 给 takeover/WebUI）', async () => {
+  const ok = (o) => new Response(JSON.stringify(o), { status: 200, headers: { 'content-type': 'application/json' } })
+  await withFakeFetch(async (url, opts) => {
+    const u = String(url)
+    if (u.endsWith('/api/issues/a/b/1') && opts.method === 'GET') return ok({ issue_number: 1, issue_id: 88 })
+    return new Response(JSON.stringify({ detail: 'method not allowed' }), { status: 405, headers: { 'content-type': 'application/json' } })
+  }, async () => {
+    const { GrapeApiError } = await import('../src/api.mjs')
+    for (const name of ['grape_review_pass', 'grape_review_reject']) {
+      await assert.rejects(
+        findTool(name).native({ owner: 'a', repo: 'b', number: 1, comment: 'x' }),
+        (e) => e instanceof GrapeApiError
+          && e.status === 403
+          && e.code === 'E_REVIEW_CHANNEL'
+          && e.details?.original_status === 405
+          && /takeover/i.test(e.hint)
+          && /WebUI/i.test(e.hint),
+        `${name} 应把 405 归一为 403 并保留原始状态码`,
+      )
+    }
+  })
+})
+
+test('审核 403 通道提示同时给出 takeover 与 WebUI 两条路径', async () => {
+  const ok = (o) => new Response(JSON.stringify(o), { status: 200, headers: { 'content-type': 'application/json' } })
+  await withFakeFetch(async (url, opts) => {
+    const u = String(url)
+    if (u.endsWith('/api/issues/a/b/1') && opts.method === 'GET') return ok({ issue_number: 1, issue_id: 88 })
+    return new Response(JSON.stringify({ detail: 'forbidden' }), { status: 403, headers: { 'content-type': 'application/json' } })
+  }, async () => {
+    await assert.rejects(
+      findTool('grape_review_pass').native({ owner: 'a', repo: 'b', number: 1, comment: '放行' }),
+      (e) => e.status === 403 && /takeover/i.test(e.hint) && /WebUI/i.test(e.hint),
+      '403 hint 应同时给出 takeover 会话与 WebUI',
+    )
+  })
+})
+
 test('审核/确认完成直读 issue detail 解析 issue_id，不受列表默认 per_page=20 分页影响', async () => {
   const calls = []
   await withFakeFetch(
