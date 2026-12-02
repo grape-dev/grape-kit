@@ -6,6 +6,18 @@
 
 ## Unreleased
 
+## 0.5.3-next.1 (2026-12-02)
+
+> **npm next 通道候选版**：以 `npm publish --tag next` 发布——latest 仍指 0.5.2。载荷为 0.5.3-next.0 之上的 doctor 契约连通性显示修复（#52）与 WorkBuddy 接管收口（#53/#54）；转正 0.5.3 stable 另批。
+
+### Changed
+
+- **WorkBuddy 端云接管收口**（#53 / #54，PR !59 + !63，WorkBuddy 专家 1.1.7 联调暴露缺陷）：takeover_start 后把 `assets.scripts` 与 `env.GRAPE_SESSION_TOKEN` 落盘到工作区 `.grape-takeover/`（token 0600）；新增只读工具 `grape_list_pulls` / `grape_get_pull` / `grape_get_pull_files`；pipeline 渲染补 `issue_stage` / `issue_task_status` / `review_status` / `sre_result`，`review_status=pending_review` 时 verdict 明确提示「节点已完成但业务待审核」（消除 4/4 completed 与业务态的口径困惑）；review-pass/reject 改走修复后的 review 方法（405→403 语义对齐）；packaging 补路径穿越防护与测试。
+
+### Fixed
+
+- `doctor` 契约连通性成功/不可达路径对齐三态前缀（#52）：`connectivityCheck()` 返回值此前把成功与网络故障都落成裸串，`printChecks()` 统一判定下误渲染为 `[!!]`。现在 2xx → `ok（contract <code>）`（`[ok]`）、不可达/超时/无输出 → `note（网络不可达/超时，非凭据结论；请确认服务端已启动且地址可达）`（`[--]`），其它状态码原样返回仍 `[!!]`（契约端点真故障需修复）；三态判定仍只在 `printChecks()` 一处。不发额外网络请求、不带 `--probe` 零网络行为不变、无 API/MCP 契约变化。
+
 ## 0.5.3-next.0 (2026-12-02)
 
 > **npm next 通道候选版**：以 `npm publish --tag next` 发布——latest 仍指 0.5.2，`npm i -g @grape-dev/grape-kit` 默认不落本版。载荷：服务端 2.3.1a1 契约联动（#50 review.decide）与 doctor 凭据有效性探针（#46）；转正 0.5.3 stable 另批。
