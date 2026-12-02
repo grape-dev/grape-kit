@@ -960,6 +960,8 @@ async function ensureNextNodeDispatched(json, args = {}, apiMod = api) {
  * （曾误写成 api.apiRequest → 三个工具 native 必崩）。403 属凭据通道边界，
  * 补上可执行的修复动作，避免用户误以为权限缺失而反复重试。
  */
+const REVIEW_CHANNEL_HINT = '审核端点仅放行会话级 tk_ token；用户级 grape_ Key 会被 403 拒绝（属凭据通道边界，不是权限缺失）。请改用 takeover 接管会话（持 tko_ 的宿主执行），或在 Grape WebUI 审核。'
+
 async function reviewPost(path, body) {
   try {
     return await apiRequest('POST', path, { body })
@@ -968,7 +970,17 @@ async function reviewPost(path, body) {
       throw new GrapeApiError(e.message, {
         status: 403,
         code: e.code,
-        hint: '审核端点仅放行会话级 tk_ token；用户级 grape_ Key 会被 403 拒绝（属凭据通道边界，不是权限缺失）。请改用 Grape WebUI 审核，或由持有 tk_ 会话的宿主执行。',
+        hint: REVIEW_CHANNEL_HINT,
+      })
+    }
+    // 老服务端可能以 405（方法不允许）回应用户级通道：按通道边界归一为 403，
+    // 保留原始状态码，避免被误读成「路径/方法写错」而反复改路径。
+    if (e instanceof GrapeApiError && e.status === 405) {
+      throw new GrapeApiError(`${e.message}（HTTP 405 → 归一为 403：审核通道不接受该凭据通道）`, {
+        status: 403,
+        code: 'E_REVIEW_CHANNEL',
+        hint: REVIEW_CHANNEL_HINT,
+        details: { original_status: 405 },
       })
     }
     throw e
