@@ -6,6 +6,10 @@
 
 ## Unreleased
 
+### Changed
+
+- **服务端契约联动（服务端 2.3.1a1，来源：版本联动发版单 #50）**：按最新 `GET /api/health` 握手（`version=2.3.1a1`、`capabilities=["review.decide"]`）刷新内置端点快照。审核工具对齐 `review.decide` 决定语义：`grape_review_pass` / `grape_review_reject` 端点由旧 `/api/issues/{owner}/{repo}/{number}/review-*` 改为契约端点 `/api/issues/{issue_id}/review-*`（先 `GET /api/issues/{owner}/{repo}` 解析内部 `issue_id`）；请求体对齐 `_ReviewPassBody`（`target`/`evidence`/`pr_number`，`target` 仅 `processing`，`done` 只走人工 `confirm-done`）与 `_ReviewRejectBody`（`target`/`reason`，`target=processing|awaiting_input`）；旧 `comment` 入参保留为 `evidence`/`reason` 别名，既有调用不破坏。回执按 `changed`/`status`/`reason` 渲染真实结果，未命中给下一步（`grape_get_pipeline_info` 核对）。客户端能力握手新增声明 `review.decide=true`（`X-Grape-Client-Capabilities` 由能力映射单源生成）。
+
 ## 0.5.2 (2026-11-26)
 
 > **0.5.2-next 线转正版**（next.0/next.1/next.2 三候选合并转正）。转正条件全绿：真机 @next 回归（0.5.2-next.2 深链 + atomcode 5.2.8 全链实测）+ **#41 B1/B2/D 组深链回补完成**（载体 eos-cloud-album #67：workspace 入参优先 ✓、引用形态技能显式拒绝+零副作用 ✓、重复接管幂等 ✓、finish handoff.seq=116256 判据 ✓，证据评论 id 204345666）+ 用户批准。

@@ -13,6 +13,8 @@
 import { api } from './api.mjs'
 
 export const CAP_SKILLS_MULTI = 'skills.multi'
+/** 审核决定语义（服务端契约 2.3.1+）：review-pass/reject 以 target/evidence/reason + changed 回执。 */
+export const CAP_REVIEW_DECIDE = 'review.decide'
 export const E_CAP_UNSUPPORTED_MULTI_SKILL = 'E_CAP_UNSUPPORTED_MULTI_SKILL'
 
 const DEFAULT_TTL_MS = 300_000
