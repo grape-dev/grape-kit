@@ -88,6 +88,47 @@ test('render: 非预期结构回退 JSON 不抛错', () => {
   assert.doesNotThrow(() => R.fallbackJson(undefined))
 })
 
+test('render: pipeline 按完整场景链补齐 5 节点 + 业务态页脚 + 节点态/业务态解释（Issue #54）', () => {
+  const pipe = R.renderPipeline({
+    issue: { number: 54 },
+    issue_stage: 'qa',
+    issue_task_status: 'pending_review',
+    review_status: 'pending_review',
+    segments: [
+      { seq: 1, agent: 'vod', status: 'completed' },
+      { seq: 2, agent: 'issue', status: 'completed' },
+      { seq: 3, agent: 'coding-mattpocock', status: 'completed' },
+      { seq: 4, agent: 'qa', status: 'completed' },
+    ],
+    scene_nodes: [
+      { tag: 'vod' }, { tag: 'issue' }, { tag: 'coding' }, { tag: 'qa' }, { tag: 'sre' },
+    ],
+  })
+  assert.match(pipe, /│ .*sre\s+\[WAIT\]/, '未执行节点 sre 必须显示 [WAIT]，不能被跳过')
+  assert.match(pipe, /4\/5 节点完成/, '进度分母为完整场景链长度，消除 4/4 vs 4/5 两套口径')
+  assert.match(pipe, /阶段 issue_stage=qa/, '页脚展示 issue_stage')
+  assert.match(pipe, /issue_task_status=pending_review/, '页脚展示 issue_task_status')
+  assert.match(pipe, /审核态 review_status=pending_review/, '页脚展示 review_status')
+  assert.match(pipe, /节点态 vs 业务态/, '节点态与业务态不一致时给解释句')
+  assert.match(pipe, /审核闸门/, '解释句说明是审核闸门等待决策')
+  assert.match(pipe, /不是节点漏跑/, '解释句明确不是节点漏跑')
+  assert.doesNotMatch(pipe, /undefined/, '业务态缺失字段不应渲染出 undefined')
+
+  const extra = R.renderPipeline({
+    nodes: [{ tag: 'sre', status: 'completed' }],
+    sre_result: { deploy: 'ok', region: 'cn-north' },
+  })
+  assert.match(extra, /sre_result=/, 'sre_result 存在时页脚压缩展示')
+  assert.match(extra, /cn-north/, '对象用紧凑 JSON 单行输出')
+
+  const unknownAgent = R.renderPipeline({
+    segments: [{ seq: 2, agent: 'reviewer', status: 'running' }],
+    scene_nodes: [{ tag: 'coding' }],
+  })
+  assert.match(unknownAgent, /reviewer/, '场景外 agent 追加链尾，不静默丢节点')
+  assert.match(unknownAgent, /非场景节点/, '场景外 agent 标注来源')
+})
+
 test('决策层工具描述强制「需用户确认」', () => {
   // Issue #27 的三个写工具（upgrade/install/uninstall）同属用户决策层，必须纳入同一张断言表，
   // 否则「新增写工具」只需绕开这张表就能省掉确认纪律（QA SJ8）。
