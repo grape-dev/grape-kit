@@ -227,6 +227,7 @@ export function renderPipeline(data) {
   if (_review === 'pending_review') verdict += ' · 节点已完成但业务待审核'
   else if (_review && _review !== 'approved' && _review !== 'none') verdict += ` · 审核=${data.review_status}`
   lines.push(`│  进度 [${bar}] ${pct}%`)
+  if (data.scene_nodes_error) lines.push(`│  场景节点链获取失败（${String(data.scene_nodes_error).slice(0, 160)}），仅按事件流渲染；节点分解可能少于完整链`)
   const issueStage = data.issue_stage ?? data.issue?.stage ?? data.issue?.issue_stage
   const taskStatus = data.issue_task_status ?? data.issue?.task_status
   const reviewStatus = data.review_status ?? data.issue?.review_status
