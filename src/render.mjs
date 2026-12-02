@@ -313,15 +313,36 @@ export function renderPull(data) {
   if (author) lines.push(`- 作者: ${author}`)
   const url = data.html_url || data.web_url || data.url || ''
   if (url) lines.push(`- 链接: ${url}`)
+  // 真实 payload（#61 实测）：merge_readiness = { ready, verdict, label, summary, missing, fields: {...} }；
+  // 旧/扁平形态（mergeable 在顶层）仍兼容。判据以 ready/verdict 为准，fields 只做展示。
   const mr = data.merge_readiness
   if (mr && typeof mr === 'object') {
-    lines.push(`- merge_readiness: mergeable: ${mr.mergeable} · can_merge_check: ${mr.can_merge_check} · approval_reviewers_required_passed: ${mr.approval_reviewers_required_passed}`)
-    const ok = mr.mergeable === true && mr.can_merge_check === true && mr.approval_reviewers_required_passed === true
-    lines.push(ok ? '- 判读: 可合并（仅信息；本工具不合 PR）' : '- 判读: 不可合并（merge_readiness 未全部通过）')
+    const f = (mr.fields && typeof mr.fields === 'object') ? mr.fields : mr
+    const flag = (v) => (v === undefined || v === null || v === '' ? '-' : String(v))
+    const ready = typeof mr.ready === 'boolean' ? mr.ready : undefined
+    const verdict = String(mr.verdict ?? '').trim()
+    const head = [mr.label, verdict].filter(Boolean).join(' / ')
+    lines.push(`- 合并判读: ${head || '-'}${ready === undefined ? '' : `（ready=${ready}）`}`)
+    lines.push(`- mergeability: mergeable: ${flag(f.mergeable)} · can_merge_check: ${flag(f.can_merge_check)} · approval_reviewers_required_passed: ${flag(f.approval_reviewers_required_passed)}`)
+    if (mr.summary) lines.push(`- 依据: ${String(mr.summary).slice(0, 500)}`)
+    const missing = Array.isArray(mr.missing) ? mr.missing : []
+    if (missing.length) {
+      lines.push(`- 未满足项: ${missing.map((m) => (typeof m === 'string' ? m : (m.message || m.code || ''))).filter(Boolean).join('；')}`)
+    }
+    const warnings = Array.isArray(mr.warnings) ? mr.warnings : []
+    if (warnings.length) {
+      lines.push(`- 告警: ${warnings.map((w) => (typeof w === 'string' ? w : (w.message || w.code || ''))).filter(Boolean).join('；')}`)
+    }
+    // ready/verdict 是权威判据；缺省时退回三字段全真
+    const ok = ready !== undefined
+      ? ready === true
+      : (verdict ? /^(ready|mergeable|mergeable_state_ok)$/i.test(verdict) : (f.mergeable === true && f.can_merge_check === true && f.approval_reviewers_required_passed === true))
+    lines.push(ok ? '- 判读: 可合并（仅信息；本工具不合 PR）' : '- 判读: 不可合并（merge_readiness 未通过）')
   }
   const body = String(data.body ?? data.description ?? '').trim()
   if (body) lines.push('', body.slice(0, 1500))
   lines.push('', '_只读：本工具不评审、不合并；合并/合并状态变更走人工。_')
+  lines.push('', '_下一步：看 diff 文件清单用 `grape_get_pull_files`（传 owner/repo/number）；查 QA 结论用 `grape_get_issue_review_result`（传 issue 编号）。_')
   return lines.join('\n')
 }
 
@@ -333,11 +354,13 @@ const patchTextOf = (f) => {
 
 export function renderPullFiles(data) {
   if (!data || typeof data !== 'object') return fallbackJson(data)
-  const files = Array.isArray(data.files) ? data.files : (asArray(data) || [])
-  const pg = data._pagination || {}
-  const total = pg.changed_files ?? files.length
+  const bare = Array.isArray(data)
+  const files = bare ? data : (Array.isArray(data.files) ? data.files : (asArray(data) || []))
+  // 实测（#61）：被调端点返裸数组（不带 _pagination）；若上游给了 _pagination，changed_files 才是权威总数。
+  const pg = bare ? {} : (data._pagination || {})
+  const total = Number.isFinite(pg.changed_files) ? pg.changed_files : files.length
   const lines = ['### PR diff 文件清单', '']
-  lines.push(`- 变更文件: ${total} 个${pg.has_more ? `（当前第 ${pg.page ?? 1}/${pg.total_pages ?? '?'} 页，还有更多）` : ''}`)
+  lines.push(`- 变更文件: ${total} 个${pg.has_more ? '（服务端标记 has_more，当前页可能不全；该端点不保证 page/per_page 生效，需要全量请用 `grape git-repo pulls files` 自动翻页）' : ''}`)
   if (!files.length) {
     lines.push('', '_（无变更文件）_')
   } else {

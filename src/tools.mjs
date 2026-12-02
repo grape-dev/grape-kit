@@ -175,7 +175,7 @@ function mergeBundleEnv(bundleEnv) {
  * 调用方显式传入 workspace 且与 cwd_hint 不一致时，返回体带 `workspace_effective` / `workspace_note`，
  * 供 render 披露「云端路径在本机不存在、已改用本地路径」，不静默替换。
  */
-async function attachSkillMaterialization(json, { workspace, repo } = {}) {
+async function attachTakeoverArtifacts(json, { workspace, repo } = {}) {
   if (!json || typeof json !== 'object') return json
   const bundle = json.bundle || {}
   const explicit = String(workspace ?? '').trim()
@@ -212,7 +212,10 @@ async function attachSkillMaterialization(json, { workspace, repo } = {}) {
     json.scriptsMaterialization = { status: 'failed', dir: '', files: [], fileCount: 0, reason: e && e.message ? e.message : String(e) }
   }
   try {
-    json.tokenMaterialization = await materializeTakeoverToken((bundle.env || {}).GRAPE_SESSION_TOKEN, cwd, { baseUrl: getBaseUrl() })
+    json.tokenMaterialization = await materializeTakeoverToken((bundle.env || {}).GRAPE_SESSION_TOKEN, cwd, {
+      baseUrl: getBaseUrl(),
+      authFile: (bundle.env || {}).GRAPE_AUTH_FILE,
+    })
   } catch (e) {
     json.tokenMaterialization = {
       status: 'failed', path: '', mode: '', env: {}, git_ignore: { is_git: false, excluded: false },
@@ -1513,60 +1516,6 @@ export const TOOLS = [
     render: R.renderIssues,
   },
   {
-    name: 'grape_list_pulls',
-    description: '列出仓库 PR（只读）：状态、head/base、mergeable。用于接管前确认云端是否已开 PR。',
-    schema: {
-      type: 'object',
-      properties: { owner: str('owner'), repo: str('repo'), state: str('open/closed/all（默认 open）') },
-      required: ['owner', 'repo'],
-    },
-    buildArgs(a) { return ['git-repo', 'pulls', 'list', '--owner', a.owner, '--repo', a.repo, '--state', a.state || 'open'] },
-    async native(a) { return api.pullsList(a.owner, a.repo, a.state || 'open') },
-    render(json) {
-      const rows = Array.isArray(json) ? json : (json?.pulls || json?.items || [])
-      if (!rows.length) return '没有 PR。'
-      return R.mdTable(rows, [
-        { h: '#', v: (r) => r.number ?? r.iid ?? '' },
-        { h: '标题', v: (r) => String(r.title ?? '').slice(0, 60) },
-        { h: 'head → base', v: (r) => `${r.head?.ref ?? r.source_branch ?? '-'} → ${r.base?.ref ?? r.target_branch ?? '-'}` },
-        { h: '状态', v: (r) => r.state ?? '' },
-        { h: 'mergeable', v: (r) => String(r.mergeable ?? r.merge_status ?? '-') },
-      ])
-    },
-  },
-  {
-    name: 'grape_get_pull',
-    description: '读取单个 PR 的详情与 merge readiness（只读，不合并）。',
-    schema: { type: 'object', properties: OWNER_REPO_NUM, required: ['owner', 'repo', 'number'] },
-    buildArgs(a) { return ['git-repo', 'pulls', 'get', '--owner', a.owner, '--repo', a.repo, '--number', String(a.number)] },
-    async native(a) { return api.pullGet(a.owner, a.repo, a.number) },
-    render(json) {
-      if (!json || typeof json !== 'object') return R.fallbackJson(json)
-      const lines = [`### PR #${json.number ?? '-'}`, '', `- 标题: ${json.title ?? '-'}`]
-      lines.push(`- head → base: ${json.head?.ref ?? '-'} → ${json.base?.ref ?? '-'}`)
-      lines.push(`- 状态: ${json.state ?? '-'} · mergeable: ${json.mergeable ?? json.merge_status ?? '-'}`)
-      if (json.body) lines.push('', String(json.body).slice(0, 3000))
-      return lines.join('\n')
-    },
-  },
-  {
-    name: 'grape_get_pull_files',
-    description: '列出 PR 改动文件与增删行数（只读）。用于评审与 QA 证据。',
-    schema: { type: 'object', properties: OWNER_REPO_NUM, required: ['owner', 'repo', 'number'] },
-    buildArgs(a) { return ['git-repo', 'pulls', 'files', '--owner', a.owner, '--repo', a.repo, '--number', String(a.number)] },
-    async native(a) { return api.pullFiles(a.owner, a.repo, a.number) },
-    render(json) {
-      const rows = Array.isArray(json) ? json : (json?.files || json?.items || [])
-      if (!rows.length) return '没有改动文件。'
-      return R.mdTable(rows, [
-        { h: '文件', v: (r) => r.filename ?? r.new_path ?? r.path ?? '' },
-        { h: '+', v: (r) => r.additions ?? r.additions_count ?? '' },
-        { h: '-', v: (r) => r.deletions ?? r.deletions_count ?? '' },
-        { h: '状态', v: (r) => r.status ?? '' },
-      ])
-    },
-  },
-  {
     name: 'grape_get_issue_detail',
     description: '查看 issue 详情（含验收要求正文），开始实现前必读。',
     schema: { type: 'object', properties: OWNER_REPO_NUM, required: ['owner', 'repo', 'number'] },
@@ -2368,7 +2317,7 @@ export const TOOLS = [
       const gate = evaluateTakeoverGate(skills, caps)
       if (!gate.allowed) return gate.payload
       const r = await api.takeoverStart(a.owner, a.repo, a.number, a.agent_type)
-      const out = await attachSkillMaterialization(r && typeof r === 'object' ? r : { result: r }, { workspace: a.workspace, repo: `${a.owner}/${a.repo}` })
+      const out = await attachTakeoverArtifacts(r && typeof r === 'object' ? r : { result: r }, { workspace: a.workspace, repo: `${a.owner}/${a.repo}` })
       // 判据可追溯：render 需要 version + capabilities + source + handshake_at
       return {
         ...out,
@@ -3160,25 +3109,21 @@ export const TOOLS = [
     description:
       '只读：列 PR diff 的文件清单（文件名/状态/增删行/是否含 diff 内容），审查改动面、核对是否漏改文件时用。' +
       '不要用它改文件、评审或合并；本工具只 GET。端点 GET /api/git-repo/{owner}/{repo}/pulls/{number}/files，scope=session（tk_/tko_）。' +
-      '判据：_pagination.changed_files 是权威总数；has_more=true 时传 page=2 继续翻页（默认 per_page=100）。403 渲染 required_auth，不换 token。',
+      '该端点实测一次性返回全部改动文件、且忽略 page/per_page，故本工具不分页；若响应自带 _pagination 则以 changed_files 为权威总数并标注 has_more。' +
+      '需要严格分页的全量清单时改用 `grape git-repo pulls files`（CLI 自动翻页并返回 _pagination）。403 渲染 required_auth，不换 token。',
     schema: {
       type: 'object',
       properties: {
         owner: str('owner'),
         repo: str('repo'),
         number: num('PR 编号'),
-        page: num('页码（默认 1）'),
-        per_page: num('每页条数（默认 100，上限 100）'),
       },
       required: ['owner', 'repo', 'number'],
     },
     async native(a) {
       assertRepoSeg(a.owner, a.repo)
       try {
-        return await api.pullFiles(a.owner, a.repo, a.number, {
-          ...(a.page ? { page: a.page } : {}),
-          per_page: a.per_page || 100,
-        })
+        return await api.pullFiles(a.owner, a.repo, a.number)
       } catch (e) {
         return requiredAuthOrThrow(e, 'get_pull_files')
       }

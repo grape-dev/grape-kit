@@ -160,6 +160,24 @@ test('T4 git 工作区：token 文件写入 .git/info/exclude 并通过 check-ig
   } finally { drop(cwd) }
 })
 
+test('T6 平台下发的 bundle.env.GRAPE_AUTH_FILE 在工作区内时沿用该路径（{{CWD}} 渲染），越界退回默认文件名', async () => {
+  const cwd = tmp()
+  try {
+    const nested = await materializeTakeoverToken('tko_nested', cwd, { authFile: '{{CWD}}/.grape/auth/takeover.json' })
+    assert.equal(nested.status, 'ok', nested.reason)
+    assert.equal(nested.path, join(cwd, '.grape', 'auth', 'takeover.json'))
+    assert.equal(JSON.parse(readFileSync(nested.path, 'utf8')).token, 'tko_nested')
+
+    const cwd2 = tmp()
+    try {
+      const escaped = await materializeTakeoverToken('tko_escape', cwd2, { authFile: '../escape.json' })
+      assert.equal(escaped.status, 'ok')
+      assert.equal(escaped.path, join(cwd2, TAKEOVER_TOKEN_FILENAME), '上跳路径被拒，退回工作区默认文件名')
+      assert.ok(!existsSync(join(cwd2, '..', 'escape.json')), '不得写到工作区外')
+    } finally { drop(cwd2) }
+  } finally { drop(cwd) }
+})
+
 test('T5 非 git 工作区：跳过 exclude（无提交风险），token 仍正常落盘', async () => {
   const cwd = tmp()
   try {

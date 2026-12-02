@@ -695,18 +695,18 @@ export async function materializeTakeoverScripts(scripts, cwd, options = {}) {
  * 把接管凭据文件写入 `.git/info/exclude` 并 `check-ignore` 复核——token 只允许留在工作区，
  * 不得被 `git add -A` 带进提交（与 #31 的 askpass 同一安全口径）。非 git 工作区跳过。
  */
-function ensureTakeoverTokenIgnored(baseDir) {
+function ensureTakeoverTokenIgnored(baseDir, tokenRel = TAKEOVER_TOKEN_FILENAME) {
   if (!existsSync(join(baseDir, '.git'))) return { is_git: false, excluded: false }
   let rel = join('.git', 'info', 'exclude')
   try {
     rel = execFileSync('git', ['rev-parse', '--git-path', 'info/exclude'], { cwd: baseDir, encoding: 'utf8' }).trim() || rel
   } catch { /* 保持默认 exclude 路径 */ }
   const excludePath = resolve(baseDir, rel)
-  const rule = `/${TAKEOVER_TOKEN_FILENAME}`
+  const rule = `/${tokenRel}`
   const cur = existsSync(excludePath) ? readFileSync(excludePath, 'utf8') : ''
   const hasRule = cur.split(/\r?\n/).some((line) => {
     const t = line.trim()
-    return t === rule || t === TAKEOVER_TOKEN_FILENAME
+    return t === rule || t === `/${tokenRel}` || t === tokenRel
   })
   if (!hasRule) {
     mkdirSync(dirname(excludePath), { recursive: true })
@@ -714,9 +714,9 @@ function ensureTakeoverTokenIgnored(baseDir) {
     writeFileSync(excludePath, `${cur}${sep0}${rule}\n`)
   }
   try {
-    execFileSync('git', ['check-ignore', '--no-index', '-q', TAKEOVER_TOKEN_FILENAME], { cwd: baseDir })
+    execFileSync('git', ['check-ignore', '--no-index', '-q', tokenRel], { cwd: baseDir })
   } catch (e) {
-    throw new MaterializeError(`无法确认 ${TAKEOVER_TOKEN_FILENAME} 已被 git 排除（${toReason(e)}），拒绝落盘凭据`)
+    throw new MaterializeError(`无法确认 ${tokenRel} 已被 git 排除（${toReason(e)}），拒绝落盘凭据`)
   }
   return { is_git: true, excluded: true, exclude_path: excludePath }
 }
@@ -740,7 +740,20 @@ export async function materializeTakeoverToken(token, cwd, options = {}) {
     }
   }
   const baseDir = resolve(String(cwd || process.cwd()))
-  const target = join(baseDir, TAKEOVER_TOKEN_FILENAME)
+  // 平台下发的 bundle.env.GRAPE_AUTH_FILE 指向工作区内时沿用该路径（#37 口径：{{CWD}} 用本地 workspace
+  // 渲染；仅接受解析后仍在工作区内的相对/绝对路径，上跳/盘符/符号链接一律拒绝并退回默认文件名）。
+  let target = join(baseDir, TAKEOVER_TOKEN_FILENAME)
+  let tokenRel = TAKEOVER_TOKEN_FILENAME
+  const wanted = String(opts.authFile ?? '').trim()
+  if (wanted) {
+    const expanded = wanted.replaceAll('{{CWD}}', baseDir)
+    const chk = checkEntryPath(expanded)
+    const abs = isAbsolute(expanded) ? resolve(expanded) : (chk.ok ? resolve(baseDir, expanded) : '')
+    if (abs && abs !== resolve(baseDir) && (abs === resolve(baseDir, tokenRel) || abs.startsWith(resolve(baseDir) + sep))) {
+      target = abs
+      tokenRel = abs.slice(resolve(baseDir).length + 1).split(sep).join('/')
+    }
+  }
   const fail = (reason) => ({ status: 'failed', path: '', mode: '', env: {}, git_ignore: { is_git: false, excluded: false }, reason })
   try {
     if (existsSync(baseDir) && !lstatOrNull(baseDir)?.isDirectory()) {
@@ -753,11 +766,12 @@ export async function materializeTakeoverToken(token, cwd, options = {}) {
     }
     let gitIgnore
     try {
-      gitIgnore = ensureTakeoverTokenIgnored(baseDir)
+      gitIgnore = ensureTakeoverTokenIgnored(baseDir, tokenRel)
     } catch (e) {
       return fail(toReason(e))
     }
     mkdirSync(baseDir, { recursive: true })
+    mkdirSync(dirname(target), { recursive: true })
     const payload = `${JSON.stringify({ token: value, base_url: String(opts.baseUrl ?? '').trim() })}\n`
     writeFileSync(target, payload, { mode: 0o600 })
     try { chmodSync(target, 0o600) } catch { /* win32 无 POSIX mode */ }

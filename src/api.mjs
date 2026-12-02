@@ -160,7 +160,7 @@ export function resolveUserCredentials(env = process.env) {
   const r = resolveCredentials(env)
   if (!r.token) return r
   if (credentialClass(r.token) === 'session') {
-    return { token: '', baseUrl: r.baseUrl, source: '', sourceKind: '', rejectedSessionToken: true }
+    return { token: '', baseUrl: r.baseUrl, source: '', sourceKind: '' }
   }
   return r
 }
@@ -451,14 +451,6 @@ export const api = {
   resumeIssue: (issueId) => apiRequest('POST', `/api/issues/${issueId}/resume`),
   startIssue: (issueId) => apiRequest('POST', `/api/issues/${issueId}/start`),
 
-  // PR 只读（#53：WorkBuddy 缺少 PR / diff 查询）
-  pullsList: (owner, repo, state = 'open') =>
-    apiRequest('GET', `/api/git-repo/${owner}/${repo}/pulls`, { query: { state } }),
-  pullGet: (owner, repo, number) =>
-    apiRequest('GET', `/api/git-repo/${owner}/${repo}/pulls/${number}`),
-  pullFiles: (owner, repo, number) =>
-    apiRequest('GET', `/api/git-repo/${owner}/${repo}/pulls/${number}/files`),
-
   // 场景
   //
   // 三条通道语义不同，别再混用（grape-kit 测试报告 P3/P4/P5 实锤）：
@@ -571,12 +563,9 @@ export const api = {
     }),
   getPull: (owner, repo, number, { env } = {}) =>
     apiRequest('GET', `/api/git-repo/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pulls/${encodeURIComponent(String(number ?? '').trim())}`, { auth: AUTH_SESSION, env }),
-  pullFiles: (owner, repo, number, { page = '', per_page = '', env } = {}) =>
-    apiRequest('GET', `/api/git-repo/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pulls/${encodeURIComponent(String(number ?? '').trim())}/files`, {
-      query: { ...(page ? { page } : {}), ...(per_page ? { per_page } : {}) },
-      auth: AUTH_SESSION,
-      env,
-    }),
+  // 实测（#61）：该端点忽略 page/per_page（page=2 首文件不变、恒返全量），故不透传分页参数。
+  pullFiles: (owner, repo, number, { env } = {}) =>
+    apiRequest('GET', `/api/git-repo/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pulls/${encodeURIComponent(String(number ?? '').trim())}/files`, { auth: AUTH_SESSION, env }),
 
   // 端云协同 · takeover 会话（weekly-11+，PR #1268 一等接管资源）
   takeoverStart: (owner, repo, issueNumber, agentType) =>

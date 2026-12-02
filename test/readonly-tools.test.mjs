@@ -46,13 +46,13 @@ const PULLS = {
   ],
 }
 
-const FILES = {
-  _pagination: { page: 1, per_page: 100, total_pages: 1, changed_files: 2, has_more: false },
-  files: [
-    { filename: 'src/api.mjs', status: 'modified', additions: 10, deletions: 2, patch: { diff: '@@ -1,2 +1,3 @@\n+auth' } },
-    { filename: 'test/readonly-tools.test.mjs', status: 'added', additions: 40, deletions: 0, patch: { diff: '@@ -0,0 +1,40 @@' } },
-  ],
-}
+// 实测（PR #61）：被调端点返回裸数组（无 _pagination），且忽略 page/per_page。
+const FILES = [
+  { filename: 'src/api.mjs', status: 'modified', additions: 10, deletions: 2, patch: { diff: '@@ -1,2 +1,3 @@\n+auth' } },
+  { filename: 'test/readonly-tools.test.mjs', status: 'added', additions: 40, deletions: 0, patch: { diff: '@@ -0,0 +1,40 @@' } },
+]
+// 若上游（如 CLI 合并多页后）给了 _pagination，changed_files 才是权威总数。
+const FILES_PAGED = { _pagination: { page: 1, per_page: 100, total_pages: 1, changed_files: 24, has_more: false }, files: FILES }
 
 test('T1 只读工具齐备：4 个工具、描述声明只读、无写/合并入参', () => {
   for (const name of ['grape_list_pulls', 'grape_get_pull', 'grape_get_pull_files', 'grape_get_issue_review_result']) {
@@ -88,9 +88,10 @@ test('T3 get_pull / pull_files：单 PR 与 diff 文件清单端点（会话级�
   try {
     const env = envWith({ GRAPE_SESSION_TOKEN: 'tko_sess' })
     await api.getPull('o', 'r', 56, { env })
-    await api.pullFiles('o', 'r', 56, { page: 1, per_page: 100, env })
+    await api.pullFiles('o', 'r', 56, { env })
     assert.match(s.calls[0].url, /\/api\/git-repo\/o\/r\/pulls\/56$/)
-    assert.match(s.calls[1].url, /\/api\/git-repo\/o\/r\/pulls\/56\/files\?/)
+    assert.match(s.calls[1].url, /\/api\/git-repo\/o\/r\/pulls\/56\/files$/, '端点忽略 page/per_page，不得再拼分页参数')
+    assert.doesNotMatch(s.calls[1].url, /page=|per_page=/, '不得向不分页的端点传空转参数')
     assert.ok(s.calls.every((c) => c.auth === 'Bearer tko_sess'))
   } finally { s.restore() }
 })
@@ -112,30 +113,59 @@ test('R1 list_pulls render：表格列出编号/标题/状态/分支/作者', as
   } finally { s.restore() }
 })
 
-test('R2 get_pull render：状态/分支/链接/merge_readiness 判读', async () => {
+test('R2 get_pull render：真实 merge_readiness（ready/verdict + fields 嵌套）不再判 undefined', async () => {
+  // 实测 PR #61 真实 payload：mergeable/can_merge_check 在 merge_readiness.fields 内，判据是 ready/verdict
   const s = stubFetch(() => ({
     status: 200,
     body: {
-      number: 56, title: 'feat: #50 review', state: 'open', html_url: 'https://gitcode.com/o/r/pull/56',
-      head: { ref: 'feat/issue-50' }, base: { ref: 'dev' }, user: { login: 'grape_bot' },
-      merge_readiness: { mergeable: true, can_merge_check: false, approval_reviewers_required_passed: true },
+      number: 61, title: 'feat: #53 接管产物落盘', state: 'open', html_url: 'https://gitcode.com/o/r/pull/61',
+      head: { ref: 'feat/issue-53' }, base: { ref: 'dev' }, user: { login: 'grape_bot' },
+      merge_readiness: {
+        ready: false,
+        verdict: 'not_mergeable',
+        label: '待评审/不可合入',
+        summary: '待评审/不可合入：mergeable=false（PR 不可合并，存在冲突或未满足合并条件）',
+        missing: [{ code: 'mergeable', message: 'mergeable=false（PR 不可合并）', warning: false }],
+        warnings: [],
+        fields: { mergeable: false, can_merge_check: false, approval_reviewers_required_passed: true },
+      },
     },
   }))
   try {
     await withEnv({ GRAPE_SESSION_TOKEN: 'tko_sess', GRAPE_API_TOKEN: undefined }, async () => {
       const t = findTool('grape_get_pull')
-      const out = t.render(await t.native({ owner: 'o', repo: 'r', number: 56 }))
-      assert.match(out, /feat: #50 review/)
+      const out = t.render(await t.native({ owner: 'o', repo: 'r', number: 61 }))
+      assert.match(out, /feat: #53 接管产物落盘/)
       assert.match(out, /open/)
-      assert.match(out, /feat\/issue-50/)
-      assert.match(out, /https:\/\/gitcode\.com\/o\/r\/pull\/56/)
-      assert.match(out, /mergeable: true/)
-      assert.match(out, /不可合并|can_merge_check: false/)
+      assert.match(out, /feat\/issue-53/)
+      assert.match(out, /https:\/\/gitcode\.com\/o\/r\/pull\/61/)
+      assert.match(out, /not_mergeable/, '应读 merge_readiness.verdict')
+      assert.match(out, /ready=false/, '应读 merge_readiness.ready')
+      assert.match(out, /mergeable: false/, 'fields.mergeable 必须取到值')
+      assert.match(out, /can_merge_check: false/)
+      assert.match(out, /approval_reviewers_required_passed: true/, 'fields.approval_reviewers_required_passed 必须取到值')
+      assert.doesNotMatch(out, /undefined/, '真实 payload 下任何判读字段都不得是 undefined')
+      assert.match(out, /不可合并/)
+      assert.match(out, /grape_get_pull_files/, 'render 必须给出下一步动作')
     })
   } finally { s.restore() }
 })
 
-test('R3 pull_files render：文件清单 + 增删行 + diff 存在性 + pagination', async () => {
+test('R2b get_pull render：ready=true 判可合并；扁平旧形态仍兼容', async () => {
+  const t = findTool('grape_get_pull')
+  const ready = t.render({
+    number: 1, title: 'ok',
+    merge_readiness: { ready: true, verdict: 'mergeable', label: '可合入', fields: { mergeable: true, can_merge_check: true, approval_reviewers_required_passed: true } },
+  })
+  assert.match(ready, /可合并/)
+  assert.match(ready, /ready=true/)
+  const flat = t.render({ number: 2, title: 'legacy', merge_readiness: { mergeable: true, can_merge_check: false, approval_reviewers_required_passed: true } })
+  assert.match(flat, /mergeable: true/)
+  assert.match(flat, /can_merge_check: false/)
+  assert.match(flat, /不可合并/)
+})
+
+test('R3 pull_files render：裸数组（真实形态）+ 文件清单/增删行/diff 存在性', async () => {
   const s = stubFetch(() => ({ status: 200, body: FILES }))
   try {
     await withEnv({ GRAPE_SESSION_TOKEN: 'tko_sess', GRAPE_API_TOKEN: undefined }, async () => {
@@ -145,10 +175,21 @@ test('R3 pull_files render：文件清单 + 增删行 + diff 存在性 + paginat
       assert.match(out, /test\/readonly-tools\.test\.mjs/)
       assert.match(out, /modified/)
       assert.match(out, /added/)
-      assert.match(out, /变更文件[:：]\s*2/, '应透出变更文件总数')
+      assert.match(out, /变更文件[:：]\s*2/, '裸数组按实际条数报总数')
       assert.match(out, /diff/, '应标注是否含 diff')
+      assert.doesNotMatch(out, /has_more|undefined/, '裸数组不得渲染空转分页断言')
     })
   } finally { s.restore() }
+})
+
+test('R3b pull_files render：响应自带 _pagination 时 changed_files 为权威总数', () => {
+  const t = findTool('grape_get_pull_files')
+  const out = t.render(FILES_PAGED)
+  assert.match(out, /变更文件[:：]\s*24/, '有 _pagination 时以 changed_files 为准')
+  assert.doesNotMatch(out, /undefined/)
+  // schema 不再暴露空转分页参数
+  assert.deepEqual(Object.keys(t.schema.properties), ['owner', 'repo', 'number'])
+  assert.doesNotMatch(t.description, /has_more=true 时传 page=2|默认 per_page=100/, '描述不得再断言不存在的分页契约')
 })
 
 test('R4 review_result：从 issue 事件 + review_point 派生 QA 结论（打回）', async () => {
