@@ -195,8 +195,8 @@ test('审核工具对齐 review.decide 契约：解析 issue_id + 新请求体�
   await withFakeFetch(async (url, opts) => {
     const u = String(url)
     calls.push({ url: u, method: opts.method, body: opts.body ? JSON.parse(opts.body) : null })
-    const payload = u.endsWith('/api/issues/acme/demo') && opts.method === 'GET'
-      ? { issues: [{ issue_number: 5, id: 77 }] }
+    const payload = u.endsWith('/api/issues/acme/demo/5') && opts.method === 'GET'
+      ? { issue_number: 5, issue_id: 77 }
       : { changed: true, status: 'processing' }
     return new Response(JSON.stringify(payload), { status: 200, headers: { 'content-type': 'application/json' } })
   }, async () => {
@@ -204,6 +204,7 @@ test('审核工具对齐 review.decide 契约：解析 issue_id + 新请求体�
     assert.match(pass.description, /tk_|会话级/, 'grape_review_pass 描述必须标注真实可用通道')
     calls.length = 0
     const passResult = await pass.native({ owner: 'acme', repo: 'demo', number: 5, comment: '放行' })
+    assert.ok(!calls.some((c) => String(c.url).endsWith('/api/issues/acme/demo')), '解析 issue_id 不应走默认分页列表')
     const passPost = calls.find((c) => c.method === 'POST')
     assert.ok(passPost, 'grape_review_pass 应发出 POST')
     assert.match(passPost.url, /\/api\/issues\/77\/review-pass$/, 'review-pass 走契约 issue_id 端点')
@@ -236,8 +237,8 @@ test('review.decide 新入参生效，非法 target / 缺意见 / 非整数 pr_n
   await withFakeFetch(async (url, opts) => {
     const u = String(url)
     calls.push({ url: u, method: opts.method, body: opts.body ? JSON.parse(opts.body) : null })
-    const payload = u.endsWith('/api/issues/acme/demo') && opts.method === 'GET'
-      ? { issues: [{ issue_number: 5, id: 77 }] }
+    const payload = u.endsWith('/api/issues/acme/demo/5') && opts.method === 'GET'
+      ? { issue_number: 5, issue_id: 77 }
       : { changed: true, status: 'processing' }
     return new Response(JSON.stringify(payload), { status: 200, headers: { 'content-type': 'application/json' } })
   }, async () => {
@@ -286,8 +287,8 @@ test('审核工具 403 抛出带修复动作的通道提示', async () => {
     async (url, opts) => {
       calls.push({ url: String(url), method: opts.method })
       // 先成功解析 issue_id，再让 review POST 返回 403，模拟真实通道边界
-      if (String(url).endsWith('/api/issues/a/b') && opts.method === 'GET') {
-        return new Response(JSON.stringify({ issues: [{ issue_number: 1, id: 88 }] }), { status: 200, headers: { 'content-type': 'application/json' } })
+      if (String(url).endsWith('/api/issues/a/b/1') && opts.method === 'GET') {
+        return new Response(JSON.stringify({ issue_number: 1, issue_id: 88 }), { status: 200, headers: { 'content-type': 'application/json' } })
       }
       return new Response(JSON.stringify({ detail: 'forbidden' }), { status: 403, headers: { 'content-type': 'application/json' } })
     },
@@ -298,6 +299,36 @@ test('审核工具 403 抛出带修复动作的通道提示', async () => {
         (e) => e instanceof GrapeApiError && e.status === 403 && /tk_|会话级/.test(e.hint),
       )
       assert.ok(calls.some((c) => c.method === 'POST'), '403 发生在 review POST 上')
+    },
+  )
+})
+
+test('审核/确认完成直读 issue detail 解析 issue_id，不受列表默认 per_page=20 分页影响', async () => {
+  const calls = []
+  await withFakeFetch(
+    async (url, opts) => {
+      const u = String(url)
+      calls.push({ url: u, method: opts.method })
+      // 模拟目标 issue 不在列表首页：列表只返回第一页，不含 #47
+      if (u.endsWith('/api/issues/acme/demo') && opts.method === 'GET') {
+        return new Response(JSON.stringify({ issues: [{ issue_number: 1, id: 11 }], total: 47, per_page: 20, has_more: true }), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      if (u.endsWith('/api/issues/acme/demo/47') && opts.method === 'GET') {
+        return new Response(JSON.stringify({ issue_number: 47, issue_id: 4700 }), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      return new Response(JSON.stringify({ changed: true, status: 'processing' }), { status: 200, headers: { 'content-type': 'application/json' } })
+    },
+    async () => {
+      calls.length = 0
+      await findTool('grape_review_pass').native({ owner: 'acme', repo: 'demo', number: 47, comment: '放行' })
+      const listCalls = calls.filter((c) => String(c.url).endsWith('/api/issues/acme/demo'))
+      assert.equal(listCalls.length, 0, '不应依赖列表首页解析 issue_id')
+      assert.ok(calls.some((c) => String(c.url).endsWith('/api/issues/4700/review-pass')), '应按 detail 的 issue_id 发审核请求')
+
+      calls.length = 0
+      await findTool('grape_confirm_done').native({ owner: 'acme', repo: 'demo', number: 47, confirmation: '已完成' })
+      assert.ok(!calls.some((c) => String(c.url).endsWith('/api/issues/acme/demo')), 'confirm-done 不应走列表分页解析')
+      assert.ok(calls.some((c) => String(c.url).endsWith('/api/issues/4700/confirm-done')), '应按 detail 的 issue_id 发 confirm-done')
     },
   )
 })
