@@ -93,7 +93,59 @@ export function renderIssueDetail(data) {
 const NODE_ICON = { completed: '✅', running: '🏃', queued: '📦', failed: '❌', skipped: '⏭️', pending: '⏳', takeover: '🤝' }
 const NODE_TAG = { completed: '[OK]', running: '[RUN]', queued: '[QUEUE]', failed: '[FAIL]', skipped: '[SKIP]', pending: '[WAIT]', takeover: '[TAKEOVER]' }
 const ST_CLASS = { completed: 'done', running: 'run', takeover: 'run', failed: 'fail' }
+const stageIndexOf = (v) => STAGE_ORDER.indexOf(String(v ?? '').trim().toLowerCase())
+
+function latestSegments(segments) {
+  const map = new Map()
+  for (const sg of Array.isArray(segments) ? segments : []) {
+    const agent = sg?.agent ?? sg?.agent_type
+    if (!agent) continue
+    const key = String(agent).trim().toLowerCase()
+    const seq = Number(sg?.seq ?? 0)
+    const prev = map.get(key)
+    if (!prev || seq >= prev.seq) map.set(key, { agent: String(agent), status: sg.status, seq })
+  }
+  return map
+}
+
+/**
+ * 场景节点链 × 事件流合并（Issue #54）：以场景顺序为展示顺序，状态取该节点最新
+ * segment（按 seq 最大）。匹配 exact（tag===agent）优先，其次 `tag-` 前缀
+ * （兼容 coding-mattpocock 这类技能后缀）；未命中的场景节点保留 pending，不缩小分母。
+ */
+function mergeSceneNodes(sceneNodes, segments) {
+  const latest = latestSegments(segments)
+  const matched = new Set()
+  const out = []
+  for (const sn of sceneNodes) {
+    const tag = typeof sn === 'string' ? sn : (sn?.tag ?? sn?.agent ?? sn?.id ?? sn?.skill ?? '')
+    const name = String(tag ?? '').trim()
+    const key = name.toLowerCase()
+    let best = latest.get(key) || null
+    if (!best) {
+      for (const [agent, seg] of latest) {
+        if (agent.startsWith(key + '-') && (!best || seg.seq > best.seq)) best = seg
+      }
+    }
+    if (best) matched.add(String(best.agent).trim().toLowerCase())
+    out.push({ tag: name, agent: best?.agent, status: best ? best.status : 'pending' })
+  }
+  for (const [key, seg] of latest) {
+    if (matched.has(key)) continue
+    out.push({ tag: seg.agent, agent: seg.agent, status: seg.status, extra: true })
+  }
+  return out
+}
+
 function pickNodes(data) {
+  const direct = data.nodes ?? data.pipeline?.nodes
+  if (Array.isArray(direct) && direct.length) {
+    return direct.map((n) => (typeof n === 'string' ? { agent: n, status: '' } : n))
+  }
+  const sceneNodes = data.scene_nodes ?? data.pipeline?.scene_nodes
+  if (Array.isArray(sceneNodes) && sceneNodes.length) {
+    return mergeSceneNodes(sceneNodes, data.segments ?? data.pipeline?.segments)
+  }
   const segments = (data.segments ?? data.pipeline?.segments)
   if (segments?.length) {
     // 事件流形态：每段一个节点事件（按 seq 去重取每 agent 最新），running/takeover 段是当前节点
@@ -122,7 +174,7 @@ export function renderPipeline(data) {
   const nodes = pickNodes(data)
   if (!nodes) return fallbackJson(data)
   const sceneName = data.scene ?? data.scene_name ?? data.scene_id ?? (nodes[0]?.scene_name ?? '-')
-  const issueLabel = data.issue ? ` ─ Issue #${data.issue_number ?? ''} ${data.title ?? ''}`.trimEnd() : ''
+  const issueLabel = data.issue ? ` ─ Issue #${data.issue_number ?? data.issue?.number ?? ''} ${data.title ?? data.issue?.title ?? ''}`.trimEnd() : ''
   const stats = { done: 0, run: 0, fail: 0, wait: 0 }
   for (const n of nodes) {
     const st = String(n.status ?? '').toLowerCase()
@@ -138,7 +190,7 @@ export function renderPipeline(data) {
   for (const n of nodes) {
     const tag = n.tag ?? n.agent ?? n.id ?? '?'
     const st = String(n.status ?? '').toLowerCase()
-    lines.push(`│  ${NODE_ICON[st] ?? '·'} ${String(tag).padEnd(8)} ${NODE_TAG[st] ?? (st || '?')}`)
+    lines.push(`│  ${NODE_ICON[st] ?? '·'} ${String(tag).padEnd(8)} ${NODE_TAG[st] ?? (st || '?')}${n.extra ? '（非场景节点）' : ''}`)
   }
   const total = nodes.length
   const bar = '█'.repeat(stats.done * 2 + (stats.run ? 1 : 0)) + '░'.repeat(Math.max(0, (total * 2) - stats.done * 2 - (stats.run ? 1 : 0)))
@@ -147,6 +199,34 @@ export function renderPipeline(data) {
   if (stats.fail) verdict += ` · ❌ ${stats.fail} 个失败节点`
   if (current) verdict += ` · 当前：${current.agent ?? current.tag ?? '?'} ${String(current.status).toLowerCase() === 'takeover' ? '已被本地接管' : '执行中'}`
   lines.push(`│  进度 [${bar}] ${pct}%`)
+  const issueStage = data.issue_stage ?? data.issue?.stage ?? data.issue?.issue_stage
+  const taskStatus = data.issue_task_status ?? data.issue?.task_status
+  const reviewStatus = data.review_status ?? data.issue?.review_status
+  const sreResult = data.sre_result ?? data.issue?.sre_result
+  if (issueStage || taskStatus || reviewStatus) {
+    const parts = []
+    if (issueStage) parts.push(`阶段 issue_stage=${issueStage}`)
+    if (taskStatus) parts.push(`任务态 issue_task_status=${taskStatus}`)
+    if (reviewStatus) parts.push(`审核态 review_status=${reviewStatus}`)
+    lines.push(`│  ${parts.join(' · ')}`)
+  }
+  if (sreResult !== undefined && sreResult !== null && sreResult !== '') {
+    let sre = typeof sreResult === 'string' ? sreResult : JSON.stringify(sreResult)
+    sre = String(sre).replace(/\s+/g, ' ').trim().slice(0, 200)
+    if (sre) lines.push(`│  SRE 结果 sre_result=${sre}`)
+  }
+  const hasRunning = nodes.some((n) => ['running', 'takeover'].includes(String(n.status ?? '').toLowerCase()))
+  let lastDone = -1
+  for (const n of nodes) {
+    if (String(n.status ?? '').toLowerCase() !== 'completed') continue
+    const i = stageIndexOf(n.tag ?? n.agent)
+    if (i > lastDone) lastDone = i
+  }
+  const stageIdx = stageIndexOf(issueStage)
+  const stagedBehind = stageIdx >= 0 && lastDone >= 0 && stageIdx < lastDone
+  if (!hasRunning && (String(reviewStatus ?? '').toLowerCase() === 'pending_review' || stagedBehind)) {
+    lines.push('│  节点态 vs 业务态：节点态表示本 issue 已派发执行的节点事件，业务态表示 issue_stage / review_status；两者不一致属审核闸门等待决策，不是节点漏跑。')
+  }
   lines.push(`└─ ${verdict}${overall}`)
   const biz = []
   if (data.issue_stage || data.stage) biz.push(`阶段=${data.issue_stage ?? data.stage}`)
