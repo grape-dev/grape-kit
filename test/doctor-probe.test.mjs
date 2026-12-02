@@ -265,3 +265,21 @@ test('Issue #52 doctor --probe：契约连通性不可达 → [--] note（非失
   assert.match(r.stdout, /\[--\] 契约连通性: note（网络不可达\/超时，非凭据结论/)
   assert.doesNotMatch(r.stdout, /\[!!\] 契约连通性/)
 })
+
+test('Issue #52 doctor --probe：契约连通性其它状态码（503）→ 仍 [!!] contract 503（契约端点真故障需修复）', async () => {
+  const h = home()
+  // 仅 /static/openapi.json 回 503，其余路径照常 200：可判定「端点可达但非 2xx」这一分支
+  const { srv, port } = await serveStub((req, res) => {
+    if (String(req.url) === '/static/openapi.json') return jsonReply(503, { detail: 'maintenance' })(req, res)
+    return jsonReply(200, {})(req, res)
+  })
+  try {
+    const r = await run(['doctor', '--target', 'codex', '--probe'], h, {
+      GRAPE_BASE_URL: `http://127.0.0.1:${port}`,
+    })
+    assert.equal(r.status, 0, r.stderr)
+    assert.match(r.stdout, /\[!!\] 契约连通性: contract 503/, '非 2xx 必须是失败态（原样保留状态码）')
+    assert.doesNotMatch(r.stdout, /\[ok\] 契约连通性/, '非 2xx 不得误标为通过')
+    assert.doesNotMatch(r.stdout, /\[--\] 契约连通性/, '非 2xx 不得误判为网络不可达的 note')
+  } finally { srv.close() }
+})
