@@ -1016,6 +1016,78 @@ function requiredAuthOrThrow(e, endpoint) {
   throw e
 }
 
+/* ── Issue #53：QA 审核结论派生（只读；事件流 + review_point 两个事实源） ── */
+
+const REVIEW_ALIASES = {
+  pass: 'passed', passed: 'passed', approved: 'passed', approve: 'passed', ok: 'passed', success: 'passed',
+  reject: 'rejected', rejected: 'rejected', failed: 'rejected', fail: 'rejected', request_changes: 'rejected',
+  pending: 'pending', pending_review: 'pending', awaiting_input: 'pending', in_progress: 'pending',
+}
+
+const normalizeVerdict = (raw) => REVIEW_ALIASES[String(raw ?? '').trim().toLowerCase().replace(/[\s-]+/g, '_')] || ''
+
+/** 事件的结构化交回可能是对象、JSON 字符串或缺失（不猜，缺失即空对象） */
+function structuredOf(event) {
+  const raw = event?.structured_output ?? event?.structuredOutput ?? event?.result
+  if (raw === undefined || raw === null || raw === '') return {}
+  if (typeof raw === 'object' && !Array.isArray(raw)) return raw
+  try {
+    const parsed = JSON.parse(String(raw))
+    return parsed && typeof parsed === 'object' ? parsed : {}
+  } catch { return {} }
+}
+
+/** 判定单条审核事件：结构化 decision/verdict 优先，事件类型兜底，都不命中即 unknown */
+function verdictOfEvent(event) {
+  const so = structuredOf(event)
+  const byField = normalizeVerdict(so.decision ?? so.verdict ?? so.review_status ?? so.status)
+  if (byField) return byField
+  const type = String(event?.event_type ?? event?.type ?? '').toLowerCase()
+  if (/reject|fail/.test(type)) return 'rejected'
+  if (/review_pass|approve|confirm_done|done/.test(type)) return 'passed'
+  if (/pending_review|awaiting_input/.test(type)) return 'pending'
+  return 'unknown'
+}
+
+/**
+ * 读 QA 结论：`GET /api/issues/{o}/{r}/{n}/events`（含 structured_output）+
+ * `GET /api/issues/{o}/{r}/{n}`（review_point / pipeline.review_status）。
+ * 两个端点在只读场景下用 AUTH_ANY（用户级优先、缺失退会话级）——都是 GET，无写副作用。
+ */
+async function deriveReviewResult(owner, repo, number) {
+  const [detail, eventsPayload] = await Promise.all([
+    api.issueDetail(owner, repo, number, { auth: AUTH_ANY }),
+    api.issueEvents(owner, repo, number, { auth: AUTH_ANY }),
+  ])
+  const events = Array.isArray(eventsPayload) ? eventsPayload : (eventsPayload?.events || [])
+  const reviewEvents = events.filter((e) => /review|qa/i.test(`${e.event_type ?? e.type ?? ''} ${e.agent_type ?? ''}`))
+  const last = reviewEvents[reviewEvents.length - 1]
+  const so = last ? structuredOf(last) : {}
+  const reviewPoint = detail?.review_point ?? null
+  const reviewStatus = String(detail?.pipeline?.review_status ?? reviewPoint?.status ?? '')
+  let verdict = last ? verdictOfEvent(last) : 'unknown'
+  // 无审核事件时按平台 review_status 兜底（pending_review 等可观测状态），仍无从判断即 unknown
+  if (verdict === 'unknown') verdict = normalizeVerdict(reviewStatus) || 'unknown'
+  return {
+    issue_number: Number(number),
+    verdict,
+    review_status: reviewStatus,
+    review_point: reviewPoint,
+    seq: last?.seq ?? 0,
+    reviewer: last?.agent_type ?? '',
+    decided_at: String(last?.completed_at ?? last?.created_at ?? '').slice(0, 32),
+    reason: String(so.reason ?? so.comment ?? last?.summary ?? ''),
+    evidence: String(so.evidence ?? so.references ?? ''),
+    events: reviewEvents.slice(-10).map((e) => ({
+      seq: e.seq ?? '',
+      event_type: e.event_type ?? e.type ?? '',
+      agent_type: e.agent_type ?? e.agent ?? '',
+      status: e.status ?? '',
+      summary: String(e.summary ?? ''),
+    })),
+  }
+}
+
 /** review.decide 请求体单源：旧 comment 作为 evidence/reason 别名，字段与 _ReviewPassBody/_ReviewRejectBody 对齐。 */
 function reviewPassBody(a) {
   const target = a.target ?? 'processing'
@@ -3015,6 +3087,125 @@ export const TOOLS = [
       if (url) lines.push(`- 链接: ${url}`)
       lines.push('', '_交回前把 PR 编号与 commit sha 传给 grape_takeover_finish（coding 缺项会被拒绝）；本工具不评审、不合并。_')
       return lines.join('\n')
+    },
+  },
+
+  /* ── Issue #53：PR / diff / QA 结论只读工具（明确不扩大写 PR / 合 PR 能力） ── */
+  {
+    name: 'grape_list_pulls',
+    description:
+      '只读：列仓库 PR（编号/标题/状态/分支/作者/更新时间），交回前后确认 PR 是否存在、是否已合并时用。' +
+      '不要用它建 PR（那是 grape_create_pull）或合并 PR（客户端无合并能力，走人工/WebUI）。' +
+      '端点 GET /api/git-repo/{owner}/{repo}/pulls，scope=session（tk_/tko_）；用户级 grape_ 会 403，渲染为 required_auth，不要换 token 重试。' +
+      '判据：列表中出现目标编号即「PR 存在」；默认 state=all 覆盖已合并 PR，只关心未合时传 state=open。',
+    schema: {
+      type: 'object',
+      properties: {
+        owner: str('owner'),
+        repo: str('repo'),
+        state: str('PR 状态过滤：open / closed / merged / all（默认 all）'),
+        page: num('页码（默认 1）'),
+        per_page: num('每页条数（默认服务端分页）'),
+      },
+      required: ['owner', 'repo'],
+    },
+    async native(a) {
+      assertRepoSeg(a.owner, a.repo)
+      try {
+        return await api.listPulls(a.owner, a.repo, {
+          state: a.state || 'all',
+          ...(a.page ? { page: a.page } : {}),
+          ...(a.per_page ? { per_page: a.per_page } : {}),
+        })
+      } catch (e) {
+        return requiredAuthOrThrow(e, 'list_pulls')
+      }
+    },
+    render(json) {
+      if (json && typeof json === 'object' && json.required_auth) return R.renderRequiredAuth(json)
+      return R.renderPulls(json)
+    },
+  },
+  {
+    name: 'grape_get_pull',
+    description:
+      '只读：读单个 PR 详情（状态/分支/链接/合并就绪度 merge_readiness），核查 PR 是否已创建、是否可合、合并被哪一条件挡住时用。' +
+      '不要用它评审、批准或合并 PR——本工具只 GET。端点 GET /api/git-repo/{owner}/{repo}/pulls/{number}，scope=session（tk_/tko_）；' +
+      '用户级 grape_ 403 时渲染 required_auth，不要换 token。判据：number 与 html_url 一致即 PR 存在；merge_readiness 三项全 true 才可合（仅信息）。',
+    schema: {
+      type: 'object',
+      properties: { owner: str('owner'), repo: str('repo'), number: num('PR 编号') },
+      required: ['owner', 'repo', 'number'],
+    },
+    async native(a) {
+      assertRepoSeg(a.owner, a.repo)
+      try {
+        return await api.getPull(a.owner, a.repo, a.number)
+      } catch (e) {
+        return requiredAuthOrThrow(e, 'get_pull')
+      }
+    },
+    render(json) {
+      if (json && typeof json === 'object' && json.required_auth) return R.renderRequiredAuth(json)
+      return R.renderPull(json)
+    },
+  },
+  {
+    name: 'grape_get_pull_files',
+    description:
+      '只读：列 PR diff 的文件清单（文件名/状态/增删行/是否含 diff 内容），审查改动面、核对是否漏改文件时用。' +
+      '不要用它改文件、评审或合并；本工具只 GET。端点 GET /api/git-repo/{owner}/{repo}/pulls/{number}/files，scope=session（tk_/tko_）。' +
+      '判据：_pagination.changed_files 是权威总数；has_more=true 时传 page=2 继续翻页（默认 per_page=100）。403 渲染 required_auth，不换 token。',
+    schema: {
+      type: 'object',
+      properties: {
+        owner: str('owner'),
+        repo: str('repo'),
+        number: num('PR 编号'),
+        page: num('页码（默认 1）'),
+        per_page: num('每页条数（默认 100，上限 100）'),
+      },
+      required: ['owner', 'repo', 'number'],
+    },
+    async native(a) {
+      assertRepoSeg(a.owner, a.repo)
+      try {
+        return await api.pullFiles(a.owner, a.repo, a.number, {
+          ...(a.page ? { page: a.page } : {}),
+          per_page: a.per_page || 100,
+        })
+      } catch (e) {
+        return requiredAuthOrThrow(e, 'get_pull_files')
+      }
+    },
+    render(json) {
+      if (json && typeof json === 'object' && json.required_auth) return R.renderRequiredAuth(json)
+      return R.renderPullFiles(json)
+    },
+  },
+  {
+    name: 'grape_get_issue_review_result',
+    description:
+      '只读：读 issue 的 QA/审核结论（verdict/reason/evidence + 最近审核事件 + review_point），判断 QA 通过、打回原因、待审状态时用。' +
+      '不要用它代替审核动作——通过/打回走 grape_review_pass / grape_review_reject（写端点、需会话级 tk_）。' +
+      '数据源：GET /api/issues/{owner}/{repo}/{number}/events（含 structured_output）与 GET /api/issues/{owner}/{repo}/{number}（review_point/pipeline.review_status）；均为 GET，无副作用。' +
+      '判据：verdict 由结构化 decision/verdict 派生，事件类型兜底；无审核事件时标 unknown 并显式提示「未发现审核事件」，不臆测通过。',
+    schema: {
+      type: 'object',
+      properties: { owner: str('owner'), repo: str('repo'), number: num('issue 编号') },
+      required: ['owner', 'repo', 'number'],
+    },
+    async native(a) {
+      assertRepoSeg(a.owner, a.repo)
+      try {
+        return await deriveReviewResult(a.owner, a.repo, a.number)
+      } catch (e) {
+        return requiredAuthOrThrow(e, 'get_issue_review_result')
+      }
+    },
+    render(json) {
+      if (json && typeof json === 'object' && json.required_auth) return R.renderRequiredAuth(json)
+      return R.renderReviewResult(json)
     },
   },
 

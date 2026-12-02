@@ -6,17 +6,12 @@
 
 ## Unreleased
 
-## 0.5.3-next.1 (2026-12-02)
+### Added
 
-> **npm next 通道候选版**：以 `npm publish --tag next` 发布——latest 仍指 0.5.2。载荷为 0.5.3-next.0 之上的 doctor 契约连通性显示修复（#52）与 WorkBuddy 接管收口（#53/#54）；转正 0.5.3 stable 另批。
+- **接管产物真实落盘（#53，工具面 50→54）**：`grape_takeover_start` 现在把接管包里的三类产物真正写进运行工作区——`bundle.assets.skill`（inline / zip / OBS `zip_url`）→ `<cwd>/.grape-takeover-skills/<skill>/`（含 `references/`）；`bundle.assets.scripts` → `<cwd>/.grape-takeover-scripts/`（目录 0700、普通脚本 0600、exec 脚本 0700）；`bundle.env.GRAPE_SESSION_TOKEN` → `<cwd>/.grape-takeover-token`（0600，JSON `{token, base_url}` auth 文件）并把 `GRAPE_AUTH_FILE` 回填到返回的 `bundle.env`，干净工作区可直接 `export GRAPE_AUTH_FILE=<path>` 让子进程以 tko_ 身份继续。token 写盘前先向 `.git/info/exclude` 写入 `/.grape-takeover-token` 并 `git check-ignore --no-index` 复核（凭据不进提交，非 git 工作区跳过）；三类物化各自独立，失败只置 `status:'failed'` + `reason` 并在渲染中告警，不作废已建立的接管会话，渲染全程不回显 token 明文。脚本/条目路径复用既有安全写入（技能名白名单、逐段路径校验、拒符号链接、0700/0600 权限）。
+- **按端点分流 tko_ / 用户级凭据（#53）**：`progress` / `request-finish` 走会话级 tko_（`GRAPE_SESSION_TOKEN`，或 `GRAPE_AUTH_FILE` 指向的落盘 token），`status` / `abort` / `finish` 走用户级 `grape_`（`GRAPE_API_TOKEN` / `GRAPE_AUTH_FILE` / `~/.grape/config.json`）。新增显式凭据选择（`AUTH_SESSION` / `AUTH_USER` / 只读 `AUTH_ANY`）与 token 身份分类：会话级 token 不再被当作用户级凭据，`GRAPE_API_TOKEN` 里只有 tk_/tko_ 时按身份错配处理。身份不符或服务端 401/403 统一输出 `required_auth`（说明该端点需要哪类凭据 + 下一步），**不静默回退到另一身份重试**；`finish` 不再以 tko_ 反复 403。
+- **PR / diff / QA 结论只读工具（#53）**：`grape_list_pulls`（`GET /api/git-repo/{owner}/{repo}/pulls`）· `grape_get_pull`（`.../pulls/{number}`，含 `merge_readiness`）· `grape_get_pull_files`（`.../pulls/{number}/files`，文件名/状态/增删行/diff 存在性 + 分页）——三者 scope=session（tk_/tko_），用户级 grape_ 403 时渲染 `required_auth`；`grape_get_issue_review_result` 从 issue 事件 `structured_output` + `review_point`/`pipeline.review_status` 派生 QA 结论（verdict/reason/evidence/最近审核事件，无事件显式 `unknown`）。全部 GET-only，**不新增写 PR / 评审 / 合 PR 能力**。
 
-### Changed
-
-- **WorkBuddy 端云接管收口**（#53 / #54，PR !59 + !63，WorkBuddy 专家 1.1.7 联调暴露缺陷）：takeover_start 后把 `assets.scripts` 与 `env.GRAPE_SESSION_TOKEN` 落盘到工作区 `.grape-takeover/`（token 0600）；新增只读工具 `grape_list_pulls` / `grape_get_pull` / `grape_get_pull_files`；pipeline 渲染补 `issue_stage` / `issue_task_status` / `review_status` / `sre_result`，`review_status=pending_review` 时 verdict 明确提示「节点已完成但业务待审核」（消除 4/4 completed 与业务态的口径困惑）；review-pass/reject 改走修复后的 review 方法（405→403 语义对齐）；packaging 补路径穿越防护与测试。
-
-### Fixed
-
-- `doctor` 契约连通性成功/不可达路径对齐三态前缀（#52）：`connectivityCheck()` 返回值此前把成功与网络故障都落成裸串，`printChecks()` 统一判定下误渲染为 `[!!]`。现在 2xx → `ok（contract <code>）`（`[ok]`）、不可达/超时/无输出 → `note（网络不可达/超时，非凭据结论；请确认服务端已启动且地址可达）`（`[--]`），其它状态码原样返回仍 `[!!]`（契约端点真故障需修复）；三态判定仍只在 `printChecks()` 一处。不发额外网络请求、不带 `--probe` 零网络行为不变、无 API/MCP 契约变化。
 
 ## 0.5.3-next.0 (2026-12-02)
 

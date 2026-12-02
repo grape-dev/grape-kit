@@ -145,7 +145,7 @@ test('R3 pull_files render：文件清单 + 增删行 + diff 存在性 + paginat
       assert.match(out, /test\/readonly-tools\.test\.mjs/)
       assert.match(out, /modified/)
       assert.match(out, /added/)
-      assert.match(out, /changed_files.*2|共 2/, '应透出变更文件总数')
+      assert.match(out, /变更文件[:：]\s*2/, '应透出变更文件总数')
       assert.match(out, /diff/, '应标注是否含 diff')
     })
   } finally { s.restore() }

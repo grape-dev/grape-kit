@@ -441,8 +441,10 @@ export const api = {
   // issues
   listIssues: (owner, repo, status) => apiRequest('GET', `/api/issues/${owner}/${repo}`, { query: status ? { status } : {} }),
   myIssues: (status) => apiRequest('GET', '/api/issues/mine', { query: status ? { status } : {} }),
-  issueDetail: (owner, repo, number) => apiRequest('GET', `/api/issues/${owner}/${repo}/${number}`),
-  issueEvents: (owner, repo, number) => apiRequest('GET', `/api/issues/${owner}/${repo}/${number}/events`),
+  issueDetail: (owner, repo, number, opts = {}) =>
+    apiRequest('GET', `/api/issues/${owner}/${repo}/${number}`, { auth: opts.auth, env: opts.env }),
+  issueEvents: (owner, repo, number, opts = {}) =>
+    apiRequest('GET', `/api/issues/${owner}/${repo}/${number}/events`, { auth: opts.auth, env: opts.env }),
   createIssue: (owner, repo, title, description) =>
     apiRequest('POST', `/api/issues/${owner}/${repo}`, { body: { title, ...(description ? { description } : {}) } }),
   cancelIssue: (issueId) => apiRequest('POST', `/api/issues/${issueId}/cancel`),
@@ -559,6 +561,22 @@ export const api = {
     apiRequest('GET', `/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/git-credential`, { auth: AUTH_SESSION, env: opts.env }),
   createPull: (owner, repo, payload) =>
     apiRequest('POST', `/api/git-repo/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pulls`, { body: payload }),
+
+  // 只读 PR / diff 查询（Issue #53）：平台 pulls 读取端点 scope=session（tk_/tko_），用户级 grape_ 403 属预期
+  listPulls: (owner, repo, { state = '', page = '', per_page = '', env } = {}) =>
+    apiRequest('GET', `/api/git-repo/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pulls`, {
+      query: { ...(state ? { state } : {}), ...(page ? { page } : {}), ...(per_page ? { per_page } : {}) },
+      auth: AUTH_SESSION,
+      env,
+    }),
+  getPull: (owner, repo, number, { env } = {}) =>
+    apiRequest('GET', `/api/git-repo/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pulls/${encodeURIComponent(String(number ?? '').trim())}`, { auth: AUTH_SESSION, env }),
+  pullFiles: (owner, repo, number, { page = '', per_page = '', env } = {}) =>
+    apiRequest('GET', `/api/git-repo/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pulls/${encodeURIComponent(String(number ?? '').trim())}/files`, {
+      query: { ...(page ? { page } : {}), ...(per_page ? { per_page } : {}) },
+      auth: AUTH_SESSION,
+      env,
+    }),
 
   // 端云协同 · takeover 会话（weekly-11+，PR #1268 一等接管资源）
   takeoverStart: (owner, repo, issueNumber, agentType) =>

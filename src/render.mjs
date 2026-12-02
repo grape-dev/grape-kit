@@ -284,3 +284,112 @@ export function renderGeneric(data) {
   if (rows && rows.length && typeof rows[0] === 'object') return fallbackJson(data)
   return fallbackJson(data)
 }
+
+/* ── Issue #53：PR / diff / QA 结论只读渲染 ───────────────────────── */
+
+const refOf = (b) => (typeof b === 'string' ? b : String(b?.ref ?? b?.branch ?? ''))
+
+export function renderPulls(data) {
+  const rows = asArray(data)
+  if (!rows) return fallbackJson(data)
+  const table = mdTable(rows, [
+    { h: '#', v: (r) => r.number ?? r.iid ?? r.id ?? '' },
+    { h: '标题', v: (r) => String(r.title ?? '').slice(0, 60) },
+    { h: '状态', v: (r) => r.state ?? r.status ?? '' },
+    { h: '分支', v: (r) => `${refOf(r.head) || '?'} → ${refOf(r.base) || '?'}` },
+    { h: '作者', v: (r) => r.user?.login ?? r.author?.login ?? r.user?.name ?? '' },
+    { h: '更新', v: (r) => String(r.updated_at ?? r.updatedAt ?? '').slice(0, 16) },
+  ])
+  return `${table}\n\n_只读：本工具只列 PR，不建 PR、不合并。_`
+}
+
+export function renderPull(data) {
+  if (!data || typeof data !== 'object') return fallbackJson(data)
+  const num = data.number ?? data.iid ?? data.id ?? ''
+  const lines = [`### PR #${num} ${String(data.title ?? '').slice(0, 80)}`, '']
+  lines.push(`- 状态: ${data.state ?? data.status ?? '-'}`)
+  lines.push(`- 分支: ${refOf(data.head) || '?'} → ${refOf(data.base) || '?'}`)
+  const author = data.user?.login ?? data.author?.login ?? ''
+  if (author) lines.push(`- 作者: ${author}`)
+  const url = data.html_url || data.web_url || data.url || ''
+  if (url) lines.push(`- 链接: ${url}`)
+  const mr = data.merge_readiness
+  if (mr && typeof mr === 'object') {
+    lines.push(`- merge_readiness: mergeable: ${mr.mergeable} · can_merge_check: ${mr.can_merge_check} · approval_reviewers_required_passed: ${mr.approval_reviewers_required_passed}`)
+    const ok = mr.mergeable === true && mr.can_merge_check === true && mr.approval_reviewers_required_passed === true
+    lines.push(ok ? '- 判读: 可合并（仅信息；本工具不合 PR）' : '- 判读: 不可合并（merge_readiness 未全部通过）')
+  }
+  const body = String(data.body ?? data.description ?? '').trim()
+  if (body) lines.push('', body.slice(0, 1500))
+  lines.push('', '_只读：本工具不评审、不合并；合并/合并状态变更走人工。_')
+  return lines.join('\n')
+}
+
+const patchTextOf = (f) => {
+  const p = f?.patch
+  if (typeof p === 'string') return p
+  return String(p?.diff ?? p?.patch ?? '')
+}
+
+export function renderPullFiles(data) {
+  if (!data || typeof data !== 'object') return fallbackJson(data)
+  const files = Array.isArray(data.files) ? data.files : (asArray(data) || [])
+  const pg = data._pagination || {}
+  const total = pg.changed_files ?? files.length
+  const lines = ['### PR diff 文件清单', '']
+  lines.push(`- 变更文件: ${total} 个${pg.has_more ? `（当前第 ${pg.page ?? 1}/${pg.total_pages ?? '?'} 页，还有更多）` : ''}`)
+  if (!files.length) {
+    lines.push('', '_（无变更文件）_')
+    return lines.join('\n')
+  }
+  lines.push('', mdTable(files, [
+    { h: '文件', v: (f) => f.filename ?? f.new_path ?? f.old_path ?? '' },
+    { h: '状态', v: (f) => f.status ?? '' },
+    { h: '+', v: (f) => f.additions ?? '' },
+    { h: '−', v: (f) => f.deletions ?? '' },
+    { h: 'diff', v: (f) => (patchTextOf(f) ? '有' : '无') },
+  ]))
+  lines.push('', '_只读：本工具只列 diff 文件清单与增删行，不修改文件、不评审。_')
+  return lines.join('\n')
+}
+
+const REVIEW_VERDICTS = {
+  pass: 'passed', passed: 'passed', approved: 'passed', approve: 'passed', ok: 'passed',
+  reject: 'rejected', rejected: 'rejected', failed: 'rejected', fail: 'rejected', request_changes: 'rejected',
+  pending: 'pending', pending_review: 'pending', awaiting_input: 'pending',
+}
+const VERDICT_LABEL = { passed: '通过', rejected: '未通过', pending: '待审', unknown: '未知' }
+
+export function verdictLabel(verdict) {
+  return VERDICT_LABEL[verdict] ?? verdict
+}
+
+export function renderReviewResult(data) {
+  if (!data || typeof data !== 'object') return fallbackJson(data)
+  const v = data.verdict || 'unknown'
+  const lines = [`### QA 审核结论 #${data.issue_number ?? ''}`, '']
+  lines.push(`- 结论: ${v}（${verdictLabel(v)}）`)
+  if (data.review_status) lines.push(`- review_status: ${data.review_status}`)
+  if (data.seq) lines.push(`- 最近决定: seq=${data.seq}${data.reviewer ? ` · ${data.reviewer}` : ''}${data.decided_at ? ` · ${data.decided_at}` : ''}`)
+  if (data.reason) lines.push(`- 原因: ${String(data.reason).slice(0, 500)}`)
+  if (data.evidence) lines.push(`- 证据: ${String(data.evidence).slice(0, 500)}`)
+  const rp = data.review_point
+  if (rp && typeof rp === 'object' && (rp.status || rp.references)) {
+    lines.push(`- review_point: ${rp.status || '-'}${rp.references ? ` · ${rp.references}` : ''}`)
+  }
+  const evs = Array.isArray(data.events) ? data.events : []
+  if (evs.length) {
+    lines.push('', `**审核事件（最近 ${evs.length} 条）**`, '')
+    lines.push(mdTable(evs, [
+      { h: 'seq', v: (e) => e.seq ?? '' },
+      { h: '事件', v: (e) => e.event_type ?? '' },
+      { h: '节点', v: (e) => e.agent_type ?? '' },
+      { h: '状态', v: (e) => e.status ?? '' },
+      { h: '摘要', v: (e) => String(e.summary ?? '').slice(0, 80) },
+    ]))
+  } else {
+    lines.push('', '_未发现审核事件（该 issue 尚未进入 QA/审核节点，或事件流未包含审核决定）。_')
+  }
+  lines.push('', '_只读：本工具只读结论，不通过/不打回。审核动作走 grape_review_pass / grape_review_reject（需会话级 tk_）。_')
+  return lines.join('\n')
+}

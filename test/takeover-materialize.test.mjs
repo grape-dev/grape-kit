@@ -170,6 +170,24 @@ test('T5 非 git 工作区：跳过 exclude（无提交风险），token 仍正�
   } finally { drop(cwd) }
 })
 
+test('S6 双平台路径：落盘路径一律 path.join 组装（win32 用例只断言存在与内容，不强断言权限位）', async () => {
+  const cwd = tmp()
+  try {
+    for (const platform of ['linux', 'darwin', 'win32']) {
+      const dir = join(cwd, `${platform}-ws`)
+      const r = await materializeTakeoverScripts([{ filename: 'sub/report.cmd', content: 'echo ok' }], dir, { platform })
+      assert.equal(r.status, 'ok', `${platform}: ${r.reason}`)
+      assert.equal(r.dir, join(dir, SCRIPTS_DIRNAME))
+      assert.equal(r.files[0].path, join(dir, SCRIPTS_DIRNAME, 'sub', 'report.cmd'))
+      assert.equal(readFileSync(r.files[0].path, 'utf8'), 'echo ok')
+      if (platform !== 'win32' && POSIX) assert.equal(modeOf(r.files[0].path), 0o600)
+      const tk = await materializeTakeoverToken('tko_p', dir, { baseUrl: 'https://unit.example' })
+      assert.equal(tk.path, join(dir, TAKEOVER_TOKEN_FILENAME))
+      assert.ok(existsSync(tk.path))
+    }
+  } finally { drop(cwd) }
+})
+
 /* ── takeover_start native wiring + render ── */
 
 test('W1 native wiring：bundle.assets.scripts 与 env.GRAPE_SESSION_TOKEN 一并物化，GRAPE_AUTH_FILE 回填到 bundle.env', async () => {

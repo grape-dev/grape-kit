@@ -224,9 +224,9 @@ test('Issue #20 README 双语载明凭据优先级链与 auth init / uninstall -
 
 const LIFECYCLE_TOOL_NAMES = ['grape_kit_version', 'grape_kit_check_update', 'grape_kit_upgrade', 'grape_kit_install', 'grape_kit_uninstall']
 
-test('Issue #27 README 双语：工具数 53 + 自管理五工具逐个点名 + 写操作决策门口径', () => {
+test('Issue #27 README 双语：工具数与当前口径一致 + 自管理五工具逐个点名 + 写操作决策门口径', () => {
   for (const [name, md] of [['README.md', read('README.md')], ['README.zh.md', read('README.zh.md')]]) {
-    assert.match(md, /53 tools|53 工具/, `${name} 能力总览应为 53 工具（39→50→53 口径同步）`)
+    assert.match(md, /54 tools|54 工具/, `${name} 能力总览应为 54 工具（50→54，Issue #53 只读工具）`)
     for (const tool of LIFECYCLE_TOOL_NAMES) {
       assert.ok(md.includes(tool), `${name} 应点名 ${tool}`)
     }
@@ -256,9 +256,9 @@ test('Issue #27 CHANGELOG 0.5.0 发布节覆盖自管理五工具（Added/Change
   }
 })
 
-test('Issue #27 冒烟/巡检脚本的工具数断言同步为 50', () => {
-  assert.match(read('scripts/smoke.mjs'), /!== 53/, 'smoke 应断言 53 个工具')
-  assert.match(read('scripts/sweep-0.2.mjs'), /=== 53/, 'sweep 应断言 53 个工具')
+test('Issue #27 冒烟/巡检脚本的工具数断言同步为 54', () => {
+  assert.match(read('scripts/smoke.mjs'), /!== 54/, 'smoke 应断言 54 个工具')
+  assert.match(read('scripts/sweep-0.2.mjs'), /=== 54/, 'sweep 应断言 54 个工具')
 })
 
 /* ── QA 复审（PR #21）S1：CONTRIBUTING 自身也是工具面口径载体，必须与 TOOL_NAMES 实际数量同源 ──
@@ -307,4 +307,38 @@ test('README 双语 --clean-global 说明：Windows 为注册表 + Git Bash rc �
   assert.match(enLine, /\.bashrc|rc files/i, '英文版须点名 rc 文件形态')
   assert.match(zhLine, /Git Bash/, '中文版须写明 Windows 同时清理 Git Bash 读取的 rc 文件')
   assert.match(zhLine, /\.bashrc|rc 文件/, '中文版须点名 rc 文件形态')
+})
+
+/* ── Issue #53：接管落盘 / 凭据分流 / 只读工具的用户可见口径（双语 README + CHANGELOG） ──
+ * 工具数从 50 → 54：README 能力总览、冒烟断言与贡献模板必须同步（漏改即红）。 */
+
+const ISSUE53_TOOLS = ['grape_list_pulls', 'grape_get_pull', 'grape_get_pull_files', 'grape_get_issue_review_result']
+
+test('Issue #53 README 双语：只读四工具逐个点名 + required_auth + 脚本/token 落盘 + 工具数 54', () => {
+  for (const [name, md] of [['README.md', read('README.md')], ['README.zh.md', read('README.zh.md')]]) {
+    assert.match(md, /54 tools|54 工具/, `${name} 能力总览应为 54 工具（50→54，Issue #53）`)
+    for (const tool of ISSUE53_TOOLS) assert.ok(md.includes(tool), `${name} 应点名 ${tool}`)
+    assert.match(md, /required_auth/, `${name} 应载明身份错配输出 required_auth`)
+    assert.match(md, /\.grape-takeover-token/, `${name} 应载明接管凭据落盘文件`)
+    assert.match(md, /\.grape-takeover-scripts/, `${name} 应载明接管脚本落盘目录`)
+    assert.match(md, /0700|0600/, `${name} 应载明脚本/凭据权限位`)
+  }
+})
+
+test('Issue #53 CHANGELOG Unreleased 覆盖落盘 / 凭据分流 / 只读工具（Added 归类）', () => {
+  const md = read('CHANGELOG.md')
+  const at = md.search(/^## Unreleased$/m)
+  const firstVersion = md.search(/^## \d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)? \(/m)
+  const body = md.slice(at, firstVersion)
+  assert.match(body, /### Added/, 'Unreleased 段应按 Added 归类')
+  for (const [re, what] of [
+    [/\.grape-takeover-token/, '#53 接管凭据落盘'],
+    [/\.grape-takeover-scripts/, '#53 接管脚本落盘'],
+    [/required_auth/, '#53 身份错配 required_auth'],
+    [/50→54/, '#53 工具面 50→54'],
+    [/grape_get_issue_review_result/, '#53 QA 结论只读工具'],
+    [/不新增写 PR/, '#53 不扩大写 PR 能力'],
+  ]) {
+    assert.match(body, re, `Unreleased 应记录 ${what}`)
+  }
 })

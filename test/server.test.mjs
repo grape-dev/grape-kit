@@ -33,10 +33,10 @@ test('initialize 返回 instructions（零调用自举）', async () => {
   await client.close()
 })
 
-test('tools/list 返回 53 个精选工具', async () => {
+test('tools/list 返回 54 个精选工具', async () => {
   const client = await pair()
   const { tools } = await client.listTools()
-  assert.equal(tools.length, 53)
+  assert.equal(tools.length, 54)
   assert.ok(tools.some((t) => t.name === 'grape_wait_task'))
   await client.close()
 })
