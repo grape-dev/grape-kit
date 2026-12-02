@@ -22,7 +22,7 @@ import { execFileSync } from 'node:child_process'
 import { basename, join, resolve, dirname, isAbsolute, resolve as resolvePath } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { zipDirectory } from './zip.mjs'
-import { api, apiRequest, getBaseUrl, AGENT_TYPES, normalizeTriggerAgent, GrapeApiError } from './api.mjs'
+import { api, apiRequest, getBaseUrl, AGENT_TYPES, normalizeTriggerAgent, GrapeApiError, AUTH_SESSION, AUTH_USER, AUTH_ANY } from './api.mjs'
 import { materializeSkillAssets, materializeTakeoverScripts, materializeTakeoverToken, SKILL_ROOT_DIRNAME, SCRIPTS_DIRNAME, TAKEOVER_TOKEN_FILENAME } from './skill-materialize.mjs'
 import { getServerCapabilities, normalizeSkills, evaluateTakeoverGate } from './capabilities.mjs'
 
@@ -1003,6 +1003,17 @@ async function resolveIssueId(owner, repo, number) {
 
 function invalidReviewArg(message, hint) {
   return new GrapeApiError(message, { status: 400, hint })
+}
+
+/**
+ * Issue #53：takeover 端点的 required_auth 兜底——身份错配不抛裸 401/403，
+ * 而是返回可渲染结构（renderRequiredAuth）。其余错误照常上抛，不吞错。
+ */
+function requiredAuthOrThrow(e, endpoint) {
+  if (e instanceof GrapeApiError && e.code === 'required_auth') {
+    return { required_auth: { code: 'required_auth', endpoint, message: e.message, hint: e.hint || '' } }
+  }
+  throw e
 }
 
 /** review.decide 请求体单源：旧 comment 作为 evidence/reason 别名，字段与 _ReviewPassBody/_ReviewRejectBody 对齐。 */
@@ -2422,12 +2433,17 @@ export const TOOLS = [
       },
     },
     async native(a) {
-      if (a.session_id) return api.takeoverGet(a.session_id, a.renew)
-      if (!a.owner || !a.repo) throw new Error('需要 session_id，或 owner+repo 用于列表')
-      return api.takeoverList(a.owner, a.repo, a.number)
+      try {
+        if (a.session_id) return await api.takeoverGet(a.session_id, a.renew)
+        if (!a.owner || !a.repo) throw new Error('需要 session_id，或 owner+repo 用于列表')
+        return await api.takeoverList(a.owner, a.repo, a.number)
+      } catch (e) {
+        return requiredAuthOrThrow(e, 'status')
+      }
     },
     render(json) {
       if (!json || typeof json !== 'object') return R.fallbackJson(json)
+      if (json.required_auth) return R.renderRequiredAuth(json)
       const sess = json.session || json
       if (Array.isArray(json.sessions) || Array.isArray(json)) {
         const rows = (json.sessions || json).map((r) => r.session || r)
@@ -2491,10 +2507,15 @@ export const TOOLS = [
       required: ['session_id'],
     },
     async native(a) {
-      if (a.client_session) await api.takeoverAttach(a.session_id, a.client_session).catch(() => {})
-      return api.takeoverProgress(a.session_id, a.messages || (a.summary ? [a.summary] : []), a.summary || '')
+      try {
+        if (a.client_session) await api.takeoverAttach(a.session_id, a.client_session).catch(() => {})
+        return await api.takeoverProgress(a.session_id, a.messages || (a.summary ? [a.summary] : []), a.summary || '')
+      } catch (e) {
+        return requiredAuthOrThrow(e, 'progress')
+      }
     },
     render(json) {
+      if (json && typeof json === 'object' && json.required_auth) return R.renderRequiredAuth(json)
       return json && typeof json === 'object' && !json.detail
         ? `进度已回报${json.written != null ? `（written=${json.written}）` : ''}`
         : R.fallbackJson(json)
@@ -2578,7 +2599,8 @@ export const TOOLS = [
       if (evidence.pr) evidenceArtifacts.push(`PR: ${evidence.pr}`)
       if (evidenceArtifacts.length) payload.artifacts = [...payload.artifacts, ...evidenceArtifacts]
       if (a.request_only) {
-        const json = await api.takeoverRequestFinish(a.session_id, payload)
+        let json
+        try { json = await api.takeoverRequestFinish(a.session_id, payload) } catch (e) { return requiredAuthOrThrow(e, 'request-finish') }
         const base = json && typeof json === 'object' ? json : { raw: json }
         return {
           ...base,
@@ -2600,7 +2622,9 @@ export const TOOLS = [
       // 正式交回后不再需要 askpass：registry（本进程）+ 显式 workspace；都没有时用会话工作区兜底（跨进程重启）
       const cleanupWs = workspaceArg || sessionWorkspaceOf(session)
       const askpassCleanup = cleanupAskpassFor(a.session_id, cleanupWs)
-      const json = await api.takeoverFinish(a.session_id, { ...payload, outcome: 'completed', handoff: 'a2a' })
+      let json
+      // 正式交回必须用户级凭据（tko_ 会 403）：身份错配走 required_auth，不静默改用 tko_
+      try { json = await api.takeoverFinish(a.session_id, { ...payload, outcome: 'completed', handoff: 'a2a' }) } catch (e) { return requiredAuthOrThrow(e, 'finish') }
       const out = await ensureNextNodeDispatched(json, a)
       const base = out && typeof out === 'object' ? out : { raw: out }
       return {
@@ -2611,6 +2635,7 @@ export const TOOLS = [
     },
     render(json) {
       if (!json || typeof json !== 'object') return R.fallbackJson(json)
+      if (json.required_auth) return R.renderRequiredAuth(json)
       if (json.detail) return `交回失败：${typeof json.detail === 'string' ? json.detail : JSON.stringify(json.detail)}`
       const lines = []
       const isRequestOnly = json.changed === undefined && !json.event_status && !json.next_agent
@@ -2719,12 +2744,15 @@ export const TOOLS = [
     async native(a) {
       // 让渡后本地不再需要凭据：清理本次进程为该 session 写出的 askpass
       const askpassCleanup = cleanupAskpassFor(a.session_id, a.workspace)
-      const json = await api.takeoverAbort(a.session_id, a.redispatch !== false, a.reason || '')
+      let json
+      // 让渡是用户决策层动作：需用户级凭据（abort 与 finish 同一角色）
+      try { json = await api.takeoverAbort(a.session_id, a.redispatch !== false, a.reason || '') } catch (e) { return requiredAuthOrThrow(e, 'abort') }
       const base = json && typeof json === 'object' ? json : { raw: json }
       return { ...base, ...(askpassCleanup.length ? { askpass_cleanup: askpassCleanup } : {}) }
     },
     render(json) {
       if (!json || typeof json !== 'object') return R.fallbackJson(json)
+      if (json.required_auth) return R.renderRequiredAuth(json)
       if (json.detail) return `让渡失败：${typeof json.detail === 'string' ? json.detail : JSON.stringify(json.detail)}`
       const lines = ['### 接管已让渡回流水线', '']
       if (json.redispatched === false) {
@@ -2781,7 +2809,7 @@ export const TOOLS = [
       // ① 会话绑定校验（本仓 + 工作区边界）：拿不到会话就不换券，杜绝「非本仓/越界」静默通过
       let session
       try {
-        session = await A.takeoverGet(a.session_id)
+        session = await A.takeoverGet(a.session_id, false, { auth: AUTH_SESSION })
       } catch (e) {
         const needsSessionToken = e instanceof GrapeApiError && (e.status === 401 || e.status === 403)
         throw new GrapeApiError(`无法校验接管会话 ${a.session_id}：${e?.message || e}`, {

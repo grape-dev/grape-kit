@@ -124,19 +124,18 @@ test('A7 grape_takeover_progress：只有用户级凭据 → 输出 required_aut
   } finally { s.restore() }
 })
 
-test('A8 grape_takeover_finish：只有 tko_ → 输出 required_auth（要用户级 grape_），不静默改用 tko_ finish', async () => {
+test('A8 grape_takeover_finish：正式交回只有 tko_ → 输出 required_auth（要用户级 grape_），不静默改用 tko_ finish', async () => {
   const s = stubFetch()
   try {
     await withEnv({ GRAPE_SESSION_TOKEN: 'tko_sess', GRAPE_API_TOKEN: undefined, GRAPE_AUTH_FILE: '/nonexistent/gk-test-auth.json', GRAPE_BASE_URL: 'https://unit.example' }, async () => {
       const t = findTool('grape_takeover_finish')
-      const json = await t.native({ session_id: 'tkos_1', request_only: true, summary: 'done', agent_type: 'qa', workspace: '/tmp/x' })
+      const json = await t.native({ session_id: 'tkos_1', summary: 'done', agent_type: 'qa', workspace: '/tmp/x' })
       assert.ok(json.required_auth)
       const out = t.render(json)
       assert.match(out, /required_auth/)
       assert.match(out, /grape_/)
-      assert.ok(!/仅 403/.test(out))
     })
-    // finish 身份不符时连会话回读（user 通道）也失败，但不得发出 finish/request-finish
+    // 正式交回身份不符时不得发出 finish（request-finish 也不该在这次调用里发）
     assert.equal(s.calls.filter((c) => /\/finish\b/.test(c.url)).length, 0)
   } finally { s.restore() }
 })
@@ -154,7 +153,7 @@ test('A9 grape_takeover_status：只有 tko_ → required_auth（status 需用�
   } finally { s.restore() }
 })
 
-test('A10 工具矩阵：progress 成功用 tko_、finish 成功用用户级（身份各就各位）', async () => {
+test('A10 工具矩阵：progress/request-finish 用 tko_、正式 finish 用用户级（身份各就各位）', async () => {
   const s = stubFetch((url) => (/\/finish\b/.test(url)
     ? { status: 200, body: { ok: true, changed: true, next_agent: '', event_status: 'completed' } }
     : { status: 200, body: { ok: true, written: 1 } }))
@@ -166,12 +165,17 @@ test('A10 工具矩阵：progress 成功用 tko_、finish 成功用用户级（�
       assert.match(p.render(pj), /进度已回报/)
 
       const f = findTool('grape_takeover_finish')
-      const fj = await f.native({ session_id: 'tkos_1', request_only: true, summary: 'done', agent_type: 'qa', workspace: '/tmp/x' })
-      assert.ok(!fj.required_auth)
+      const req = await f.native({ session_id: 'tkos_1', request_only: true, summary: 'done', agent_type: 'qa', workspace: '/tmp/x' })
+      assert.ok(!req.required_auth, 'request-finish 用 tko_ 应当可用')
+
+      const done = await f.native({ session_id: 'tkos_1', summary: 'done', agent_type: 'qa', workspace: '/tmp/x' })
+      assert.ok(!done.required_auth, '正式 finish 用用户级应当可用')
     })
     const progress = s.calls.find((c) => /\/progress\b/.test(c.url))
-    const finish = s.calls.find((c) => /\/request-finish\b/.test(c.url))
+    const requestFinish = s.calls.find((c) => /\/request-finish\b/.test(c.url))
+    const finish = s.calls.find((c) => /\/finish\b$/.test(c.url))
     assert.equal(progress.auth, 'Bearer tko_sess')
+    assert.equal(requestFinish.auth, 'Bearer tko_sess')
     assert.equal(finish.auth, 'Bearer grape_user')
   } finally { s.restore() }
 })

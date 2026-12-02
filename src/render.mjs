@@ -13,7 +13,26 @@ export function asArray(data) {
   if (data && Array.isArray(data.repos)) return data.repos
   if (data && Array.isArray(data.agents)) return data.agents
   if (data && Array.isArray(data.list)) return data.list
+  if (data && Array.isArray(data.pulls)) return data.pulls
+  if (data && Array.isArray(data.files)) return data.files
   return null
+}
+
+/**
+ * required_auth 统一渲染（Issue #53）：身份错配不是「权限不足」，也不是可重试故障——
+ * 必须给出该端点需要的凭据类与下一步，并明确「不会静默改用另一身份」。
+ */
+export function renderRequiredAuth(data) {
+  const ra = (data && data.required_auth) || {}
+  const lines = [
+    '**⚠️ required_auth：当前身份不满足该端点**',
+    '',
+    `- 端点: ${ra.endpoint || '-'}`,
+    `- 原因: ${ra.message || '缺少该端点所需的凭据'}`,
+  ]
+  if (ra.hint) lines.push(`- 下一步: ${ra.hint}`)
+  lines.push('', '_不会静默改用另一身份重试；请切换到正确凭据的会话后重试。_')
+  return lines.join('\n')
 }
 
 export function fallbackJson(data) {

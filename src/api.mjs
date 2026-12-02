@@ -112,6 +112,87 @@ export function resolveCredentials(env = process.env) {
   return { token: '', baseUrl, source: '', sourceKind: '' }
 }
 
+/* ── Issue #53：显式凭据选择（按端点分流会话级 tko_ / 用户级 grape_） ──
+ *
+ * 三层鉴权（docs/20261114-takeover-architecture.md §鉴权）：`tko_` 仅 repo_session
+ * （progress / request-finish），`grape_` 是全工具面的用户级凭据（status / abort / finish）。
+ * 端点身份错配在服务端必 403；客户端必须**显式**选择身份并按 required_auth 报错，
+ * 不得静默改用另一身份（否则 finish 会以 tko_ 反复 403，用户误以为权限缺失）。
+ */
+export const AUTH_USER = 'user'
+export const AUTH_SESSION = 'session'
+/** 只读工具专用：用户级优先、缺失时退到会话级（两者都是只读，跨身份无写副作用） */
+export const AUTH_ANY = 'any'
+
+const SESSION_TOKEN_PREFIXES = ['tko_', 'tk_']
+
+/** token 身份分类：tko_/tk_ = 会话级；其余（grape_ / JWT）= 用户级；空 = none */
+export function credentialClass(token) {
+  const t = String(token ?? '').trim()
+  if (!t) return 'none'
+  return SESSION_TOKEN_PREFIXES.some((p) => t.startsWith(p)) ? 'session' : 'user'
+}
+
+/**
+ * 会话级凭据：`GRAPE_SESSION_TOKEN`（接管签发的 tko_ / worker 的 tk_）；
+ * 其次文件通道里的会话级 token（takeover_start 落盘的 `.grape-takeover-token`
+ * 经 `GRAPE_AUTH_FILE` 指向时可被子进程继承）。用户级 token 一律不当会话凭据。
+ */
+export function resolveSessionCredentials(env = process.env) {
+  const baseUrl = getBaseUrl(env)
+  const direct = String(env.GRAPE_SESSION_TOKEN ?? '').trim()
+  if (direct && credentialClass(direct) === 'session') {
+    return { token: direct, baseUrl, source: 'env:GRAPE_SESSION_TOKEN', sourceKind: 'session' }
+  }
+  const { authFile, cfg } = readFileConfig(env)
+  const fileToken = String(cfg?.token ?? '').trim()
+  if (fileToken && credentialClass(fileToken) === 'session') {
+    return { token: fileToken, baseUrl, source: `file:${authFile}`, sourceKind: 'session' }
+  }
+  return { token: '', baseUrl, source: '', sourceKind: '' }
+}
+
+/**
+ * 用户级凭据：沿用既有优先级链（runtime > env > file），但**拒绝会话级 token**——
+ * `GRAPE_API_TOKEN` 里塞了 tk_/tko_ 时不是「可用用户凭据」，而是身份错配（交给 required_auth 报错）。
+ */
+export function resolveUserCredentials(env = process.env) {
+  const r = resolveCredentials(env)
+  if (!r.token) return r
+  if (credentialClass(r.token) === 'session') {
+    return { token: '', baseUrl: r.baseUrl, source: '', sourceKind: '', rejectedSessionToken: true }
+  }
+  return r
+}
+
+/** required_auth 的行动指引（按身份分别给：会话级去拿 tko_，用户级去配 grape_） */
+function requiredAuthHint(auth, path) {
+  if (auth === AUTH_SESSION) {
+    return 'progress / request-finish 只接受接管凭据 tko_（会话级 repo_session）。请在接管会话内调用（env.GRAPE_SESSION_TOKEN=tko_…；'
+      + `或让 GRAPE_AUTH_FILE 指向 takeover_start 落盘的 .grape-takeover-token），或用 grape_takeover_start 重开接管取得新 tko_。`
+      + `不会自动改用用户级 grape_（那是 ${path} 之外的 finish 身份）。`
+  }
+  if (auth === AUTH_USER) {
+    return 'status / abort / finish 需要用户级凭据（grape_ API Key 或 Web JWT）。请在有 GRAPE_API_TOKEN / GRAPE_AUTH_FILE / ~/.grape/config.json 的会话执行。'
+      + '不会自动改用 tko_（tko_ 调 finish 必 403，属角色分工而非权限缺失）。标准路径：request-finish → 用户确认 → 用户级会话 finish。'
+  }
+  return '该只读端点需要会话级 tko_（env.GRAPE_SESSION_TOKEN）或用户级 grape_（GRAPE_API_TOKEN / GRAPE_AUTH_FILE / ~/.grape/config.json）；当前两者都未提供。'
+}
+
+/** 缺少/错配身份时的统一错误（message 前缀 required_auth 供渲染与脚本判别） */
+function missingAuthError(auth, path) {
+  const need = auth === AUTH_SESSION
+    ? '会话级接管凭据 tko_（env.GRAPE_SESSION_TOKEN）'
+    : auth === AUTH_USER
+      ? '用户级凭据 grape_（GRAPE_API_TOKEN / GRAPE_AUTH_FILE / ~/.grape/config.json）'
+      : '可用凭据（会话级 tko_ 或用户级 grape_）'
+  return new GrapeApiError(`required_auth: ${path} 需要${need}，当前身份不满足；不会静默改用另一身份重试`, {
+    status: 401,
+    code: 'required_auth',
+    hint: requiredAuthHint(auth, path),
+  })
+}
+
 /**
  * 错误行动指引（按实际 baseUrl 生成，自部署实例不再被指向生产域名）。
  * @param {number} status
@@ -159,8 +240,17 @@ export function hintFor(status, ctx = {}) {
  */
 export async function apiRequest(method, path, opts = {}) {
   const env = opts.env || process.env
-  const { token, baseUrl } = resolveCredentials(env)
+  // opts.auth 显式指定身份（Issue #53）；不传时保持既有优先级链（向后兼容）
+  let cred
+  if (opts.auth === AUTH_SESSION) cred = resolveSessionCredentials(env)
+  else if (opts.auth === AUTH_USER) cred = resolveUserCredentials(env)
+  else if (opts.auth === AUTH_ANY) {
+    cred = resolveCredentials(env)
+    if (!cred.token) cred = resolveSessionCredentials(env)
+  } else cred = resolveCredentials(env)
+  const { token, baseUrl } = cred
   if (!token) {
+    if (opts.auth) throw missingAuthError(opts.auth, path)
     throw new GrapeApiError('Missing token: 请设置 GRAPE_API_TOKEN，或写入 ~/.grape/config.json {"token":"grape_xxx","base_url":"..."}', { status: 401 })
   }
   const url = new URL(baseUrl.replace(/\/$/, '') + path)
@@ -198,6 +288,15 @@ export async function apiRequest(method, path, opts = {}) {
     // 平台 takeover 错误体：{ok:false, code, message}（route 层 _err），code 才是可判别的排障键
     const code = json && typeof json.code === 'string' ? json.code : ''
     const detail = json && (json.detail?.message || json.detail || json.message || json.code) ? String(json.detail?.message ?? json.detail ?? json.message ?? json.code).slice(0, 300) : text.slice(0, 300)
+    if (opts.auth && (resp.status === 401 || resp.status === 403)) {
+      // 显式身份下的 401/403 = 身份/能力边界（不是可重试的临时故障），统一 required_auth 出口
+      const extra = hintFor(resp.status, { path, detail, baseUrl, code })
+      throw new GrapeApiError(`required_auth: grape API ${resp.status}: ${detail}`, {
+        status: resp.status,
+        code: 'required_auth',
+        hint: [requiredAuthHint(opts.auth, path), extra].filter(Boolean).join(' '),
+      })
+    }
     throw new GrapeApiError(`grape API ${resp.status}: ${detail}`, {
       status: resp.status,
       code,
@@ -456,28 +555,28 @@ export const api = {
     apiRequest('POST', '/api/settings/runtime-credentials', { body: { name, scope, ...(repoKey ? { repo_key: repoKey } : {}) } }),
 
   // git 写回（Issue #31）：一次性本仓凭据 + PR 薄代理（tk_/tko_ 会话级通道；用户级 grape_ 403 属预期）
-  gitCredential: (owner, repo) =>
-    apiRequest('GET', `/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/git-credential`),
+  gitCredential: (owner, repo, opts = {}) =>
+    apiRequest('GET', `/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/git-credential`, { auth: AUTH_SESSION, env: opts.env }),
   createPull: (owner, repo, payload) =>
     apiRequest('POST', `/api/git-repo/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pulls`, { body: payload }),
 
   // 端云协同 · takeover 会话（weekly-11+，PR #1268 一等接管资源）
   takeoverStart: (owner, repo, issueNumber, agentType) =>
     apiRequest('POST', '/api/takeover/sessions', { body: { owner, repo, issue_number: String(issueNumber), ...(agentType ? { agent_type: agentType } : {}), platform: 'grape-kit', ...hostInfo() } }),
-  takeoverList: (owner, repo, issueNumber, activeOnly = true) =>
-    apiRequest('GET', '/api/takeover/sessions', { query: { repo_key: `gitcode:${owner}/${repo}`, ...(issueNumber ? { issue_number: String(issueNumber) } : {}), ...(activeOnly ? {} : { all: 1 }) } }),
-  takeoverGet: (sessionId, renew = false) =>
-    apiRequest('GET', `/api/takeover/sessions/${sessionId}`, { query: renew ? { renew: 1 } : {} }),
-  takeoverAttach: (sessionId, clientSession) =>
-    apiRequest('POST', `/api/takeover/sessions/${sessionId}/attach`, { body: { client_session: clientSession || '' } }),
-  takeoverProgress: (sessionId, messages, summary = '') =>
-    apiRequest('POST', `/api/takeover/sessions/${sessionId}/progress`, { body: { messages: messages || [], ...(summary ? { summary } : {}) } }),
-  takeoverRequestFinish: (sessionId, payload) =>
-    apiRequest('POST', `/api/takeover/sessions/${sessionId}/request-finish`, { body: payload || {} }),
-  takeoverFinish: (sessionId, payload) =>
-    apiRequest('POST', `/api/takeover/sessions/${sessionId}/finish`, { body: payload || {} }),
-  takeoverAbort: (sessionId, redispatch = true, reason = '') =>
-    apiRequest('POST', `/api/takeover/sessions/${sessionId}/abort`, { body: { redispatch, ...(reason ? { reason } : {}) } }),
+  takeoverList: (owner, repo, issueNumber, activeOnly = true, opts = {}) =>
+    apiRequest('GET', '/api/takeover/sessions', { query: { repo_key: `gitcode:${owner}/${repo}`, ...(issueNumber ? { issue_number: String(issueNumber) } : {}), ...(activeOnly ? {} : { all: 1 }) }, auth: opts.auth ?? AUTH_USER, env: opts.env }),
+  takeoverGet: (sessionId, renew = false, opts = {}) =>
+    apiRequest('GET', `/api/takeover/sessions/${sessionId}`, { query: renew ? { renew: 1 } : {}, auth: opts.auth ?? AUTH_USER, env: opts.env }),
+  takeoverAttach: (sessionId, clientSession, opts = {}) =>
+    apiRequest('POST', `/api/takeover/sessions/${sessionId}/attach`, { body: { client_session: clientSession || '' }, auth: AUTH_SESSION, env: opts.env }),
+  takeoverProgress: (sessionId, messages, summary = '', opts = {}) =>
+    apiRequest('POST', `/api/takeover/sessions/${sessionId}/progress`, { body: { messages: messages || [], ...(summary ? { summary } : {}) }, auth: AUTH_SESSION, env: opts.env }),
+  takeoverRequestFinish: (sessionId, payload, opts = {}) =>
+    apiRequest('POST', `/api/takeover/sessions/${sessionId}/request-finish`, { body: payload || {}, auth: AUTH_SESSION, env: opts.env }),
+  takeoverFinish: (sessionId, payload, opts = {}) =>
+    apiRequest('POST', `/api/takeover/sessions/${sessionId}/finish`, { body: payload || {}, auth: AUTH_USER, env: opts.env }),
+  takeoverAbort: (sessionId, redispatch = true, reason = '', opts = {}) =>
+    apiRequest('POST', `/api/takeover/sessions/${sessionId}/abort`, { body: { redispatch, ...(reason ? { reason } : {}) }, auth: AUTH_USER, env: opts.env }),
 }
 
 /** 终态集合（与 cli.mjs 一致） */
