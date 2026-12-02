@@ -83,6 +83,16 @@ test('T2 list_pulls：GET /api/git-repo/{o}/{r}/pulls（会话级凭据），sta
   } finally { s.restore() }
 })
 
+test('T2b list_pulls 默认 state=open（与既有工具一致，不悄悄放大为 all）', async () => {
+  const s = stubFetch(() => ({ status: 200, body: PULLS }))
+  try {
+    await withEnv({ GRAPE_SESSION_TOKEN: 'tko_sess', GRAPE_API_TOKEN: undefined }, async () => {
+      await findTool('grape_list_pulls').native({ owner: 'o', repo: 'r' })
+    })
+    assert.match(s.calls[0].url, /state=open/, '未传 state 时应默认 open')
+  } finally { s.restore() }
+})
+
 test('T3 get_pull / pull_files：单 PR 与 diff 文件清单端点（会话级凭据）', async () => {
   const s = stubFetch((u) => (/\/files/.test(u) ? { status: 200, body: FILES } : { status: 200, body: { number: 56, title: 'x' } }))
   try {
@@ -163,6 +173,28 @@ test('R2b get_pull render：ready=true 判可合并；扁平旧形态仍兼容',
   assert.match(flat, /mergeable: true/)
   assert.match(flat, /can_merge_check: false/)
   assert.match(flat, /不可合并/)
+})
+
+test('R2c 渲染别名兼容：source_branch/target_branch、merge_status、additions_count/deletions_count/path', () => {
+  const list = findTool('grape_list_pulls').render([{
+    number: 9, title: 'alias', state: 'open', source_branch: 'feat/x', target_branch: 'dev',
+    merge_status: 'blocked', user: { login: 'bob' }, updated_at: '2026-12-02T00:00:00Z',
+  }])
+  assert.match(list, /feat\/x → dev/)
+  assert.match(list, /blocked/)
+
+  const pull = findTool('grape_get_pull').render({
+    number: 9, title: 'alias', state: 'open', source_branch: 'feat/x', target_branch: 'dev', merge_status: 'blocked',
+  })
+  assert.match(pull, /feat\/x → dev/)
+  assert.match(pull, /blocked/)
+
+  const files = findTool('grape_get_pull_files').render([
+    { path: 'src/alias.mjs', status: 'modified', additions_count: 3, deletions_count: 1 },
+  ])
+  assert.match(files, /src\/alias\.mjs/)
+  assert.match(files, /\|\s*3\s*\|/)
+  assert.match(files, /\|\s*1\s*\|/)
 })
 
 test('R3 pull_files render：裸数组（真实形态）+ 文件清单/增删行/diff 存在性', async () => {
@@ -310,6 +342,24 @@ test('R5c review_result：done / confirm_done 事件类型不得兜底为 passed
   } finally { s.restore() }
 })
 
+test('R5d review_result：review_passed / review_approved 变体同样算决定事件（与 verdict 口径一致）', async () => {
+  for (const type of ['review_passed', 'review_approved']) {
+    const s = stubFetch((u) => {
+      if (/\/events$/.test(u)) return { status: 200, body: { events: [{ seq: 7, event_type: type, agent_type: 'qa', status: 'completed' }] } }
+      return { status: 200, body: { number: 53 } }
+    })
+    try {
+      await withEnv({ GRAPE_SESSION_TOKEN: 'tko_sess', GRAPE_API_TOKEN: undefined }, async () => {
+        const t = findTool('grape_get_issue_review_result')
+        const json = await t.native({ owner: 'o', repo: 'r', number: 53 })
+        assert.equal(json.verdict, 'passed', `${type} 应派生 passed`)
+        assert.equal(json.seq, 7, `${type} 应被视为决定事件`)
+        assert.equal(json.events.length, 1)
+      })
+    } finally { s.restore() }
+  }
+})
+
 test('R6 只读工具身份边界：pulls 需会话级 tko_；缺省输出 required_auth 可读', async () => {
   const s = stubFetch(() => ({ status: 200, body: PULLS }))
   try {
@@ -337,6 +387,36 @@ test('R6b 只读端点：AUTH_SESSION / AUTH_USER 两种 token 均缺失 → req
       assert.match(out, /tko_/)
     })
     assert.equal(s.calls.length, 0, '缺凭据时不得发出任何请求')
+  } finally { s.restore() }
+})
+
+test('R6c request-finish 内部读会话在仅 tko_ 时走会话凭据，不静默跳过 coding 产物校验', async () => {
+  const s = stubFetch((u) => {
+    if (/\/takeover\/sessions\/tkos_req$/.test(u)) return { status: 200, body: { session: { id: 'tkos_req', agent_type: 'coding' } } }
+    return { status: 200, body: { ok: true, requested: true } }
+  })
+  try {
+    await withEnv({ GRAPE_SESSION_TOKEN: 'tko_sess', GRAPE_API_TOKEN: undefined, GRAPE_AUTH_FILE: '/nonexistent/gk-test-auth.json' }, async () => {
+      const t = findTool('grape_takeover_finish')
+      const json = await t.native({ session_id: 'tkos_req', summary: '完成', request_only: true })
+      assert.ok(json.coding_evidence_warning, '仅 tko_ 时也必须读到 coding 会话并给出缺项 warning')
+      assert.equal(json.coding_evidence_warning.missing.length, 3)
+    })
+    assert.match(s.calls[0].url, /\/api\/takeover\/sessions\/tkos_req$/)
+    assert.ok(s.calls.every((c) => c.auth === 'Bearer tko_sess'), '内部会话读取与 request-finish 都应用 tko_')
+  } finally { s.restore() }
+})
+
+test('R6d required_auth 指引按端点区分：pulls 读取不再误写 progress / request-finish', async () => {
+  const s = stubFetch(() => ({ status: 200, body: {} }))
+  try {
+    await withEnv({ GRAPE_API_TOKEN: 'grape_user', GRAPE_SESSION_TOKEN: undefined, GRAPE_AUTH_FILE: '/nonexistent/gk-test-auth.json' }, async () => {
+      const json = await findTool('grape_get_pull').native({ owner: 'o', repo: 'r', number: 56 })
+      assert.ok(json.required_auth)
+      assert.match(json.required_auth.hint, /get_pull|pulls/, '指引应指向该只读端点/工具')
+      assert.doesNotMatch(json.required_auth.hint, /progress \/ request-finish/, '不得把只读 PR 读取说成 progress/request-finish')
+    })
+    assert.equal(s.calls.length, 0)
   } finally { s.restore() }
 })
 

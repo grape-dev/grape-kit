@@ -147,6 +147,18 @@ test('T3 token 目标为符号链接时拒绝写入，不触碰链接目标', as
   } finally { drop(cwd); drop(outside) }
 })
 
+test('T3b 自定义 GRAPE_AUTH_FILE 的中间目录是符号链接时拒绝写入，不触碰工作区外目标', async () => {
+  const cwd = tmp()
+  const outside = tmp()
+  try {
+    symlinkSync(outside, join(cwd, 'linkdir'))
+    const r = await materializeTakeoverToken('tko_secret', cwd, { authFile: '{{CWD}}/linkdir/takeover.json' })
+    assert.equal(r.status, 'failed')
+    assert.match(r.reason, /符号链接/)
+    assert.ok(!existsSync(join(outside, 'takeover.json')), '中间目录软链不得把凭据落到工作区外')
+  } finally { drop(cwd); drop(outside) }
+})
+
 test('T4 git 工作区：token 文件写入 .git/info/exclude 并通过 check-ignore 复核（凭据不得进提交）', async () => {
   const cwd = tmp()
   try {
@@ -286,4 +298,30 @@ test('W4 工具描述披露脚本/token 落盘（用户可见行为可发现）'
   assert.match(t.description, /assets\.scripts/)
   assert.match(t.description, /GRAPE_AUTH_FILE/)
   assert.match(t.description, /\.grape-takeover-token/)
+})
+
+test('W5 render：git 排除规则展示实际落盘路径（自定义 GRAPE_AUTH_FILE 不硬编码默认文件名）', async () => {
+  const cwd = tmp()
+  const original = api.takeoverStart
+  try {
+    execFileSync('git', ['init', '-q'], { cwd })
+    api.takeoverStart = async () => ({
+      takeover_id: 'tkos_rule53',
+      bundle: {
+        workspace: { cwd_hint: cwd },
+        env: { GRAPE_SESSION_TOKEN: 'tko_rule', GRAPE_AUTH_FILE: '{{CWD}}/custom/auth.json' },
+      },
+    })
+    const t = findTool('grape_takeover_start')
+    const json = await t.native({ owner: 'o', repo: 'r', number: 53 })
+    assert.equal(json.tokenMaterialization.status, 'ok', json.tokenMaterialization.reason)
+    assert.equal(json.tokenMaterialization.path, join(cwd, 'custom', 'auth.json'))
+    assert.equal(json.tokenMaterialization.git_ignore.rule, '/custom/auth.json')
+    const out = t.render(json)
+    assert.match(out, /git 排除[^\n]*\/custom\/auth\.json/, 'render 必须展示实际 exclude 规则')
+    assert.doesNotMatch(out, /git 排除[^\n]*\.grape-takeover-token/, '不得硬编码默认文件名')
+  } finally {
+    api.takeoverStart = original
+    drop(cwd)
+  }
 })
