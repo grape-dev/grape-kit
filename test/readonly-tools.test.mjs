@@ -489,3 +489,30 @@ test('R10 决定事件判据单一：只有 status=passed 而无 decision/verdic
     })
   } finally { s.restore() }
 })
+
+/* ── QA 第 7 轮（PR #61 head 47bb0c5）：结论渲染必须给出可执行的下一步（AGENTS「render() 必须给出下一步动作」） ── */
+
+test('R11 review_result 有结论时结尾带下一步：passed 指向人工合入、rejected 指向修复后重提', () => {
+  const t = findTool('grape_get_issue_review_result')
+  const pass = t.render({
+    issue_number: 53, verdict: 'passed', review_status: 'done',
+    events: [{ seq: 5, event_type: 'review_pass', agent_type: 'qa', status: 'completed' }],
+  })
+  assert.match(pass, /下一步：/, '有结论时 render 结尾必须带「下一步」')
+  assert.match(pass, /人工|合入/, 'passed 的下一步要说明结论如何流转到人工（合入不由本工具完成）')
+
+  const reject = t.render({
+    issue_number: 53, verdict: 'rejected', reason: 'README 计数口径不一致',
+    events: [{ seq: 6, event_type: 'review_reject', agent_type: 'qa', status: 'completed' }],
+  })
+  assert.match(reject, /下一步：/, '有结论时 render 结尾必须带「下一步」')
+  assert.match(reject, /修复|重提/, 'rejected 的下一步要说明回到修复并重新提审')
+})
+
+test('R12 review_result verdict=unknown 时下一步是动作而非原因复述：直读事件流或等 QA 决定后重读', () => {
+  const out = findTool('grape_get_issue_review_result').render({ issue_number: 53, verdict: 'unknown', events: [], review_status: 'pending' })
+  assert.match(out, /未发现审核事件/, '仍要说明未知原因')
+  assert.match(out, /下一步：/, 'unknown 也要给出下一步动作')
+  assert.match(out, /grape_get_issue_events/, 'unknown 的下一步应指向直读事件流')
+  assert.match(out, /等.{0,20}QA|QA.{0,20}决定/, 'unknown 的下一步应说明等 QA 节点产出决定后重读')
+})

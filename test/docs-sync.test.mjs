@@ -44,13 +44,15 @@ test('README 双语补齐 intro 子命令与安装后能力菜单说明（intro 
   }
 })
 
-test('README 双语单测计数一致（同一口径，不许一边 136 一边 150）', () => {
-  const en = /npm test\s+# (\d+) unit tests/.exec(read('README.md'))
-  const zh = /npm test\s+# (\d+) 个单测/.exec(read('README.zh.md'))
-  assert.ok(en, 'README.md 开发与测试节应标注单测数量')
-  assert.ok(zh, 'README.zh.md 开发与测试节应标注单测数量')
-  assert.equal(zh[1], en[1], '双语单测计数必须一致')
-  assert.notEqual(en[1], '136', '旧口径 136 已过期，应更新为当前实际单测数')
+test('README 双语单测计数不写死：以 npm test 实际输出为准（双语同口径，CONTRIBUTING §6）', () => {
+  const enLine = read('README.md').split('\n').find((l) => l.includes('npm test')) || ''
+  const zhLine = read('README.zh.md').split('\n').find((l) => l.includes('npm test')) || ''
+  assert.ok(enLine, 'README.md 开发与测试节应保留 npm test 说明')
+  assert.ok(zhLine, 'README.zh.md 开发与测试节应保留 npm test 说明')
+  assert.doesNotMatch(enLine, /#\s*\d+\s+unit tests/, '英文版不得写死单测数（每个 PR 都会变）')
+  assert.doesNotMatch(zhLine, /#\s*\d+\s*个单测/, '中文版不得写死单测数（每个 PR 都会变）')
+  assert.match(enLine, /count printed by the run|as reported by the run|actual run output/i, '英文版应改为以实际输出为准的口径')
+  assert.match(zhLine, /实际输出|本次运行/, '中文版应改为以实际输出为准的口径')
 })
 
 test('CHANGELOG 保留 Unreleased 段（下一周期入口），候选节 0.5.2-next.0 置于已发布节之前，0.5.0 发布节覆盖 #26 五宿主 / #20 场景技能 / #27 自管理工具批', () => {
@@ -365,6 +367,9 @@ test('Issue #53 docs/ 架构文档工具面与 TOOL_NAMES 同源（不得残留 
   const arch = read('docs/20261114-takeover-architecture.md')
   assert.match(arch, new RegExp(`${n} 工具面`), `架构文档工具面应为 ${n}`)
   assert.doesNotMatch(arch, /41 工具面/, '不得残留旧口径 41 工具面')
+  // 流程图标签里的分项必须写成「其中」，否则 ×6+×2+×4 会被读成工具总数 12（合计≠54）
+  const label = arch.split('\n').find((l) => l.includes(`${n} 工具面`)) || ''
+  assert.match(label, /其中/, '分项（takeover / git 写回 / 只读 PR·QA）必须标明「其中」，避免被读成合计')
 })
 
 test('Issue #53 docs/ 架构文档覆盖 scripts/token 落盘与按端点凭据分流', () => {

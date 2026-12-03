@@ -30,7 +30,7 @@ test('S1 scripts inline 物化：目录 0700、普通脚本 0600、exec 脚本 0
     const r = await materializeTakeoverScripts([
       { filename: 'report.sh', content: '#!/bin/sh\necho report\n', exec: true },
       { filename: 'lib/helpers.sh', content: 'echo helper\n' },
-    ], cwd, { platform: process.platform })
+    ], cwd)
     assert.equal(r.status, 'ok', r.reason)
     assert.equal(r.fileCount, 2)
     const dir = join(cwd, SCRIPTS_DIRNAME)
@@ -93,10 +93,10 @@ test('S4 scripts 无条目 → skipped（不落目录）；缺失 filename → f
   } finally { drop(cwd) }
 })
 
-test('S5 scripts 平台模式位透传：mode 带执行位 → 0700；win32 用例不依赖 POSIX 权限位', async () => {
+test('S5 scripts 模式位透传：mode 带执行位 → 0700（win32 实机未验证，仅当前平台断言）', async () => {
   const cwd = tmp()
   try {
-    const r = await materializeTakeoverScripts([{ filename: 'run.sh', content: 'echo run', mode: 0o755 }], cwd, { platform: 'win32' })
+    const r = await materializeTakeoverScripts([{ filename: 'run.sh', content: 'echo run', mode: 0o755 }], cwd)
     assert.equal(r.status, 'ok')
     assert.ok(existsSync(join(cwd, SCRIPTS_DIRNAME, 'run.sh')))
     assert.equal(r.files[0].mode, '0700', '返回的 mode 以可读权限位表达')
@@ -200,23 +200,26 @@ test('T5 非 git 工作区：跳过 exclude（无提交风险），token 仍正�
   } finally { drop(cwd) }
 })
 
-test('S6 平台名仅作权限位断言：POSIX 实机落盘；Windows 落盘路径未实机验证（只跑 path 语义，不断言 win32 文件系统）', async () => {
+test('S6 子目录脚本落盘保留相对路径且逐字节一致（POSIX 实机断言；Windows 落盘未实机验证）', async () => {
   const cwd = tmp()
   try {
-    // win32 分支只在当前 POSIX 文件系统上验证 path 拼接与返回字段；Windows 实机落盘未验证（CHANGELOG 已披露）。
-    for (const platform of ['linux', 'darwin', 'win32']) {
-      const dir = join(cwd, `${platform}-ws`)
-      const r = await materializeTakeoverScripts([{ filename: 'sub/report.cmd', content: 'echo ok' }], dir, { platform })
-      assert.equal(r.status, 'ok', `${platform}: ${r.reason}`)
-      assert.equal(r.dir, join(dir, SCRIPTS_DIRNAME))
-      assert.equal(r.files[0].path, join(dir, SCRIPTS_DIRNAME, 'sub', 'report.cmd'))
-      assert.equal(readFileSync(r.files[0].path, 'utf8'), 'echo ok')
-      if (platform !== 'win32' && POSIX) assert.equal(modeOf(r.files[0].path), 0o600)
-      const tk = await materializeTakeoverToken('tko_p', dir, { baseUrl: 'https://unit.example' })
-      assert.equal(tk.path, join(dir, TAKEOVER_TOKEN_FILENAME))
-      assert.ok(existsSync(tk.path))
-    }
+    const r = await materializeTakeoverScripts([{ filename: 'sub/report.cmd', content: 'echo ok' }], cwd)
+    assert.equal(r.status, 'ok', r.reason)
+    assert.equal(r.dir, join(cwd, SCRIPTS_DIRNAME))
+    assert.equal(r.files[0].path, join(cwd, SCRIPTS_DIRNAME, 'sub', 'report.cmd'))
+    assert.equal(readFileSync(r.files[0].path, 'utf8'), 'echo ok')
+    if (POSIX) assert.equal(modeOf(r.files[0].path), 0o600)
+    const tk = await materializeTakeoverToken('tko_p', cwd, { baseUrl: 'https://unit.example' })
+    assert.equal(tk.path, join(cwd, TAKEOVER_TOKEN_FILENAME))
+    assert.ok(existsSync(tk.path))
   } finally { drop(cwd) }
+})
+
+test('S7 materializeTakeoverScripts 不留「有参数无分支」的伪契约：签名只接收实际读取的入参', () => {
+  const src = readFileSync(new URL('../src/skill-materialize.mjs', import.meta.url), 'utf8')
+  assert.doesNotMatch(src, /@param \{\{platform\?: string\}\}/, 'JSDoc 不得再声明从未读取的 platform 参数')
+  assert.match(src, /materializeTakeoverScripts\(scripts, cwd\)/, '函数签名应为 (scripts, cwd)——无 platform 分支就不保留该形参')
+  assert.doesNotMatch(src, /platform 只影响权限位断言/, '不得再描述不存在的 platform 分支')
 })
 
 /* ── takeover_start native wiring + render ── */
