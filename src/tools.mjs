@@ -2219,7 +2219,7 @@ export const TOOLS = [
       '原子动作：云端任务让渡给本地、签发 tko_ 接管凭据（12h 可续 24h）、返回完整接管上下文与按 host_os 渲染的脚本。' +
       '之后本地继续该节点工作，用 grape_takeover_progress 回报进度，完成用 grape_takeover_finish 携结构化产物交回，' +
       '或用 grape_takeover_abort 让渡回流水线（当前节点重新派发，链不断）。' +
-      '⚠️ push 能力边界：tko_ 仅 repo_session 能力，**不含 git 凭据注入**；洁净机器用 `grape_git_credential` 以 tko_ 换一次性本仓券（600s → GIT_ASKPASS 0600）后 push，PR 用 `grape_create_pull`。' +
+      '⚠️ push 能力边界：tko_ 仅 repo_session 能力，**不含 git 凭据注入**；洁净机器用 `grape_git_credential` 以 tko_ 换一次性本仓券（600s → GIT_ASKPASS 0700）后 push，PR 用 `grape_create_pull`。' +
       `接管同时把平台下发的 bundle.assets.skill 物化到本地工作区 <cwd>/${SKILL_ROOT_DIRNAME}/<skill>/（SKILL.md + references/），渲染给出落盘路径；旧平台未下发技能包时显式提示未物化。` +
       '⚠️ 引用形态（Issue #39）：`files` 条目只持 `__obs_key__`（无 content/text/data/body）时，客户端先按资产内短签 URL / 契约端点 `GET /api/skills/by-id/{id}/download` 拉 zip 物化；拉不到即 `failed`，渲染行按失败类别给下一步。失败两类：端点 401/403 属凭据缺口——该端点 scope=user_only，接管凭据（tko_/tk_）不可用，换用户级 grape_ 凭据环境或让服务端转 inline/zip_url；其余（缺 skill_id/短签、条目缺正文、混合形态）属平台下发格式问题——找平台改下发，重试客户端无用。两路都解析不出即 `failed`，盘上零副作用，不再静默落 0 字节空文件。' +
       '本地接管（服务端在别的机器/云端跑）时务必传 `workspace`=本机绝对路径：解析优先级 `workspace` > `bundle.workspace.cwd_hint` > `process.cwd()`，' +
@@ -2308,7 +2308,7 @@ export const TOOLS = [
       if (authFile.note) lines.push(`- ⚠️ 凭据文件: ${authFile.note}`)
       lines.push('', '**push 能力边界（先读）**', '')
       lines.push('- `tko_` 只覆盖 repo_session：可继续该节点工作、回报进度、`request-finish`；**不含 git 凭据注入**，需先换券才能 push。')
-      lines.push('- 洁净机器回推（推荐，全链只用换的券）：`grape_git_credential` 用 tko_ 换一次性本仓券（600s）→ 在工作区写 `GIT_ASKPASS`（0600，过期自检提示重新换券）→ `git push` → `grape_create_pull` 建 PR。券在 push 前换、不缓存。')
+      lines.push('- 洁净机器回推（推荐，全链只用换的券）：`grape_git_credential` 用 tko_ 换一次性本仓券（600s）→ 在工作区写 `GIT_ASKPASS`（0700，过期自检提示重新换券）→ `git push` → `grape_create_pull` 建 PR。券在 push 前换、不缓存。')
       lines.push('- 本机已有用户级凭据（`grape git` 注入 / 自有 PAT / SSH key）→ 也可直接 commit & push；不存在静默回退：券过期必须重新换券。')
       const bundleScripts = renderBundleScripts(b.assets?.scripts ?? b.scripts, cwd)
       if (bundleScripts) {
@@ -2716,7 +2716,7 @@ export const TOOLS = [
     description:
       'git 写回 · 换一次性本仓凭据并落地 GIT_ASKPASS（Issue #31：干净机器可 push 的关键一环）。' +
       '用接管凭据 tko_（或会话级 tk_）调 `/api/repos/{owner}/{repo}/git-credential`（600s、仅本仓），' +
-      '在工作区写 `.grape/git-askpass.sh`（POSIX）/ `.cmd`（Windows），权限 0600；脚本内嵌到期 epoch，' +
+      '在工作区写 `.grape/git-askpass.sh`（POSIX）/ `.cmd`（Windows），POSIX 权限 0700（可执行、仅属主）、Windows 目录 ACL；脚本内嵌到期 epoch，' +
       '过期后非零退出并在 stderr 提示「重新换券」，**不存在**静默回退本机 git / CLI 凭据的分支。' +
       '⚠️ 先校验：owner/repo 必须与接管会话绑定的仓库一致（非本仓拒绝）；workspace 越界边界取决于会话 `cwd_hint` 是否在本机存在——本机存在时 workspace 必须在其中（越界拒绝且不落盘），本机不存在（本地接管）时显式 workspace 即会话根、无额外越界边界，返回体 `session_root_note` 会明确披露该降级；此场景请只传本机可信工作区。' +
       '⚠️ 提交防泄漏：.grape 目录或 askpass 目标文件为 symlink 时拒绝写入（不越界写）；git 仓库内写盘前把 `/.grape/` 写入 `.git/info/exclude` 并 `git check-ignore --no-index` 复核，无法确认即拒绝（600s 券不得进远端历史）。' +
@@ -2843,9 +2843,10 @@ export const TOOLS = [
       const content = platform === 'win32'
         ? askpassCmd({ username, password, expiresAt })
         : askpassPosix({ username, password, expiresAt })
-      writeFileSync(file, content, { mode: 0o600 })
-      // win32 无 0600 权限位（按目录 ACL）；POSIX 上显式再 chmod 一次，兼容 umask
-      try { chmodSync(file, 0o600) } catch {}
+      writeFileSync(file, content, { mode: 0o700 })
+      // win32 无 0700 权限位（按目录 ACL）；POSIX 上显式再 chmod 一次，兼容 umask；
+      // askpass 必须可执行，0700 仍只允许属主读写执行，不能写成 0600。
+      try { chmodSync(file, 0o700) } catch {}
       ASKPASS_REGISTRY.set(String(a.session_id), file)
       return {
         ok: true,
@@ -2857,7 +2858,7 @@ export const TOOLS = [
         expires_at: expiresAt,
         ttl_seconds: Math.max(0, expiresAt - now()),
         askpass_path: file,
-        mode: '0600',
+        mode: '0700',
         workspace: ws,
         session_root: root,
         session_boundary: boundary,
