@@ -255,3 +255,19 @@ test('INSTRUCTIONS 403 分三类：tk_ 专属 / 仓库未纳管 / session-only �
   assert.match(INSTRUCTIONS, /grape_list_pulls|pulls/i, '应给出只读 PR 工具作为示例')
   assert.match(INSTRUCTIONS, /git-repo pulls|WebUI/, '应给交回后的替代通道')
 })
+
+/* ── QA 第 6 轮（PR #61 head b4d02f6 复审）：换券有本地写盘副作用，不属于只读 GET ──
+ * `grape_git_credential` 换一次性本仓券并写 `.grape/git-askpass.sh` / `.cmd` 与 `.git/info/exclude`，
+ * 与 CONTRIBUTING §6「例外只读 GET 端点必须无副作用」矛盾；INSTRUCTIONS 必须单列一类。 */
+
+test('INSTRUCTIONS 换券单列：grape_git_credential 不得并入 session-only 只读 GET', () => {
+  assert.match(INSTRUCTIONS, /403 分[三四]类/, '拆分后 403 应为四类')
+  const readOnlyLine = INSTRUCTIONS.split('\n').find((l) => /session[- ]only|只读 GET/.test(l)) || ''
+  assert.ok(readOnlyLine, '应保留 session-only 只读 GET 这一类')
+  assert.doesNotMatch(readOnlyLine, /grape_git_credential/, '换券不得再并入只读 GET 列表（有写盘副作用）')
+  assert.match(INSTRUCTIONS, /换券[^\n]*(写盘副作用|副作用)/, '换券必须单列，并写明本地写盘副作用')
+  const credentialLine = INSTRUCTIONS.split('\n').find((l) => /换券[^\n]*(写盘副作用|副作用)/.test(l)) || ''
+  assert.match(credentialLine, /grape_git_credential/, '换券这一类应点名 grape_git_credential')
+  assert.match(credentialLine, /tk_|tko_/, '换券应写明需会话级 tk_/tko_')
+  assert.match(credentialLine, /askpass/i, '换券应点名实际写盘产物（git-askpass）')
+})

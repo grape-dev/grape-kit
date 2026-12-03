@@ -380,3 +380,26 @@ test('Issue #53 docs/ 架构文档覆盖 scripts/token 落盘与按端点凭据�
     assert.match(arch, re, `架构文档应记录 ${what}`)
   }
 })
+
+/* ── QA 第 6 轮（PR #61 head b4d02f6 复审）：README 双语的 401/403 出口必须与实现同口径 ──
+ * 实现 src/api.mjs：显式身份下 403 → required_auth（身份/能力边界，不重试），401 → token_expired
+ * （tko_ 重开接管/续期，用户级凭据重置 API Key）；两段互斥指引不得合并或退回「同一出口」。 */
+
+test('Issue #53 README 双语：403→required_auth 与 401→token_expired 分列（不得再写同一出口）', () => {
+  const markers = [['README.md', 'Per-endpoint credential routing'], ['README.zh.md', '按端点分流凭据']]
+  for (const [name, marker] of markers) {
+    const line = read(name).split('\n').find((l) => l.includes(marker)) || ''
+    assert.ok(line, `${name} 应保留按端点分流凭据的段落`)
+    assert.doesNotMatch(line, /401\/403/, `${name} 不得再把 401/403 合成一个出口（实现已拆开两路）`)
+    assert.doesNotMatch(line, /同一出口|same exit/i, `${name} 不得再写「401/403 同一出口」`)
+    assert.match(line, /403[^\n]*required_auth/, `${name} 应写 403 → required_auth（身份/能力边界）`)
+    assert.match(line, /401[^\n]*token_expired/, `${name} 应写 401 → token_expired（凭据本身失效）`)
+  }
+  // 401 的下一步两段互斥：tko_ 重开接管/续期 ≠ 用户级凭据重置 API Key
+  const en = read('README.md').split('\n').find((l) => l.includes('Per-endpoint credential routing')) || ''
+  const zh = read('README.zh.md').split('\n').find((l) => l.includes('按端点分流凭据')) || ''
+  assert.match(en, /re-?open the takeover|renew/i, '英文版应给 tko_ 的下一步（重开接管/续期）')
+  assert.match(en, /API key/i, '英文版应给用户级凭据的下一步（重置 API Key）')
+  assert.match(zh, /重开接管|续期/, '中文版应给 tko_ 的下一步（重开接管/续期）')
+  assert.match(zh, /API ?Key/i, '中文版应给用户级凭据的下一步（重置 API Key）')
+})
