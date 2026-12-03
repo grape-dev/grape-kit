@@ -357,3 +357,26 @@ test('Issue #53 CHANGELOG Unreleased 覆盖落盘 / 凭据分流 / 只读工具�
     assert.match(body, re, `Unreleased 应记录 ${what}`)
   }
 })
+
+/* ── QA 第 5 轮（PR #61）：docs/ 也是工具面与架构口径载体（CONTRIBUTING §7） ── */
+
+test('Issue #53 docs/ 架构文档工具面与 TOOL_NAMES 同源（不得残留 41 工具面）', () => {
+  const n = String(TOOL_NAMES.size)
+  const arch = read('docs/20261114-takeover-architecture.md')
+  assert.match(arch, new RegExp(`${n} 工具面`), `架构文档工具面应为 ${n}`)
+  assert.doesNotMatch(arch, /41 工具面/, '不得残留旧口径 41 工具面')
+})
+
+test('Issue #53 docs/ 架构文档覆盖 scripts/token 落盘与按端点凭据分流', () => {
+  const arch = read('docs/20261114-takeover-architecture.md')
+  for (const [re, what] of [
+    [/\.grape-takeover-scripts/, 'assets.scripts 落盘目录'],
+    [/\.grape-takeover-token/, 'GRAPE_SESSION_TOKEN 落盘文件'],
+    [/AUTH_SESSION/, 'AUTH_SESSION 身份'],
+    [/AUTH_USER/, 'AUTH_USER 身份'],
+    [/AUTH_ANY/, 'AUTH_ANY 回退身份'],
+    [/接管(会话)?窗口|finish\/abort 即吊销/, 'tko_ 吊销/接管窗口边界'],
+  ]) {
+    assert.match(arch, re, `架构文档应记录 ${what}`)
+  }
+})

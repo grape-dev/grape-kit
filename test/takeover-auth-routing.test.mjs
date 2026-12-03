@@ -179,3 +179,36 @@ test('A10 工具矩阵：progress/request-finish 用 tko_、正式 finish 用用
     assert.equal(finish.auth, 'Bearer grape_user')
   } finally { s.restore() }
 })
+/* ── QA 第 5 轮（PR #61）：401 与 403 分流——过期凭据给续期/重开指引，不拼「不要换 token」 ── */
+
+test('A5b 显式会话身份遇到服务端 401 → code=token_expired + tko_ 续期/重开指引（不再并入 required_auth）', async () => {
+  const s = stubFetch(() => ({ status: 401, body: { ok: false, code: 'unauthorized', message: 'token expired' } }))
+  try {
+    await assert.rejects(
+      apiRequest('POST', '/api/takeover/sessions/x/progress', { env: envWith({ GRAPE_SESSION_TOKEN: 'tko_expired' }), auth: AUTH_SESSION, body: {} }),
+      (e) => {
+        assert.equal(e.code, 'token_expired', '401 应是独立的 token 过期 code')
+        assert.equal(e.status, 401)
+        assert.match(e.hint, /重开接管|续期|grape_takeover_start/, '会话凭据过期应指向重开接管/续期')
+        assert.doesNotMatch(e.hint, /不要换 token 重试/, '不得与「不要换 token」拼成矛盾指引')
+        assert.doesNotMatch(e.hint, /重置 API Key/, 'tko_ 过期不应劝去重置用户 API Key')
+        return true
+      },
+    )
+  } finally { s.restore() }
+})
+
+test('A5c 显式用户身份遇到服务端 401 → code=token_expired + 重置 API Key 指引', async () => {
+  const s = stubFetch(() => ({ status: 401, body: { ok: false, code: 'unauthorized', message: 'token invalid' } }))
+  try {
+    await assert.rejects(
+      apiRequest('POST', '/api/takeover/sessions/x/finish', { env: envWith({ GRAPE_API_TOKEN: 'grape_expired' }), auth: AUTH_USER, body: {} }),
+      (e) => {
+        assert.equal(e.code, 'token_expired')
+        assert.match(e.hint, /重置 API Key|重新生成 API Key/, '用户级凭据过期应指向重置 API Key')
+        assert.doesNotMatch(e.hint, /不要换 token 重试/)
+        return true
+      },
+    )
+  } finally { s.restore() }
+})

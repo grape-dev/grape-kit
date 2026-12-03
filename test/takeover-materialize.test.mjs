@@ -200,9 +200,10 @@ test('T5 非 git 工作区：跳过 exclude（无提交风险），token 仍正�
   } finally { drop(cwd) }
 })
 
-test('S6 双平台路径：落盘路径一律 path.join 组装（win32 用例只断言存在与内容，不强断言权限位）', async () => {
+test('S6 平台名仅作权限位断言：POSIX 实机落盘；Windows 落盘路径未实机验证（只跑 path 语义，不断言 win32 文件系统）', async () => {
   const cwd = tmp()
   try {
+    // win32 分支只在当前 POSIX 文件系统上验证 path 拼接与返回字段；Windows 实机落盘未验证（CHANGELOG 已披露）。
     for (const platform of ['linux', 'darwin', 'win32']) {
       const dir = join(cwd, `${platform}-ws`)
       const r = await materializeTakeoverScripts([{ filename: 'sub/report.cmd', content: 'echo ok' }], dir, { platform })
@@ -324,4 +325,44 @@ test('W5 render：git 排除规则展示实际落盘路径（自定义 GRAPE_AUT
     api.takeoverStart = original
     drop(cwd)
   }
+})
+/* ── QA 第 5 轮（PR #61）：{{CWD}} 渲染 / 模式位单一口径 / 脚本目录 git 排除 / Windows 未实机验证披露 ── */
+
+test('S1b scripts 写盘前替换 {{CWD}}（平台 env 脚本可直接执行，盘上不残留占位符）', async () => {
+  const cwd = tmp()
+  try {
+    const raw = "$env:GRAPE_AUTH_FILE = '{{CWD}}/.grape-takeover-token'"
+    const r = await materializeTakeoverScripts([{ filename: 'env.ps1', content: raw }], cwd)
+    assert.equal(r.status, 'ok', r.reason)
+    const onDisk = readFileSync(join(cwd, SCRIPTS_DIRNAME, 'env.ps1'), 'utf8')
+    assert.equal(onDisk, raw.replaceAll('{{CWD}}', cwd), '写盘内容必须使用本地 workspace 渲染后的路径')
+    assert.doesNotMatch(onDisk, /\{\{CWD\}\}/, '物化文件不得残留 {{CWD}}')
+  } finally { drop(cwd) }
+})
+
+test('S5b 数字 mode 按权限位单一口径解析：600 是 0600（不可执行），0o755 是 0700', async () => {
+  const cwd = tmp()
+  try {
+    const r = await materializeTakeoverScripts([
+      { filename: 'plain.sh', content: 'echo plain', mode: 600 },
+      { filename: 'run.sh', content: 'echo run', mode: 0o755 },
+    ], cwd)
+    assert.equal(r.status, 'ok', r.reason)
+    const by = Object.fromEntries(r.files.map((f) => [f.path.split('/').pop(), f.mode]))
+    assert.equal(by['plain.sh'], '0600', '{mode:600} 不得被判为可执行')
+    assert.equal(by['run.sh'], '0700', '{mode:0o755} 应保留执行位')
+  } finally { drop(cwd) }
+})
+
+test('S7 git 工作区：脚本目录同样写入 .git/info/exclude 并 check-ignore 复核（git add -A 不带入提交）', async () => {
+  const cwd = tmp()
+  try {
+    execFileSync('git', ['init', '-q'], { cwd })
+    const r = await materializeTakeoverScripts([{ filename: 'report.sh', content: 'echo ok' }], cwd)
+    assert.equal(r.status, 'ok', r.reason)
+    assert.equal(r.git_ignore?.is_git, true, 'git 工作区应返回排除结果')
+    assert.match(String(r.git_ignore.rule || ''), /^\/\.grape-takeover-scripts\/$/, '排除规则应泛化到脚本目录')
+    assert.ok(readFileSync(r.git_ignore.exclude_path, 'utf8').includes('/.grape-takeover-scripts/'))
+    execFileSync('git', ['check-ignore', '--no-index', '-q', SCRIPTS_DIRNAME], { cwd })
+  } finally { drop(cwd) }
 })

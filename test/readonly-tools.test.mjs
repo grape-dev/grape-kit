@@ -451,3 +451,41 @@ test('R8 只读工具不新增写 PR / 合 PR 端点（HTTP 方法全为 GET）'
     assert.ok(s.calls.every((c) => c.method === 'GET'), '只读工具只能 GET')
   } finally { s.restore() }
 })
+/* ── QA 第 5 轮（PR #61）：描述默认值与 native 一致 / 接管窗口限定 / 渲染兜底下一步 / verdict 单一口径 ── */
+
+test('T1b 只读 PR 三工具描述限定接管窗口，并给交回后的替代通道（tko_ 吊销后仍能核对 PR）', () => {
+  for (const name of ['grape_list_pulls', 'grape_get_pull', 'grape_get_pull_files']) {
+    const d = findTool(name).description
+    assert.match(d, /接管(会话)?(窗口|期间)/, `${name} 描述应限定为接管会话内`)
+    assert.match(d, /git-repo pulls|WebUI/, `${name} 描述应给交回后替代通道（grape git-repo pulls / WebUI）`)
+  }
+})
+
+test('T2c list_pulls 描述默认 state 与 native 默认一致（默认 open，看已合并需显式 state=all）', () => {
+  const t = findTool('grape_list_pulls')
+  assert.match(t.description, /默认 state=open/, '描述默认值必须是 open')
+  assert.doesNotMatch(t.description, /默认 state=all/, '描述不得写默认 all（与 native target 相反）')
+  assert.match(t.schema.properties.state.description, /默认 open/, 'schema 描述默认值也必须是 open')
+})
+
+test('R9 四个只读 render 的异常兜底都带下一步动作（不裸回显 JSON）', () => {
+  for (const name of ['grape_list_pulls', 'grape_get_pull', 'grape_get_pull_files', 'grape_get_issue_review_result']) {
+    const out = findTool(name).render(null)
+    assert.match(out, /下一步/, `${name} 兜底必须给出下一步动作`)
+  }
+})
+
+test('R10 决定事件判据单一：只有 status=passed 而无 decision/verdict/review_* 类型的事件不算审核决定', async () => {
+  const s = stubFetch((u) => {
+    if (/\/events$/.test(u)) return { status: 200, body: { events: [{ seq: 11, event_type: 'node_event', agent_type: 'qa', status: 'passed', summary: 'node status only' }] } }
+    return { status: 200, body: { number: 53 } }
+  })
+  try {
+    await withEnv({ GRAPE_SESSION_TOKEN: 'tko_sess', GRAPE_API_TOKEN: undefined }, async () => {
+      const t = findTool('grape_get_issue_review_result')
+      const json = await t.native({ owner: 'o', repo: 'r', number: 53 })
+      assert.equal(json.verdict, 'unknown', '入选用与取值必须是同一判据（status 不单独构成决定事件）')
+      assert.deepEqual(json.events, [])
+    })
+  } finally { s.restore() }
+})

@@ -246,3 +246,12 @@ test('自管理五工具经 server 派发：返回 Markdown，且不触碰 CLI /
   assert.equal(execCount, 0, '五个自管理工具都不得触发 runGrape/执行通道')
   await client.close()
 })
+
+/* ── QA 第 5 轮（PR #61）：INSTRUCTIONS 的 403 三类边界（含 session-only 只读 GET） ── */
+
+test('INSTRUCTIONS 403 分三类：tk_ 专属 / 仓库未纳管 / session-only 只读 GET', () => {
+  assert.match(INSTRUCTIONS, /403 分[三两]类/)
+  assert.match(INSTRUCTIONS, /session[- ]only|只读 GET|只读端点/, '必须点名 session-only 只读 GET 这第三类')
+  assert.match(INSTRUCTIONS, /grape_list_pulls|pulls/i, '应给出只读 PR 工具作为示例')
+  assert.match(INSTRUCTIONS, /git-repo pulls|WebUI/, '应给交回后的替代通道')
+})
