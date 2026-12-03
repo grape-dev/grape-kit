@@ -37,7 +37,7 @@ test('工具面 50：新增 git 写回两工具', () => {
   for (const name of ['grape_git_credential', 'grape_create_pull']) assert.ok(findTool(name), `缺 ${name}`)
 })
 
-test('换券写 askpass（0600）、内嵌到期 epoch，返回值/渲染不回显口令', async () => {
+test('换券写 askpass（0700）、内嵌到期 epoch，返回值/渲染不回显口令', async () => {
   const ws = tmpWs()
   try {
     const t = findTool('grape_git_credential')
@@ -47,7 +47,7 @@ test('换券写 askpass（0600）、内嵌到期 epoch，返回值/渲染不回�
     )
     const p = askpassOf(ws)
     assert.ok(existsSync(p), 'askpass 应写出')
-    if (POSIX) assert.equal(statSync(p).mode & 0o777, 0o600, 'askpass 权限必须 0600')
+    if (POSIX) assert.equal(statSync(p).mode & 0o777, 0o700, 'askpass 权限必须 0700（可执行）')
     const body = readFileSync(p, 'utf8')
     assert.match(body, new RegExp(`GRAPE_ASKPASS_EXPIRES=${NOW + 600}`), '内嵌到期 epoch')
     assert.match(body, /重新换券/, '过期自检文案')
@@ -56,7 +56,7 @@ test('换券写 askpass（0600）、内嵌到期 epoch，返回值/渲染不回�
     assert.ok(!JSON.stringify(j).includes(PASSWORD), '返回值不得含明文口令')
     const out = t.render(j)
     assert.match(out, /git-askpass\.sh/)
-    assert.match(out, /0600/)
+    assert.match(out, /0700/)
     assert.match(out, /GIT_ASKPASS/)
     assert.ok(!out.includes(PASSWORD), '渲染不得含明文口令')
   } finally { rmSync(ws, { recursive: true, force: true }) }
@@ -79,7 +79,7 @@ test('askpass 按 prompt 输出用户名/口令；过期后非零退出且 stder
     assert.equal(pass.stdout.trim(), PASSWORD)
     // 把内嵌到期 epoch 改成 1（已过期），验证脚本自检不静默回退
     const expired = readFileSync(p, 'utf8').replace(/GRAPE_ASKPASS_EXPIRES=\d+/, 'GRAPE_ASKPASS_EXPIRES=1')
-    writeFileSync(p, expired, { mode: 0o600 })
+    writeFileSync(p, expired, { mode: 0o700 })
     const dead = spawnSync('sh', [p, 'Password for https://gitcode.com:'], { encoding: 'utf8' })
     assert.notEqual(dead.status, 0, '过期必须非零退出')
     assert.match(dead.stderr, /重新换券/)
