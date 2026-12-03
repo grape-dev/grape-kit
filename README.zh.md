@@ -37,7 +37,7 @@ agent 宿主（MCP stdio：opencode / CodeArts / WorkBuddy / dsh…；其他 MCP
   - **凭据语义**：`tko_` 仅 repo_session 能力（继续节点工作 / 回报进度，**不含 git 凭据注入**）——`request-finish` 用 tko_ 即可，但**最终 `finish` 必须用用户级凭据（`grape_`）**，tko_ 调 finish 会 403 属预期边界。平台不提供 UI 确认按钮，确认只发生在你与 Agent 的对话里。
   - **技能物化**：接管建立时把平台下发的 `assets.skill` 落到本地工作区 `<cwd>/.grape-takeover-skills/<skill>/`（`SKILL.md` + `references/*`），渲染直接给出落盘路径（`技能已物化：<path>` + 文件数 + 是否含 references）——接管 prompt 里「技能已物化，直接读 SKILL.md」由指引变成事实。内联 `files` 与 `zip_url` 两种下发都支持（zip 走 Node 原生 `zlib` 零依赖解压，仅 store/deflate）；OBS 引用形态（`files` 条目只带 `__obs_key__`）先经资产内短签 URL 或 `GET /api/skills/by-id/{id}/download` 端点拉 zip 后同样解压物化——该端点**需用户级凭据（`grape_`）**，`tko_`/`tk_` 会话凭据调用必 403 属预期（失败行会按类别给出下一步）；两路都解析不出即显式 `failed`（reason：需服务端转 inline/zip_url 下发）且盘上零副作用，显式空串正文也按缺正文处理，不再静默落 0 字节空文件；旧平台未下发技能包时显式提示「本次未物化技能」，物化失败只告警、不作废已建立的会话。技能名过白名单、条目拒路径穿越/绝对路径/盘符/符号链接，恒不写 `.skills/`（worker 会清理该目录）。
   - **脚本与接管凭据落盘**（Issue #53）：`bundle.assets.scripts` 物化到 `<cwd>/.grape-takeover-scripts/`（目录 0700、普通脚本 0600、exec 脚本 0700）；`bundle.env.GRAPE_SESSION_TOKEN` 物化到 `<cwd>/.grape-takeover-token`（0600，JSON auth 文件）并把 `GRAPE_AUTH_FILE` 指向它——干净工作区可直接 `export GRAPE_AUTH_FILE=<path>` 让子进程以 tko_ 身份继续。token 文件写盘前先把 `/.grape-takeover-token` 写入 `.git/info/exclude` 并 `git check-ignore` 复核（凭据不进提交）；脚本/凭据物化失败只置 `status:failed` + reason 并渲染告警，不作废已建立会话，渲染全程不回显 token 明文。
-  - **按端点分流凭据**（Issue #53）：`progress` / `request-finish` 用 tko_（`GRAPE_SESSION_TOKEN`，或 `GRAPE_AUTH_FILE` 指向的落盘 token），`status` / `abort` / `finish` 用用户级 `grape_`。身份错配不静默回退到另一身份，统一输出 `required_auth`（该端点需要哪类凭据 + 下一步）；服务端 401/403 也归到同一出口。
+  - **按端点分流凭据**（Issue #53）：`progress` / `request-finish` 用 tko_（`GRAPE_SESSION_TOKEN`，或 `GRAPE_AUTH_FILE` 指向的落盘 token），`status` / `abort` / `finish` 用用户级 `grape_`。身份错配不静默回退到另一身份，统一输出 `required_auth`（该端点需要哪类凭据 + 下一步）。服务端两个状态码**分属不同出口**：**403 → `required_auth`**（身份/能力边界，不重试、不换 token）；**401 → `token_expired`**（该身份凭据本身无效或过期——`tko_` 过期重开接管/续期，用户级凭据过期重置 API Key，两段互斥指引不拼在一起）。
   - 平台要求 weekly-11+；旧平台自动回退只读上下文。完整时序：[docs/20261114-takeover-architecture.md](docs/20261114-takeover-architecture.md)
   - **本地接管 workspace 覆盖**（Issue #37）：`grape_takeover_start` 支持可选 `workspace`（本机绝对路径）。解析优先级 `workspace` > `bundle.workspace.cwd_hint` > `process.cwd()`；技能物化目录、脚本 `{{CWD}}`、`GRAPE_AUTH_FILE` 均按本地路径解析，返回体带 `workspace_effective`；与云端 `cwd_hint` 不一致时渲染显式说明「云端路径在本机不存在」，不静默替换。`GRAPE_AUTH_FILE` 仅在含 `{{CWD}}` 或位于 `cwd_hint` 根内时才改写（平台默认 `<hint>/.grape-takeover-token` 属于后者）；自定义绝对路径与相对路径一律不改写，只提示核对/自行 source。`grape_git_credential` 复用同一会话根解析：`cwd_hint` 在本机存在时即越界边界（界外路径拒绝），本机不存在时显式 workspace 即会话根，并在返回体 `session_boundary` / `session_root_note` 明确披露「无云端越界边界」。
 - **只读审查**（Issue #53）：`grape_list_pulls` / `grape_get_pull` / `grape_get_pull_files`（PR 列表 / 详情 / diff 文件清单，scope=session tk_/tko_）· `grape_get_issue_review_result`（QA 审核结论：verdict/reason/evidence + 最近审核事件 + review_point）。全部只 GET，不新建 PR、不评审、不合并；身份不符渲染 `required_auth`。
@@ -313,7 +313,7 @@ npx -y @grape-dev/grape-kit intro     # 随时重看能力地图
 ```bash
 npm install
 
-npm test        # 601 个单测（fake-grape 替身，不依赖真实服务端）
+npm test        # 603 个单测（fake-grape 替身，不依赖真实服务端）
 
 npm run smoke   # 真实 stdio JSON-RPC 往返：initialize → tools/list → tools/call
 ```

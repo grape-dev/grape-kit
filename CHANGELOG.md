@@ -23,6 +23,7 @@
 - **接管脚本与凭据的落盘口径补齐（#53 复审）**：`assets.scripts` 写盘前把 `{{CWD}}` 替换为本地 workspace（物化文件不残留占位符，平台 `.ps1` env 脚本可直接执行）；数字 `mode` 统一按权限位解释（`{mode:600}` 不再被判为可执行）；`.grape-takeover-scripts/` 与 token 一样写入 `.git/info/exclude` 并 `check-ignore` 复核（脚本不随 `git add -A` 进提交，失败仅告警）。
 - **只读 PR 工具口径与文档同步（#53 复审）**：`grape_list_pulls` 描述默认值与 native 对齐为 `state=open`（看已合并显式传 `state=all`）；三个只读 PR 工具描述限定「接管窗口内可用」，并给交回后替代通道（`grape git-repo pulls` / WebUI）；`docs/20261114-takeover-architecture.md` 补「接管产物物化（scripts/token）」与「按端点分流凭据」两节、工具面改为 54，`docs-sync` 增加 `docs/` 工具面与章节断言；`INSTRUCTIONS` 的 403 边界补第三类（session-only 只读 GET）。四个只读工具 render 的异常兜底统一附下一步。
 - **Windows 路径用例披露（#53 复审）**：`materializeTakeoverScripts` 的 `platform` 仅用于权限位判定，Windows 落盘路径**未实机验证**；用例名与本节明确披露（POSIX 实机 + 路径穿越用例，win32 不做文件系统断言）。
+- **401/403 口径与换券归类对齐实现（#53 第 6 轮复审）**：README 双语把「服务端 401/403 归到同一出口」改为两路分列——**403 → `required_auth`**（身份/能力边界，不重试、不换 token）、**401 → `token_expired`**（`tko_` 过期重开接管/续期，用户级凭据过期重置 API Key，两段互斥指引不合并），与 `src/api.mjs` 的 `AUTH_*` 分流及架构文档 §3.5 同口径。`INSTRUCTIONS` 把 `grape_git_credential` 从「session-only 只读 GET」列表拆出，单列「换券（有本地写盘副作用，需会话级 tk_/tko_）」——该工具换一次性本仓券并写 `.grape/git-askpass.sh`/`.cmd` 与 `.git/info/exclude`，与 CONTRIBUTING §6「例外只读 GET 端点必须无副作用」一致；403 边界随之由三类改为四类。新增 2 个用例（`docs-sync` README 双语 401/403 分列、`server` 换券不并入只读 GET），单测 601→603。
 
 ## 0.5.3-next.1 (2026-12-02)
 

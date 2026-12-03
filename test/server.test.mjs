@@ -247,11 +247,12 @@ test('自管理五工具经 server 派发：返回 Markdown，且不触碰 CLI /
   await client.close()
 })
 
-/* ── QA 第 5 轮（PR #61）：INSTRUCTIONS 的 403 三类边界（含 session-only 只读 GET） ── */
+/* ── QA 第 5 轮（PR #61）：INSTRUCTIONS 的 403 边界（含 session-only 只读 GET）
+ * 第 6 轮复审后换券单列为第四类，类别数断言放宽为 三/四，避免本用例随拆分误红。 ── */
 
-test('INSTRUCTIONS 403 分三类：tk_ 专属 / 仓库未纳管 / session-only 只读 GET', () => {
-  assert.match(INSTRUCTIONS, /403 分[三两]类/)
-  assert.match(INSTRUCTIONS, /session[- ]only|只读 GET|只读端点/, '必须点名 session-only 只读 GET 这第三类')
+test('INSTRUCTIONS 403 分类：tk_ 专属 / 仓库未纳管 / session-only 只读 GET', () => {
+  assert.match(INSTRUCTIONS, /403 分[三四]类/)
+  assert.match(INSTRUCTIONS, /session[- ]only|只读 GET|只读端点/, '必须点名 session-only 只读 GET 这一类')
   assert.match(INSTRUCTIONS, /grape_list_pulls|pulls/i, '应给出只读 PR 工具作为示例')
   assert.match(INSTRUCTIONS, /git-repo pulls|WebUI/, '应给交回后的替代通道')
 })
