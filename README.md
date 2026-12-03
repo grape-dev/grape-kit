@@ -313,7 +313,7 @@ Full release notes: [CHANGELOG.md](CHANGELOG.md) — 27 条发布记录（含 0.
 ```bash
 npm install
 
-npm test        # 603 unit tests (fake-grape stub, no live server)
+npm test        # unit tests (fake-grape stub, no live server; count printed by the run)
 
 npm run smoke   # real stdio JSON-RPC round-trip: initialize → tools/list → tools/call
 ```

@@ -12,7 +12,7 @@
 flowchart TB
     subgraph EDGE["端侧（本地机器）"]
         AG["宿主 Agent（opencode / hermes / codex / codearts…）"]
-        KIT["grape-kit（MCP stdio）<br/>54 工具面：takeover ×6 + git 写回 ×2 + 只读 PR/QA ×4"]
+        KIT["grape-kit（MCP stdio）<br/>54 工具面（其中 takeover ×6 / git 写回 ×2 / 只读 PR·QA ×4）"]
         WS["本地工作区<br/>clone · 编辑 · 测试 · push 分支"]
         AG -->|"MCP tools/list · tools/call"| KIT
         KIT -->|"grape_takeover_start / progress /<br/>finish / abort / status"| GW

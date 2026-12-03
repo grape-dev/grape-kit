@@ -643,14 +643,14 @@ function collectScriptEntries(scripts) {
 
 /**
  * 物化接管脚本到 `<cwd>/.grape-takeover-scripts/`（Issue #53）。
- * 目录 0700、普通脚本 0600、可执行脚本 0700；路径逐段校验（复用 checkEntryPath，
- * 反斜杠/绝对路径/盘符/上跳一律拒绝）；失败返回 `status:'failed'` + reason，不抛错。
+ * 目录 0700、普通脚本 0600、可执行脚本 0700（权限位按当前平台文件系统直接落盘，win32 实机未验证）；
+ * 路径逐段校验（复用 checkEntryPath，反斜杠/绝对路径/盘符/上跳一律拒绝）；
+ * 失败返回 `status:'failed'` + reason，不抛错。
  * @param {*} scripts 平台下发的 `bundle.assets.scripts` / `bundle.scripts`
  * @param {string} cwd 本地工作区
- * @param {{platform?: string}} [options] platform 只影响权限位断言（win32 无 POSIX mode 语义）
  * @returns {Promise<{status:'ok'|'skipped'|'failed', dir:string, files:Array<{path:string, mode:string}>, fileCount:number, reason:string}>}
  */
-export async function materializeTakeoverScripts(scripts, cwd, options = {}) {
+export async function materializeTakeoverScripts(scripts, cwd) {
   const collected = collectScriptEntries(scripts)
   if (!collected.length) {
     return { status: 'skipped', dir: '', files: [], fileCount: 0, reason: '平台未下发 assets.scripts，本次未物化脚本' }

@@ -397,6 +397,20 @@ export function verdictLabel(verdict) {
   return VERDICT_LABEL[verdict] ?? verdict
 }
 
+/** 结论 → 下一步：passed 交人工合入、rejected 回修复重提、pending 等决定、unknown 先直读事件流（不留「只说明原因、零动作」） */
+function reviewNextStep(verdict) {
+  if (verdict === 'passed') {
+    return '结论已落库：合入/交回由人工确认（本工具不合 PR、不交回），接管中按 `review_point` 与 `handoff` 判读，交回用 `grape_takeover_finish`；需重开评审用 `grape_review_reject`（会话级 tk_）。'
+  }
+  if (verdict === 'rejected') {
+    return '未通过项按 `reason` / `evidence` 回到 coding 修复，改完重新提审并用本工具重读；本工具不打回，打回与排期走人工或 `grape_review_reject`（会话级 tk_）。'
+  }
+  if (verdict === 'pending') {
+    return '当前待审（节点可能未跑完）：等 QA 节点产出决定后用 `grape_get_issue_review_result` 重读；要看节点进度用 `grape_get_issue_events`。'
+  }
+  return '审核决定尚未产生：用 `grape_get_issue_events` 直读事件流确认是否已进入 QA 节点，或等 QA 节点产出决定后用本工具重读；两者都为空说明仍在排队，不要据此判定通过。'
+}
+
 export function renderReviewResult(data) {
   if (!data || typeof data !== 'object') return fallbackWithNext(data, '用 `grape_get_issue_review_result` 核对 owner/repo/issue 编号后重试，或 `grape_get_issue_events` 直读事件流。')
   const v = data.verdict || 'unknown'
@@ -424,5 +438,6 @@ export function renderReviewResult(data) {
     lines.push('', '_未发现审核事件（该 issue 尚未进入 QA/审核节点，或事件流未包含审核决定）。_')
   }
   lines.push('', '_只读：本工具只读结论，不通过/不打回。审核动作走 grape_review_pass / grape_review_reject（需会话级 tk_）。_')
+  lines.push('', `_下一步：${reviewNextStep(v)}_`)
   return lines.join('\n')
 }
