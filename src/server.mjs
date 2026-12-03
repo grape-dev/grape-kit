@@ -36,7 +36,8 @@ export const INSTRUCTIONS = `Grape DevOps 流水线遥控（多 agent：vod→is
 执行纪律：
 - 触发后用 \`grape_wait_task\` 等终态（默认 300s）；长任务改 \`grape_get_task_status\` 复查，别死等。
 - 写动作一律以**回读**为准：应用场景后列仓库场景；设默认后读 dev_scene；建单后读 issue 详情；交回后看 handoff 与事件。
-- 403 分两类：tk_ 专属端点（review-pass / review-reject / confirm-done）属通道边界，**不要重试**，改用 WebUI 或请用户执行；
+- 403 分三类：tk_ 专属端点（review-pass / review-reject / confirm-done）属通道边界，**不要重试**，改用 WebUI 或请用户执行；
+  session-only 只读 GET（\`grape_list_pulls\` / \`grape_get_pull\` / \`grape_get_pull_files\` / \`grape_git_credential\`）需会话级 tk_/tko_，用户级 grape_ 403 属预期边界——在接管会话内调用，**finish/abort 后 tko_ 吊销**，事后核对 PR 改用 \`grape git-repo pulls\` 或 WebUI，不要为读 PR 重开接管；
   仓库未纳管导致的 403（无权对该仓库发起 A2A）先用 \`grape_host_repo\` 纳管（需用户确认）。
 - 事件是事实源：QA 打回与评论从 \`grape_get_issue_events\` 读；下一节点是否已派发看 \`handoff.seq\` 与 issue 事件（\`next_seq\` 恒 0 不作判据），别重复派发。
 8. 自管理属用户决策层：grape_kit_version / grape_kit_check_update 只读直执行（check_update 的 dismiss 只写本地忽略状态文件）；grape_kit_upgrade / grape_kit_install / grape_kit_uninstall **只生成命令、工具本身不执行任何变更**——必须先把命令块与影响范围交给用户，获得确认后再由用户（或用户允许的终端）执行。`

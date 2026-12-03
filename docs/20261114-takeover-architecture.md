@@ -12,7 +12,7 @@
 flowchart TB
     subgraph EDGE["端侧（本地机器）"]
         AG["宿主 Agent（opencode / hermes / codex / codearts…）"]
-        KIT["grape-kit（MCP stdio）<br/>41 工具面：takeover ×6 + git 写回 ×2"]
+        KIT["grape-kit（MCP stdio）<br/>54 工具面：takeover ×6 + git 写回 ×2 + 只读 PR/QA ×4"]
         WS["本地工作区<br/>clone · 编辑 · 测试 · push 分支"]
         AG -->|"MCP tools/list · tools/call"| KIT
         KIT -->|"grape_takeover_start / progress /<br/>finish / abort / status"| GW
@@ -145,6 +145,34 @@ sequenceDiagram
 - **失败语义**：会话已建立即保留——物化失败不外抛、不回滚，`status:'failed'` + reason 进渲染 warning；仅当目标目录由本次调用新建时才清理半成品。渲染失败行按类别分派下一步（#39 QA）：401/403 凭据 → 用户级 `grape_` 凭据环境或让服务端转 inline/zip_url；引用形态/缺正文/无可解析标识 → 平台下发格式问题，找平台改下发；超时/网络/HTTP 4xx-5xx → 重开接管取新短签；其余 → 修正技能包重新下发。不再给笼统「可重试」。
 - **空文件禁令（#39）**：正文判定单一口径（`hasBody`）——`null`/`undefined`/**显式空串**一律视为无正文：条目无正文且非引用键 → 直接 `failed`（「既无内容也无引用键，拒绝物化成空文件」），`content:''` 不得遮蔽 `text` 等后续字段的非空取值。**混合形态整包语义（#39 越界回填）**：资产混入引用条目时整包走引用解析、inline 条目按占位对待——两路解析不出即整包 `failed`，不落半份技能（半份技能 = 静默误导；基线行为是落半份 inline 内容）。引用键白名单 `__obs_key__` / `obs_key` / `object_key` / `ref`——`ref` 按通用引用字段兼容处理，平台下发不应将 `ref` 用于其它语义（无正文 + `ref` 的条目会被判成引用形态）。`source` 字段（`inline`/`zip`/`reference`）让渲染行标注来源，成功条数取实际落盘文件数。
 - **安全**：技能名白名单 `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`（拒 `.`/`..`/`.skills`/分隔符与盘符，不归一化）；条目拒 `..`、绝对路径、反斜杠盘符、`.skills` 段（大小写/尾点归一后比较）；逐级 `lstat` 拒符号链接（含 zip `S_IFLNK` 条目）；落盘前缀校验；恒不写 `.skills/`；zip 解压 inflate 前按 `usize` 预检 + `maxOutputLength` 兜底（64MB 封顶），解压后校验长度与 CRC-32。
+
+### 3.4 接管产物物化（scripts / token，Issue #53）
+
+`grape_takeover_start` 除技能包外，还把接管包里的另外两类产物真实写进本地工作区（`src/skill-materialize.mjs`）：
+
+| 产物 | 来源 | 落点 | 权限 / 行为 |
+|---|---|---|---|
+| 接管脚本 | `bundle.assets.scripts`（数组 / 「路径→内容」映射 / 字符串数组） | `<cwd>/.grape-takeover-scripts/`（子目录保留） | 目录 0700、普通脚本 0600、exec 脚本 0700；正文写盘前把 `{{CWD}}` 替换为解析出的本地 workspace，残留占位符即 `failed`；路径逐段校验，反斜杠/盘符/绝对路径/上跳/符号链接一律拒绝 |
+| 接管凭据 | `bundle.env.GRAPE_SESSION_TOKEN`（本次接管签发的 tko_） | 默认 `<cwd>/.grape-takeover-token`；平台下发 `bundle.env.GRAPE_AUTH_FILE` 且解析后仍在工作区内时沿用该路径 | 0600、JSON `{token, base_url}` auth 文件；`GRAPE_AUTH_FILE` 回填到返回的 `bundle.env`，干净工作区可直接 `export GRAPE_AUTH_FILE=<path>` |
+
+- **git 排除**：token 与脚本目录都写入 `.git/info/exclude` 并 `git check-ignore --no-index` 复核，避免 `git add -A` 把凭据/脚本带进提交；token 无法确认排除即拒绝落盘，脚本目录失败降级为告警。非 git 工作区跳过。
+- **失败语义**：三类物化各自独立，失败只置 `status:'failed'` + `reason` 并在渲染告警，不作废已建立的接管会话；渲染全程不回显 token 明文。脚本与 token 均无「写盘即成功」的默认结论——回读落点文件才算成功（AC1：洁净工作区能由 `.grape-takeover-env.ps1` 读到 `.grape-takeover-token`）。
+- **权限位口径**：平台 `mode` 单一口径解析——字符串 `"0600"`/`"755"` 按八进制；数字在 `0..0o777` 内视为已解析的权限掩码（`0o755`=493），超出该范围的八进制数字形态（如 `600`）按八进制权限位解释，`{mode:600}` 不会被判成可执行。
+
+### 3.5 按端点分流凭据（Issue #53）
+
+接管端点能力不同，凭据不能「一套 token 打通」；kit 在 `src/api.mjs` 以 `AUTH_SESSION` / `AUTH_USER` / `AUTH_ANY` 显式选择：
+
+| 端点 | 身份 | 可用凭据 | 边界 |
+|---|---|---|---|
+| `progress` / `request-finish` | `AUTH_SESSION` | tko_（`GRAPE_SESSION_TOKEN`，或 `GRAPE_AUTH_FILE` 指向落盘 token）/ tk_ | 用户级 grape_ 调用 403，属角色分工 |
+| `status` / `abort` / `finish` | `AUTH_USER` | grape_ API Key / Web JWT | tko_ 调用 finish 必 403（能力边界，不是权限缺失） |
+| `git-credential` / PR 只读（`pulls` 列表/详情/files） | `AUTH_SESSION` | tk_ / tko_ | 用户级 grape_ 403；**仅在接管窗口可用**——finish/abort 后 tko_ 吊销，事后核对 PR 改用 `grape git-repo pulls` 或 WebUI |
+| 只读事件/issue 读取（QA 结论派生等） | `AUTH_ANY` | 用户级优先，缺失退会话级 | 均为 GET，无写副作用 |
+
+- **401 与 403 分开**：显式身份下 403 归 `required_auth`（身份/能力边界，不重试、不换 token）；401 归 `token_expired`——tko_ 过期重开接管/续期，用户级凭据过期重置 API Key，不把两种互斥建议拼在一起。
+- **不回退**：身份不符或缺少该身份时直接输出 `required_auth`（说明需要哪类凭据 + 下一步），不会静默改用另一身份重试。
+
 
 ## 4. 验证矩阵（全部真机）
 

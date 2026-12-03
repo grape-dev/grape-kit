@@ -39,6 +39,12 @@ export function fallbackJson(data) {
   try { return '```json\n' + JSON.stringify(data, null, 2).slice(0, 8000) + '\n```' } catch { return String(data) }
 }
 
+/** 异常形态兜底：保留可排查的 JSON，但必须附下一步（AGENTS「render() 必须给出下一步动作」） */
+export function fallbackWithNext(data, nextStep) {
+  const body = fallbackJson(data)
+  return nextStep ? `${body}\n\n_下一步：${nextStep}_` : body
+}
+
 /**
  * 凭据掩码（Issue #31）：只保留首尾各 2 位，长度 ≤6 一律全掩。
  * 渲染层唯一入口——任何工具都不得把明文口令拼进输出/注释/评论。
@@ -291,7 +297,7 @@ const refOf = (b) => (typeof b === 'string' ? b : String(b?.ref ?? b?.branch ?? 
 
 export function renderPulls(data) {
   const rows = asArray(data)
-  if (!rows) return fallbackJson(data)
+  if (!rows) return fallbackWithNext(data, '用 `grape_list_pulls` 核对 owner/repo 后重试；要看已合并/已关闭 PR 请显式传 state=all。')
   const table = mdTable(rows, [
     { h: '#', v: (r) => r.number ?? r.iid ?? r.id ?? '' },
     { h: '标题', v: (r) => String(r.title ?? '').slice(0, 60) },
@@ -305,7 +311,7 @@ export function renderPulls(data) {
 }
 
 export function renderPull(data) {
-  if (!data || typeof data !== 'object') return fallbackJson(data)
+  if (!data || typeof data !== 'object') return fallbackWithNext(data, '用 `grape_get_pull` 核对 owner/repo/number 后重试；接管结束后改用 `grape git-repo pulls get` 或 WebUI。')
   const num = data.number ?? data.iid ?? data.id ?? ''
   const lines = [`### PR #${num} ${String(data.title ?? '').slice(0, 80)}`, '']
   lines.push(`- 状态: ${data.state ?? data.status ?? '-'} · mergeable: ${data.mergeable ?? data.merge_status ?? '-'}`)
@@ -354,7 +360,7 @@ const patchTextOf = (f) => {
 }
 
 export function renderPullFiles(data) {
-  if (!data || typeof data !== 'object') return fallbackJson(data)
+  if (!data || typeof data !== 'object') return fallbackWithNext(data, '用 `grape_get_pull_files` 核对 owner/repo/number 后重试；全量清单改用 `grape git-repo pulls files`。')
   const bare = Array.isArray(data)
   const files = bare ? data : (Array.isArray(data.files) ? data.files : (asArray(data) || []))
   // 实测（#61）：被调端点返裸数组（不带 _pagination）；若上游给了 _pagination，changed_files 才是权威总数。
@@ -392,7 +398,7 @@ export function verdictLabel(verdict) {
 }
 
 export function renderReviewResult(data) {
-  if (!data || typeof data !== 'object') return fallbackJson(data)
+  if (!data || typeof data !== 'object') return fallbackWithNext(data, '用 `grape_get_issue_review_result` 核对 owner/repo/issue 编号后重试，或 `grape_get_issue_events` 直读事件流。')
   const v = data.verdict || 'unknown'
   const lines = [`### QA 审核结论 #${data.issue_number ?? ''}`, '']
   lines.push(`- 结论: ${v}（${verdictLabel(v)}）`)

@@ -1046,21 +1046,20 @@ function reviewTypeVerdict(type) {
 }
 
 /**
- * 真正决定事件判据：事件类型为 review_pass / review_reject，或结构化交回含 decision/verdict。
- * a2a_event 派发/进行中（`A2A: → qa`）不是审核决定——即便 agent_type=qa 也不得纳入。
+ * 决定事件与结论的单一口径：结构化交回含 decision/verdict，或事件类型为 review_* 变体。
+ * a2a_event 派发/进行中（`A2A: → qa`）与仅有 status 字段的节点事件都不是审核决定——
+ * 即便 agent_type=qa 也不得纳入（入选用与取值必须同一判据，不留不可达分支）。
  */
-function isReviewDecisionEvent(event) {
+function decideVerdict(event) {
   const so = structuredOf(event)
-  if (so.decision !== undefined || so.verdict !== undefined) return true
-  return reviewTypeVerdict(event?.event_type ?? event?.type) !== ''
-}
-
-/** 判定单条决定事件：结构化 decision/verdict 优先，review_* 类型兜底，都不命中即 unknown */
-function verdictOfEvent(event) {
-  const so = structuredOf(event)
-  const byField = normalizeVerdict(so.decision ?? so.verdict ?? so.review_status ?? so.status)
+  const byField = normalizeVerdict(so.decision ?? so.verdict)
   if (byField) return byField
   return reviewTypeVerdict(event?.event_type ?? event?.type) || 'unknown'
+}
+
+/** 是否审核决定事件：直接复用 decideVerdict，避免「入选」与「取值」两套字段集漂移 */
+function isReviewDecisionEvent(event) {
+  return decideVerdict(event) !== 'unknown'
 }
 
 /**
@@ -1080,7 +1079,7 @@ async function deriveReviewResult(owner, repo, number) {
   const reviewPoint = detail?.review_point ?? null
   const reviewStatus = String(detail?.pipeline?.review_status ?? reviewPoint?.status ?? '')
   // 只有决定事件才派生 verdict；review_status 仅作独立字段，不能把派发/进行中状态当结论。
-  const verdict = last ? verdictOfEvent(last) : 'unknown'
+  const verdict = last ? decideVerdict(last) : 'unknown'
   return {
     issue_number: Number(number),
     verdict,
@@ -2395,7 +2394,9 @@ export const TOOLS = [
         if (scm.status === 'ok') {
           lines.push(`- 脚本: ${scm.fileCount} 个 · 目录 ${scm.dir}`)
           for (const f of (scm.files || []).slice(0, 20)) lines.push(`  - ${f.path}（${f.mode}）`)
-          lines.push('', '_脚本已落盘可直接执行；路径占位符已按本地 workspace 渲染。_')
+          const sgi = scm.git_ignore
+          if (sgi && sgi.is_git) lines.push(`- git 排除: \`${sgi.rule || `/${SCRIPTS_DIRNAME}/`}\` ${sgi.excluded ? '已写入并 check-ignore 复核通过' : '未能确认（告警）'}（脚本不随 git add -A 进提交）`)
+          lines.push('', '_脚本已落盘可直接执行；路径占位符（{{CWD}}）已在写盘前替换为本地 workspace。_')
         } else {
           lines.push(`- ⚠️ 脚本未能物化：${scm.reason || '未知原因'}（接管会话不受影响）`)
           lines.push('- 下一步：按失败原因修正下发脚本（filename/路径/正文）后重开接管；平台内联脚本渲染仍可用于手工执行。')
@@ -3053,10 +3054,11 @@ export const TOOLS = [
   {
     name: 'grape_list_pulls',
     description:
-      '只读：列仓库 PR（编号/标题/状态/分支/作者/更新时间），交回前后确认 PR 是否存在、是否已合并时用。' +
+      '只读：列仓库 PR（编号/标题/状态/分支/作者/更新时间），接管会话内确认 PR 是否存在、是否已合并时用。' +
       '不要用它建 PR（那是 grape_create_pull）或合并 PR（客户端无合并能力，走人工/WebUI）。' +
-      '端点 GET /api/git-repo/{owner}/{repo}/pulls，scope=session（tk_/tko_）；用户级 grape_ 会 403，渲染为 required_auth，不要换 token 重试。' +
-      '判据：列表中出现目标编号即「PR 存在」；默认 state=all 覆盖已合并 PR，只关心未合时传 state=open。',
+      '端点 GET /api/git-repo/{owner}/{repo}/pulls，scope=session（tk_/tko_）；仅在接管窗口可用——finish/abort 后 tko_ 已吊销，' +
+      '事后核对 PR 请改用 `grape git-repo pulls`（列表/详情/files）或 WebUI。用户级 grape_ 会 403，渲染为 required_auth，不要换 token 重试。' +
+      '判据：列表中出现目标编号即「PR 存在」；默认 state=open（未合 PR），要看已合并/已关闭请显式传 state=all。',
     schema: {
       type: 'object',
       properties: {
@@ -3088,8 +3090,9 @@ export const TOOLS = [
   {
     name: 'grape_get_pull',
     description:
-      '只读：读单个 PR 详情（状态/分支/链接/合并就绪度 merge_readiness），核查 PR 是否已创建、是否可合、合并被哪一条件挡住时用。' +
+      '只读：读单个 PR 详情（状态/分支/链接/合并就绪度 merge_readiness），接管会话内核查 PR 是否已创建、是否可合、合并被哪一条件挡住时用。' +
       '不要用它评审、批准或合并 PR——本工具只 GET。端点 GET /api/git-repo/{owner}/{repo}/pulls/{number}，scope=session（tk_/tko_）；' +
+      '仅在接管窗口可用——finish/abort 后 tko_ 已吊销，事后核对 PR 请改用 `grape git-repo pulls get` 或 WebUI。' +
       '用户级 grape_ 403 时渲染 required_auth，不要换 token。判据：number 与 html_url 一致即 PR 存在；合并就绪度以 merge_readiness.ready / verdict 为准（fields 内 mergeable / can_merge_check / approval_reviewers_required_passed 仅作展示），ready=true 或 verdict 为可合状态才可合（仅信息）。',
     schema: {
       type: 'object',
@@ -3112,8 +3115,9 @@ export const TOOLS = [
   {
     name: 'grape_get_pull_files',
     description:
-      '只读：列 PR diff 的文件清单（文件名/状态/增删行/是否含 diff 内容），审查改动面、核对是否漏改文件时用。' +
-      '不要用它改文件、评审或合并；本工具只 GET。端点 GET /api/git-repo/{owner}/{repo}/pulls/{number}/files，scope=session（tk_/tko_）。' +
+      '只读：列 PR diff 的文件清单（文件名/状态/增删行/是否含 diff 内容），接管会话内审查改动面、核对是否漏改文件时用。' +
+      '不要用它改文件、评审或合并；本工具只 GET。端点 GET /api/git-repo/{owner}/{repo}/pulls/{number}/files，scope=session（tk_/tko_）；' +
+      '仅在接管窗口可用——finish/abort 后 tko_ 已吊销，事后核对 diff 请改用 `grape git-repo pulls files` 或 WebUI。' +
       '该端点一次性返回全部改动文件、不提供分页参数；仅当响应自带 _pagination 时以 changed_files 为权威总数并标注 has_more。' +
       '需要严格分页的全量清单时改用 `grape git-repo pulls files`（CLI 自动翻页并返回 _pagination）。403 渲染 required_auth，不换 token。',
     schema: {

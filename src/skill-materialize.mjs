@@ -593,11 +593,23 @@ export async function materializeSkillAssets(skill, cwd, options = {}) {
 const SCRIPT_CONTENT_KEYS = ['content', 'script', 'text', 'body']
 const MAX_SCRIPT_BYTES = 1024 * 1024
 
-/** 平台脚本条目的权限位：显式 mode（数字或 "755"）优先；exec=true 视为可执行 */
+const fillCwd = (text, cwd) => String(text ?? '').replaceAll('{{CWD}}', cwd)
+
+/**
+ * 平台脚本条目的权限位：显式 mode（字符串 "755" / 数字 0o755 / 数字 600）单一口径解析；
+ * exec=true 视为可执行。数字若落在 0..0o777 视为已解析的权限掩码（0o755=493），
+ * 超出该范围且为八进制数字形态（如 600/755）按八进制权限位解释——{mode:600} 不得被判成可执行。
+ */
 function scriptModeOf(entry) {
+  if (entry?.exec === true) return 0o700
   const raw = entry?.mode
-  const num = typeof raw === 'string' ? Number.parseInt(raw, 8) : Number(raw)
-  const exec = entry?.exec === true || (Number.isFinite(num) && (num & 0o111) !== 0)
+  let num = NaN
+  if (typeof raw === 'number' && Number.isFinite(raw) && Number.isInteger(raw)) {
+    num = raw >= 0 && raw <= 0o777 ? raw : (/^[0-7]+$/.test(String(raw)) ? Number.parseInt(String(raw), 8) : NaN)
+  } else if (typeof raw === 'string' && /^[0-7]{3,4}$/.test(raw.trim())) {
+    num = Number.parseInt(raw.trim(), 8)
+  }
+  const exec = Number.isFinite(num) && (num & 0o111) !== 0
   return exec ? 0o700 : 0o600
 }
 
@@ -647,6 +659,7 @@ export async function materializeTakeoverScripts(scripts, cwd, options = {}) {
   if (missingName) {
     return { status: 'failed', dir: '', files: [], fileCount: 0, reason: '脚本条目缺少 filename/name，无法确定落盘文件名，拒绝物化' }
   }
+  const baseDir = resolve(String(cwd || process.cwd()))
   const checked = []
   for (const entry of collected) {
     const chk = checkEntryPath(entry.filename)
@@ -659,14 +672,17 @@ export async function materializeTakeoverScripts(scripts, cwd, options = {}) {
     if (!hasBody(entry.content)) {
       return { status: 'failed', dir: '', files: [], fileCount: 0, reason: `脚本条目 "${entry.filename}" 无内容，拒绝物化成空文件` }
     }
-    const content = Buffer.isBuffer(entry.content) ? entry.content : Buffer.from(String(entry.content), 'utf8')
+    const rendered = fillCwd(Buffer.isBuffer(entry.content) ? entry.content.toString('utf8') : String(entry.content), baseDir)
+    if (/\{\{CWD\}\}/.test(rendered)) {
+      return { status: 'failed', dir: '', files: [], fileCount: 0, reason: `脚本条目 "${entry.filename}" 残留未渲染的 {{CWD}} 占位符，拒绝落盘` }
+    }
+    const content = Buffer.from(rendered, 'utf8')
     if (content.length > MAX_SCRIPT_BYTES) {
       return { status: 'failed', dir: '', files: [], fileCount: 0, reason: `脚本条目 "${entry.filename}" 超过 ${MAX_SCRIPT_BYTES} 字节上限` }
     }
     checked.push({ ...entry, rel: chk.rel, content })
   }
 
-  const baseDir = resolve(String(cwd || process.cwd()))
   let root
   try {
     root = prepareRoot(baseDir, SCRIPTS_DIRNAME)
@@ -674,6 +690,13 @@ export async function materializeTakeoverScripts(scripts, cwd, options = {}) {
     return { status: 'failed', dir: '', files: [], fileCount: 0, reason: toReason(e) }
   }
   const dir = root.rootReal
+  // 脚本不含凭据，但同样不该被 `git add -A` 带进提交：与 token 同一排除通道，失败仅告警。
+  let gitIgnore
+  try {
+    gitIgnore = ensureLocalOnlyIgnored(baseDir, `${SCRIPTS_DIRNAME}/`, { strict: false })
+  } catch (e) {
+    gitIgnore = { is_git: false, excluded: false, warning: toReason(e) }
+  }
   const files = []
   try {
     try { chmodSync(dir, 0o700) } catch { /* win32 无 POSIX mode */ }
@@ -688,25 +711,27 @@ export async function materializeTakeoverScripts(scripts, cwd, options = {}) {
     }
     return { status: 'failed', dir: '', files: [], fileCount: 0, reason: toReason(e) }
   }
-  return { status: 'ok', dir, files, fileCount: files.length, reason: '' }
+  return { status: 'ok', dir, files, fileCount: files.length, git_ignore: gitIgnore, reason: '' }
 }
 
 /**
- * 把接管凭据文件写入 `.git/info/exclude` 并 `check-ignore` 复核——token 只允许留在工作区，
+ * 把工作区本地产物（凭据文件 / 脚本目录）写入 `.git/info/exclude` 并 `check-ignore` 复核，
  * 不得被 `git add -A` 带进提交（与 #31 的 askpass 同一安全口径）。非 git 工作区跳过。
+ * `strict`：凭据写盘必须能确认排除（失败即抛错）；脚本目录不带凭据，失败降级为告警。
  */
-function ensureTakeoverTokenIgnored(baseDir, tokenRel = TAKEOVER_TOKEN_FILENAME) {
+function ensureLocalOnlyIgnored(baseDir, rel, { strict = true } = {}) {
   if (!existsSync(join(baseDir, '.git'))) return { is_git: false, excluded: false }
-  let rel = join('.git', 'info', 'exclude')
+  let excludeRel = join('.git', 'info', 'exclude')
   try {
-    rel = execFileSync('git', ['rev-parse', '--git-path', 'info/exclude'], { cwd: baseDir, encoding: 'utf8' }).trim() || rel
+    excludeRel = execFileSync('git', ['rev-parse', '--git-path', 'info/exclude'], { cwd: baseDir, encoding: 'utf8' }).trim() || excludeRel
   } catch { /* 保持默认 exclude 路径 */ }
-  const excludePath = resolve(baseDir, rel)
-  const rule = `/${tokenRel}`
+  const excludePath = resolve(baseDir, excludeRel)
+  const localRel = String(rel || '').replace(/\/+$/, '')
+  const rule = `/${localRel}${rel === localRel ? '' : '/'}`
   const cur = existsSync(excludePath) ? readFileSync(excludePath, 'utf8') : ''
   const hasRule = cur.split(/\r?\n/).some((line) => {
     const t = line.trim()
-    return t === rule || t === `/${tokenRel}` || t === tokenRel
+    return t === rule || t === `/${localRel}` || t === localRel
   })
   if (!hasRule) {
     mkdirSync(dirname(excludePath), { recursive: true })
@@ -714,9 +739,10 @@ function ensureTakeoverTokenIgnored(baseDir, tokenRel = TAKEOVER_TOKEN_FILENAME)
     writeFileSync(excludePath, `${cur}${sep0}${rule}\n`)
   }
   try {
-    execFileSync('git', ['check-ignore', '--no-index', '-q', tokenRel], { cwd: baseDir })
+    execFileSync('git', ['check-ignore', '--no-index', '-q', localRel], { cwd: baseDir })
   } catch (e) {
-    throw new MaterializeError(`无法确认 ${tokenRel} 已被 git 排除（${toReason(e)}），拒绝落盘凭据`)
+    if (strict) throw new MaterializeError(`无法确认 ${localRel} 已被 git 排除（${toReason(e)}），拒绝落盘凭据`)
+    return { is_git: true, excluded: false, exclude_path: excludePath, rule, warning: `无法确认 ${localRel} 已被 git 排除（${toReason(e)}）` }
   }
   return { is_git: true, excluded: true, exclude_path: excludePath, rule }
 }
@@ -781,7 +807,7 @@ export async function materializeTakeoverToken(token, cwd, options = {}) {
     assertNoSymlinkParents(baseDir, tokenRel)
     let gitIgnore
     try {
-      gitIgnore = ensureTakeoverTokenIgnored(baseDir, tokenRel)
+      gitIgnore = ensureLocalOnlyIgnored(baseDir, tokenRel)
     } catch (e) {
       return fail(toReason(e))
     }

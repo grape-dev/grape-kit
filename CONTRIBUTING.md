@@ -86,7 +86,7 @@ PR 合入前必须同时满足：
 
 - 用户可见行为变化 → `README.md` 与 `README.zh.md`（双语同步）
 - 工具面/参数/返回结构变化 → `CHANGELOG.md` 的 Unreleased 段
-- 架构或原语变化 → `docs/` 下对应文档
+- 架构或原语变化 → `docs/` 下对应文档（工具面数字与新增原语章节由 `test/docs-sync.test.mjs` 扫描，漏改即红）
 
 ## 8. 发版流程（Maintainer）
 

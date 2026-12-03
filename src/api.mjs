@@ -165,11 +165,18 @@ export function resolveUserCredentials(env = process.env) {
   return r
 }
 
+/** 只读 PR 端点：接管窗口内的会话级例外，交回后 tko_ 吊销需换通道 */
+const READONLY_PULL_PATH = /(?:^|\/)pulls(?:\/|$)/
+
 /** required_auth 的行动指引（按身份分别给：会话级去拿 tko_，用户级去配 grape_） */
 function requiredAuthHint(auth, path) {
   const p = String(path || '').trim()
   const takeoverWrite = /\/takeover\/sessions\/[^/]+\/(?:progress|request-finish)$|(?:^|\/)(?:progress|request-finish)$/.test(p)
   if (auth === AUTH_SESSION) {
+    if (READONLY_PULL_PATH.test(p)) {
+      return `${p} 只接受接管会话内的 tko_（或 worker 的 tk_），用户级 grape_ 会 403 属预期角色分工。`
+        + '仅在接管窗口可用：finish/abort 后 tko_ 已吊销，事后核对 PR 请改用 `grape git-repo pulls`（列表/详情/files）或 WebUI，不要重开接管只为读 PR。'
+    }
     if (takeoverWrite) {
       return `${p} 只接受接管凭据 tko_（会话级 repo_session）。请在接管会话内调用（env.GRAPE_SESSION_TOKEN=tko_…；`
         + `或让 GRAPE_AUTH_FILE 指向 takeover_start 落盘的 .grape-takeover-token），或用 grape_takeover_start 重开接管取得新 tko_。`
@@ -197,6 +204,23 @@ function missingAuthError(auth, path) {
     code: 'required_auth',
     hint: requiredAuthHint(auth, path),
   })
+}
+
+/**
+ * 显式身份下服务端 401（凭据本身无效/过期）的行动指引——与 required_auth（身份错配/403）分开：
+ * 过期 tko_ 应续期或重开接管，用户级凭据应重置 API Key，不能拼成「不要换 token」+「重置 API Key」。
+ */
+function tokenExpiredHint(auth, path, baseUrl) {
+  const p = String(path || '').trim()
+  if (auth === AUTH_SESSION) {
+    return `${p} 的会话凭据无效或已过期（401）：tko_ 过期用 grape_takeover_start 重开接管取新 tko_（或按平台规则续期），`
+      + 'tk_ 过期请重新认领/重开节点会话；不要改用用户级身份替代（finish/abort 属于另一角色）。'
+  }
+  if (auth === AUTH_USER) {
+    return `${p} 的用户级凭据无效或已过期（401）：` + hintFor(401, { baseUrl })
+  }
+  return `${p} 的可用凭据均无效或已过期（401）：接管会话请用 grape_takeover_start 重开接管续期 tko_；`
+    + hintFor(401, { baseUrl })
 }
 
 /**
@@ -294,13 +318,21 @@ export async function apiRequest(method, path, opts = {}) {
     // 平台 takeover 错误体：{ok:false, code, message}（route 层 _err），code 才是可判别的排障键
     const code = json && typeof json.code === 'string' ? json.code : ''
     const detail = json && (json.detail?.message || json.detail || json.message || json.code) ? String(json.detail?.message ?? json.detail ?? json.message ?? json.code).slice(0, 300) : text.slice(0, 300)
-    if (opts.auth && (resp.status === 401 || resp.status === 403)) {
-      // 显式身份下的 401/403 = 身份/能力边界（不是可重试的临时故障），统一 required_auth 出口
-      const extra = hintFor(resp.status, { path, detail, baseUrl, code })
-      throw new GrapeApiError(`required_auth: grape API ${resp.status}: ${detail}`, {
-        status: resp.status,
+    if (opts.auth && resp.status === 403) {
+      // 显式身份下的 403 = 身份/能力边界（不是可重试的临时故障），统一 required_auth 出口
+      const extra = hintFor(403, { path, detail, baseUrl, code })
+      throw new GrapeApiError(`required_auth: grape API 403: ${detail}`, {
+        status: 403,
         code: 'required_auth',
         hint: [requiredAuthHint(opts.auth, path), extra].filter(Boolean).join(' '),
+      })
+    }
+    if (opts.auth && resp.status === 401) {
+      // 401 = 该身份凭据本身无效/过期：独立 token_expired，给续期/重置指引（不是身份错配）
+      throw new GrapeApiError(`token_expired: grape API 401: ${detail}`, {
+        status: 401,
+        code: 'token_expired',
+        hint: tokenExpiredHint(opts.auth, path, baseUrl),
       })
     }
     throw new GrapeApiError(`grape API ${resp.status}: ${detail}`, {
