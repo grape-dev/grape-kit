@@ -19,12 +19,17 @@
  * 其余形态直出 zip 二进制），解析不出就 `failed()` 明示「需服务端转 inline/zip_url 下发」，
  * 绝不落 0 字节文件（旧实现 `?? ''` 兜底造成的静默误导）。
  */
-import { mkdirSync, lstatSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
-import { isAbsolute, join, resolve, sep } from 'node:path'
+import { chmodSync, mkdirSync, lstatSync, realpathSync, rmSync, writeFileSync, existsSync, readFileSync } from 'node:fs'
+import { dirname, isAbsolute, join, resolve, sep } from 'node:path'
+import { execFileSync } from 'node:child_process'
 import { inflateRawSync } from 'node:zlib'
 
 /** 物化根目录名（工作区相对路径；与 `.skills/` 刻意区分——后者会被 worker 清理） */
 export const SKILL_ROOT_DIRNAME = '.grape-takeover-skills'
+/** 接管脚本物化目录名（Issue #53：assets.scripts 落到工作区的独立目录，权限 0700） */
+export const SCRIPTS_DIRNAME = '.grape-takeover-scripts'
+/** 接管凭据文件（Issue #53：env.GRAPE_SESSION_TOKEN 落盘，0600；GRAPE_AUTH_FILE 指向它） */
+export const TAKEOVER_TOKEN_FILENAME = '.grape-takeover-token'
 /** 技能名白名单：首字符必须字母数字，其余限字母数字与 `._-`，长度 ≤ 64 */
 export const SKILL_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
 /** 保留名：归一化前的 `.`/`..`、worker 清理用的 `.skills`、物化根本身（大小写不敏感，兼容 Windows/macOS） */
@@ -168,8 +173,8 @@ const lstatOrNull = (p) => {
 }
 
 /** 物化根：不存在则建；已存在必须是非符号链接目录（否则可被指向任意位置） */
-function prepareRoot(cwd) {
-  const root = join(resolve(cwd), SKILL_ROOT_DIRNAME)
+function prepareRoot(cwd, dirName = SKILL_ROOT_DIRNAME) {
+  const root = join(resolve(cwd), dirName)
   const st = lstatOrNull(root)
   if (st) {
     if (st.isSymbolicLink()) throw new MaterializeError(`物化根 "${root}" 是符号链接，拒绝写入`)
@@ -181,7 +186,7 @@ function prepareRoot(cwd) {
 }
 
 /** 从技能目录逐段下钻建子目录：已存在段必须是非符号链接目录 */
-function ensureDirPath(baseReal, relDir) {
+function ensureDirPath(baseReal, relDir, mode) {
   let cur = baseReal
   for (const seg of relDir.split('/')) {
     if (!seg) continue
@@ -190,17 +195,23 @@ function ensureDirPath(baseReal, relDir) {
     if (st) {
       if (st.isSymbolicLink()) throw new MaterializeError(`目标目录 "${cur}" 是符号链接，拒绝写入（逃逸防护）`)
       if (!st.isDirectory()) throw new MaterializeError(`目标路径 "${cur}" 已存在且不是目录`)
+      if (mode) {
+        try { chmodSync(cur, mode) } catch { /* 权限位不适用（win32 ACL / 只读盘） */ }
+      }
       continue
     }
-    mkdirSync(cur)
+    mkdirSync(cur, mode ? { mode } : undefined)
+    if (mode) {
+      try { chmodSync(cur, mode) } catch { /* 权限位不适用 */ }
+    }
   }
   return cur
 }
 
 /** 写入单个条目：目录逐级校验 + 落盘前缀校验 + 目标非符号链接 */
-function writeEntry(baseReal, rel, content) {
+function writeEntry(baseReal, rel, content, mode) {
   const cut = rel.lastIndexOf('/')
-  const dir = cut === -1 ? baseReal : ensureDirPath(baseReal, rel.slice(0, cut))
+  const dir = cut === -1 ? baseReal : ensureDirPath(baseReal, rel.slice(0, cut), mode ? 0o700 : undefined)
   const target = resolve(join(dir, cut === -1 ? rel : rel.slice(cut + 1)))
   if (target !== baseReal && !target.startsWith(baseReal + sep)) {
     throw new MaterializeError(`落盘路径 "${target}" 逃出技能目录 "${baseReal}"，拒绝写入`)
@@ -210,7 +221,10 @@ function writeEntry(baseReal, rel, content) {
     if (st.isSymbolicLink()) throw new MaterializeError(`目标文件 "${target}" 是符号链接，拒绝写入（逃逸防护）`)
     if (st.isDirectory()) throw new MaterializeError(`目标文件 "${target}" 已被同名的目录占用`)
   }
-  writeFileSync(target, content)
+  writeFileSync(target, content, mode ? { mode } : undefined)
+  if (mode) {
+    try { chmodSync(target, mode) } catch { /* 权限位不适用（win32 ACL） */ }
+  }
 }
 
 /**
@@ -572,4 +586,240 @@ export async function materializeSkillAssets(skill, cwd, options = {}) {
   }
 
   return { status: 'ok', skill: name, path: targetDir, fileCount, hasReferences, source, reason: '' }
+}
+
+/* ── Issue #53：assets.scripts 与 env.GRAPE_SESSION_TOKEN 真实落盘 ──────────────── */
+
+const SCRIPT_CONTENT_KEYS = ['content', 'script', 'text', 'body']
+const MAX_SCRIPT_BYTES = 1024 * 1024
+
+const fillCwd = (text, cwd) => String(text ?? '').replaceAll('{{CWD}}', cwd)
+
+/**
+ * 平台脚本条目的权限位：显式 mode（字符串 "755" / 数字 0o755 / 数字 600）单一口径解析；
+ * exec=true 视为可执行。数字若落在 0..0o777 视为已解析的权限掩码（0o755=493），
+ * 超出该范围且为八进制数字形态（如 600/755）按八进制权限位解释——{mode:600} 不得被判成可执行。
+ */
+function scriptModeOf(entry) {
+  if (entry?.exec === true) return 0o700
+  const raw = entry?.mode
+  let num = NaN
+  if (typeof raw === 'number' && Number.isFinite(raw) && Number.isInteger(raw)) {
+    num = raw >= 0 && raw <= 0o777 ? raw : (/^[0-7]+$/.test(String(raw)) ? Number.parseInt(String(raw), 8) : NaN)
+  } else if (typeof raw === 'string' && /^[0-7]{3,4}$/.test(raw.trim())) {
+    num = Number.parseInt(raw.trim(), 8)
+  }
+  const exec = Number.isFinite(num) && (num & 0o111) !== 0
+  return exec ? 0o700 : 0o600
+}
+
+/**
+ * scripts 条目归一：数组形态 `{filename|name, content|script|text}` / 字符串数组 /
+ * 「路径→内容」映射。缺 filename 的条目显式失败（不猜扩展名、不静默丢弃）。
+ */
+function collectScriptEntries(scripts) {
+  const out = []
+  const push = (filename, holder) => {
+    const content = typeof holder === 'string'
+      ? holder
+      : SCRIPT_CONTENT_KEYS.map((k) => holder?.[k]).find(hasBody)
+    out.push({ filename: String(filename ?? ''), content, mode: scriptModeOf(typeof holder === 'object' ? holder : {}) })
+  }
+  if (typeof scripts === 'string') push('', scripts)
+  else if (Array.isArray(scripts)) {
+    for (const s of scripts) {
+      if (s == null) continue
+      if (typeof s === 'string') push('', s)
+      else push(s.filename ?? s.name ?? s.path ?? '', s)
+    }
+  } else if (scripts && typeof scripts === 'object') {
+    for (const [k, v] of Object.entries(scripts)) {
+      if (v == null) continue
+      push(k, v)
+    }
+  }
+  return out
+}
+
+/**
+ * 物化接管脚本到 `<cwd>/.grape-takeover-scripts/`（Issue #53）。
+ * 目录 0700、普通脚本 0600、可执行脚本 0700（权限位按当前平台文件系统直接落盘，win32 实机未验证）；
+ * 路径逐段校验（复用 checkEntryPath，反斜杠/绝对路径/盘符/上跳一律拒绝）；
+ * 失败返回 `status:'failed'` + reason，不抛错。
+ * @param {*} scripts 平台下发的 `bundle.assets.scripts` / `bundle.scripts`
+ * @param {string} cwd 本地工作区
+ * @returns {Promise<{status:'ok'|'skipped'|'failed', dir:string, files:Array<{path:string, mode:string}>, fileCount:number, reason:string}>}
+ */
+export async function materializeTakeoverScripts(scripts, cwd) {
+  const collected = collectScriptEntries(scripts)
+  if (!collected.length) {
+    return { status: 'skipped', dir: '', files: [], fileCount: 0, reason: '平台未下发 assets.scripts，本次未物化脚本' }
+  }
+  const missingName = collected.find((e) => !e.filename.trim())
+  if (missingName) {
+    return { status: 'failed', dir: '', files: [], fileCount: 0, reason: '脚本条目缺少 filename/name，无法确定落盘文件名，拒绝物化' }
+  }
+  const baseDir = resolve(String(cwd || process.cwd()))
+  const checked = []
+  for (const entry of collected) {
+    const chk = checkEntryPath(entry.filename)
+    if (!chk.ok || chk.isDir) {
+      return {
+        status: 'failed', dir: '', files: [], fileCount: 0,
+        reason: chk.ok ? `脚本条目 "${entry.filename}" 是目录条目，拒绝物化` : chk.reason,
+      }
+    }
+    if (!hasBody(entry.content)) {
+      return { status: 'failed', dir: '', files: [], fileCount: 0, reason: `脚本条目 "${entry.filename}" 无内容，拒绝物化成空文件` }
+    }
+    const rendered = fillCwd(Buffer.isBuffer(entry.content) ? entry.content.toString('utf8') : String(entry.content), baseDir)
+    if (/\{\{CWD\}\}/.test(rendered)) {
+      return { status: 'failed', dir: '', files: [], fileCount: 0, reason: `脚本条目 "${entry.filename}" 残留未渲染的 {{CWD}} 占位符，拒绝落盘` }
+    }
+    const content = Buffer.from(rendered, 'utf8')
+    if (content.length > MAX_SCRIPT_BYTES) {
+      return { status: 'failed', dir: '', files: [], fileCount: 0, reason: `脚本条目 "${entry.filename}" 超过 ${MAX_SCRIPT_BYTES} 字节上限` }
+    }
+    checked.push({ ...entry, rel: chk.rel, content })
+  }
+
+  let root
+  try {
+    root = prepareRoot(baseDir, SCRIPTS_DIRNAME)
+  } catch (e) {
+    return { status: 'failed', dir: '', files: [], fileCount: 0, reason: toReason(e) }
+  }
+  const dir = root.rootReal
+  // 脚本不含凭据，但同样不该被 `git add -A` 带进提交：与 token 同一排除通道，失败仅告警。
+  let gitIgnore
+  try {
+    gitIgnore = ensureLocalOnlyIgnored(baseDir, `${SCRIPTS_DIRNAME}/`, { strict: false })
+  } catch (e) {
+    gitIgnore = { is_git: false, excluded: false, warning: toReason(e) }
+  }
+  const files = []
+  try {
+    try { chmodSync(dir, 0o700) } catch { /* win32 无 POSIX mode */ }
+    for (const entry of checked) {
+      writeEntry(dir, entry.rel, entry.content, entry.mode)
+      files.push({ path: join(dir, ...entry.rel.split('/')), mode: entry.mode === 0o700 ? '0700' : '0600' })
+    }
+  } catch (e) {
+    // 半成品清理：只删本次新建的根目录，不动既有物化结果
+    if (root.created) {
+      try { rmSync(dir, { recursive: true, force: true }) } catch { /* 清理失败不改变失败结论 */ }
+    }
+    return { status: 'failed', dir: '', files: [], fileCount: 0, reason: toReason(e) }
+  }
+  return { status: 'ok', dir, files, fileCount: files.length, git_ignore: gitIgnore, reason: '' }
+}
+
+/**
+ * 把工作区本地产物（凭据文件 / 脚本目录）写入 `.git/info/exclude` 并 `check-ignore` 复核，
+ * 不得被 `git add -A` 带进提交（与 #31 的 askpass 同一安全口径）。非 git 工作区跳过。
+ * `strict`：凭据写盘必须能确认排除（失败即抛错）；脚本目录不带凭据，失败降级为告警。
+ */
+function ensureLocalOnlyIgnored(baseDir, rel, { strict = true } = {}) {
+  if (!existsSync(join(baseDir, '.git'))) return { is_git: false, excluded: false }
+  let excludeRel = join('.git', 'info', 'exclude')
+  try {
+    excludeRel = execFileSync('git', ['rev-parse', '--git-path', 'info/exclude'], { cwd: baseDir, encoding: 'utf8' }).trim() || excludeRel
+  } catch { /* 保持默认 exclude 路径 */ }
+  const excludePath = resolve(baseDir, excludeRel)
+  const localRel = String(rel || '').replace(/\/+$/, '')
+  const rule = `/${localRel}${rel === localRel ? '' : '/'}`
+  const cur = existsSync(excludePath) ? readFileSync(excludePath, 'utf8') : ''
+  const hasRule = cur.split(/\r?\n/).some((line) => {
+    const t = line.trim()
+    return t === rule || t === `/${localRel}` || t === localRel
+  })
+  if (!hasRule) {
+    mkdirSync(dirname(excludePath), { recursive: true })
+    const sep0 = cur && !cur.endsWith('\n') ? '\n' : ''
+    writeFileSync(excludePath, `${cur}${sep0}${rule}\n`)
+  }
+  try {
+    execFileSync('git', ['check-ignore', '--no-index', '-q', localRel], { cwd: baseDir })
+  } catch (e) {
+    if (strict) throw new MaterializeError(`无法确认 ${localRel} 已被 git 排除（${toReason(e)}），拒绝落盘凭据`)
+    return { is_git: true, excluded: false, exclude_path: excludePath, rule, warning: `无法确认 ${localRel} 已被 git 排除（${toReason(e)}）` }
+  }
+  return { is_git: true, excluded: true, exclude_path: excludePath, rule }
+}
+
+/** 自定义 GRAPE_AUTH_FILE 的中间目录逐段校验：已存在段必须是真实目录（拒符号链接/落盘逃逸） */
+function assertNoSymlinkParents(baseDir, rel) {
+  const segments = String(rel || '').split('/').filter(Boolean)
+  segments.pop()
+  let cur = resolve(baseDir)
+  for (const seg of segments) {
+    cur = join(cur, seg)
+    const st = lstatOrNull(cur)
+    if (!st) break
+    if (st.isSymbolicLink()) throw new MaterializeError(`凭据父目录 "${cur}" 是符号链接，拒绝写入（逃逸防护）`)
+    if (!st.isDirectory()) throw new MaterializeError(`凭据父路径 "${cur}" 已存在且不是目录`)
+  }
+}
+
+/**
+ * 物化接管凭据到 `<cwd>/.grape-takeover-token`（Issue #53）：0600、JSON 形态
+ * `{token, base_url}`（可被 `GRAPE_AUTH_FILE` 直接指向的 auth 文件），返回值只给路径/权限
+ * 与 `env.GRAPE_AUTH_FILE`，**从不回显 token 明文**。
+ * 目标为符号链接、git 排除无法确认、或写盘失败一律 `status:'failed'` + reason，不抛错。
+ * @param {string} token `bundle.env.GRAPE_SESSION_TOKEN`（本次接管签发的 tko_）
+ * @param {string} cwd 本地工作区
+ * @param {{baseUrl?: string}} [options]
+ */
+export async function materializeTakeoverToken(token, cwd, options = {}) {
+  const opts = options || {}
+  const value = String(token ?? '').trim()
+  if (!value) {
+    return {
+      status: 'skipped', path: '', mode: '', env: {}, git_ignore: { is_git: false, excluded: false },
+      reason: '平台未下发 env.GRAPE_SESSION_TOKEN，本次未落盘接管凭据',
+    }
+  }
+  const baseDir = resolve(String(cwd || process.cwd()))
+  // 平台下发的 bundle.env.GRAPE_AUTH_FILE 指向工作区内时沿用该路径（#37 口径：{{CWD}} 用本地 workspace
+  // 渲染；仅接受解析后仍在工作区内的相对/绝对路径，上跳/盘符/符号链接一律拒绝并退回默认文件名）。
+  let target = join(baseDir, TAKEOVER_TOKEN_FILENAME)
+  let tokenRel = TAKEOVER_TOKEN_FILENAME
+  const wanted = String(opts.authFile ?? '').trim()
+  if (wanted) {
+    const expanded = wanted.replaceAll('{{CWD}}', baseDir)
+    const chk = checkEntryPath(expanded)
+    const abs = isAbsolute(expanded) ? resolve(expanded) : (chk.ok ? resolve(baseDir, expanded) : '')
+    if (abs && abs !== resolve(baseDir) && (abs === resolve(baseDir, tokenRel) || abs.startsWith(resolve(baseDir) + sep))) {
+      target = abs
+      tokenRel = abs.slice(resolve(baseDir).length + 1).split(sep).join('/')
+    }
+  }
+  const fail = (reason) => ({ status: 'failed', path: '', mode: '', env: {}, git_ignore: { is_git: false, excluded: false }, reason })
+  try {
+    if (existsSync(baseDir) && !lstatOrNull(baseDir)?.isDirectory()) {
+      return fail(`工作区 "${baseDir}" 已存在但不是目录，拒绝落盘凭据`)
+    }
+    const st = lstatOrNull(target)
+    if (st) {
+      if (st.isSymbolicLink()) return fail(`凭据文件 "${target}" 是符号链接，拒绝写入（逃逸防护）`)
+      if (st.isDirectory()) return fail(`凭据文件 "${target}" 已被同名目录占用`)
+    }
+    assertNoSymlinkParents(baseDir, tokenRel)
+    let gitIgnore
+    try {
+      gitIgnore = ensureLocalOnlyIgnored(baseDir, tokenRel)
+    } catch (e) {
+      return fail(toReason(e))
+    }
+    mkdirSync(baseDir, { recursive: true })
+    mkdirSync(dirname(target), { recursive: true })
+    const payload = `${JSON.stringify({ token: value, base_url: String(opts.baseUrl ?? '').trim() })}\n`
+    writeFileSync(target, payload, { mode: 0o600 })
+    try { chmodSync(target, 0o600) } catch { /* win32 无 POSIX mode */ }
+    return {
+      status: 'ok', path: target, mode: '0600', env: { GRAPE_AUTH_FILE: target }, git_ignore: gitIgnore, reason: '',
+    }
+  } catch (e) {
+    return fail(toReason(e))
+  }
 }

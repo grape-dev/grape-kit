@@ -13,11 +13,36 @@ export function asArray(data) {
   if (data && Array.isArray(data.repos)) return data.repos
   if (data && Array.isArray(data.agents)) return data.agents
   if (data && Array.isArray(data.list)) return data.list
+  if (data && Array.isArray(data.pulls)) return data.pulls
+  if (data && Array.isArray(data.files)) return data.files
   return null
+}
+
+/**
+ * required_auth 统一渲染（Issue #53）：身份错配不是「权限不足」，也不是可重试故障——
+ * 必须给出该端点需要的凭据类与下一步，并明确「不会静默改用另一身份」。
+ */
+export function renderRequiredAuth(data) {
+  const ra = (data && data.required_auth) || {}
+  const lines = [
+    '**⚠️ required_auth：当前身份不满足该端点**',
+    '',
+    `- 端点: ${ra.endpoint || '-'}`,
+    `- 原因: ${ra.message || '缺少该端点所需的凭据'}`,
+  ]
+  if (ra.hint) lines.push(`- 下一步: ${ra.hint}`)
+  lines.push('', '_不会静默改用另一身份重试；请切换到正确凭据的会话后重试。_')
+  return lines.join('\n')
 }
 
 export function fallbackJson(data) {
   try { return '```json\n' + JSON.stringify(data, null, 2).slice(0, 8000) + '\n```' } catch { return String(data) }
+}
+
+/** 异常形态兜底：保留可排查的 JSON，但必须附下一步（AGENTS「render() 必须给出下一步动作」） */
+export function fallbackWithNext(data, nextStep) {
+  const body = fallbackJson(data)
+  return nextStep ? `${body}\n\n_下一步：${nextStep}_` : body
 }
 
 /**
@@ -264,4 +289,155 @@ export function renderGeneric(data) {
   const rows = asArray(data)
   if (rows && rows.length && typeof rows[0] === 'object') return fallbackJson(data)
   return fallbackJson(data)
+}
+
+/* ── Issue #53：PR / diff / QA 结论只读渲染 ───────────────────────── */
+
+const refOf = (b) => (typeof b === 'string' ? b : String(b?.ref ?? b?.branch ?? ''))
+
+export function renderPulls(data) {
+  const rows = asArray(data)
+  if (!rows) return fallbackWithNext(data, '用 `grape_list_pulls` 核对 owner/repo 后重试；要看已合并/已关闭 PR 请显式传 state=all。')
+  const table = mdTable(rows, [
+    { h: '#', v: (r) => r.number ?? r.iid ?? r.id ?? '' },
+    { h: '标题', v: (r) => String(r.title ?? '').slice(0, 60) },
+    { h: '状态', v: (r) => r.state ?? r.status ?? '' },
+    { h: '分支', v: (r) => `${refOf(r.head) || r.source_branch || '?'} → ${refOf(r.base) || r.target_branch || '?'}` },
+    { h: '可合', v: (r) => String(r.mergeable ?? r.merge_status ?? '-') },
+    { h: '作者', v: (r) => r.user?.login ?? r.author?.login ?? r.user?.name ?? '' },
+    { h: '更新', v: (r) => String(r.updated_at ?? r.updatedAt ?? '').slice(0, 16) },
+  ])
+  return `${table}\n\n_只读：本工具只列 PR，不建 PR、不合并。_\n\n_下一步：看单个 PR 详情/合并判读用 \`grape_get_pull\`（传 owner/repo/number）；看 diff 文件清单用 \`grape_get_pull_files\`。_`
+}
+
+export function renderPull(data) {
+  if (!data || typeof data !== 'object') return fallbackWithNext(data, '用 `grape_get_pull` 核对 owner/repo/number 后重试；接管结束后改用 `grape git-repo pulls get` 或 WebUI。')
+  const num = data.number ?? data.iid ?? data.id ?? ''
+  const lines = [`### PR #${num} ${String(data.title ?? '').slice(0, 80)}`, '']
+  lines.push(`- 状态: ${data.state ?? data.status ?? '-'} · mergeable: ${data.mergeable ?? data.merge_status ?? '-'}`)
+  lines.push(`- 分支: ${refOf(data.head) || data.source_branch || '?'} → ${refOf(data.base) || data.target_branch || '?'}`)
+  const author = data.user?.login ?? data.author?.login ?? ''
+  if (author) lines.push(`- 作者: ${author}`)
+  const url = data.html_url || data.web_url || data.url || ''
+  if (url) lines.push(`- 链接: ${url}`)
+  // 真实 payload（#61 实测）：merge_readiness = { ready, verdict, label, summary, missing, fields: {...} }；
+  // 旧/扁平形态（mergeable 在顶层）仍兼容。判据以 ready/verdict 为准，fields 只做展示。
+  const mr = data.merge_readiness
+  if (mr && typeof mr === 'object') {
+    const f = (mr.fields && typeof mr.fields === 'object') ? mr.fields : mr
+    const flag = (v) => (v === undefined || v === null || v === '' ? '-' : String(v))
+    const ready = typeof mr.ready === 'boolean' ? mr.ready : undefined
+    const verdict = String(mr.verdict ?? '').trim()
+    const head = [mr.label, verdict].filter(Boolean).join(' / ')
+    lines.push(`- 合并判读: ${head || '-'}${ready === undefined ? '' : `（ready=${ready}）`}`)
+    lines.push(`- mergeability: mergeable: ${flag(f.mergeable)} · can_merge_check: ${flag(f.can_merge_check)} · approval_reviewers_required_passed: ${flag(f.approval_reviewers_required_passed)}`)
+    if (mr.summary) lines.push(`- 依据: ${String(mr.summary).slice(0, 500)}`)
+    const missing = Array.isArray(mr.missing) ? mr.missing : []
+    if (missing.length) {
+      lines.push(`- 未满足项: ${missing.map((m) => (typeof m === 'string' ? m : (m.message || m.code || ''))).filter(Boolean).join('；')}`)
+    }
+    const warnings = Array.isArray(mr.warnings) ? mr.warnings : []
+    if (warnings.length) {
+      lines.push(`- 告警: ${warnings.map((w) => (typeof w === 'string' ? w : (w.message || w.code || ''))).filter(Boolean).join('；')}`)
+    }
+    // ready/verdict 是权威判据；缺省时退回三字段全真
+    const ok = ready !== undefined
+      ? ready === true
+      : (verdict ? /^(ready|mergeable|mergeable_state_ok)$/i.test(verdict) : (f.mergeable === true && f.can_merge_check === true && f.approval_reviewers_required_passed === true))
+    lines.push(ok ? '- 判读: 可合并（仅信息；本工具不合 PR）' : '- 判读: 不可合并（merge_readiness 未通过）')
+  }
+  const body = String(data.body ?? data.description ?? '').trim()
+  if (body) lines.push('', body.slice(0, 1500))
+  lines.push('', '_只读：本工具不评审、不合并；合并/合并状态变更走人工。_')
+  lines.push('', '_下一步：看 diff 文件清单用 `grape_get_pull_files`（传 owner/repo/number）；查 QA 结论用 `grape_get_issue_review_result`（传 issue 编号）。_')
+  return lines.join('\n')
+}
+
+const patchTextOf = (f) => {
+  const p = f?.patch
+  if (typeof p === 'string') return p
+  return String(p?.diff ?? p?.patch ?? '')
+}
+
+export function renderPullFiles(data) {
+  if (!data || typeof data !== 'object') return fallbackWithNext(data, '用 `grape_get_pull_files` 核对 owner/repo/number 后重试；全量清单改用 `grape git-repo pulls files`。')
+  const bare = Array.isArray(data)
+  const files = bare ? data : (Array.isArray(data.files) ? data.files : (asArray(data) || []))
+  // 实测（#61）：被调端点返裸数组（不带 _pagination）；若上游给了 _pagination，changed_files 才是权威总数。
+  const pg = bare ? {} : (data._pagination || {})
+  const total = Number.isFinite(pg.changed_files) ? pg.changed_files : files.length
+  const lines = ['### PR diff 文件清单', '']
+  lines.push(`- 变更文件: ${total} 个${pg.has_more ? '（服务端标记 has_more，当前页可能不全；该端点不保证 page/per_page 生效，需要全量请用 `grape git-repo pulls files` 自动翻页）' : ''}`)
+  if (!files.length) {
+    lines.push('', '_（无变更文件）_')
+  } else {
+    lines.push('', mdTable(files, [
+      { h: '文件', v: (f) => f.filename ?? f.new_path ?? f.old_path ?? f.path ?? '' },
+      { h: '状态', v: (f) => f.status ?? '' },
+      { h: '+', v: (f) => f.additions ?? f.additions_count ?? '' },
+      { h: '−', v: (f) => f.deletions ?? f.deletions_count ?? '' },
+      { h: 'diff', v: (f) => (patchTextOf(f) ? '有' : '无') },
+    ]))
+  }
+  lines.push('', '_只读：本工具只列 diff 文件清单与增删行，不修改文件、不评审。_')
+  lines.push('', '_下一步：看 PR 详情/合并判读用 `grape_get_pull`；需要 QA 结论用 `grape_get_issue_review_result`，审核动作走人工或 `grape_review_pass` / `grape_review_reject`。_')
+  return lines.join('\n')
+}
+
+export const REVIEW_VERDICTS = {
+  pass: 'passed', passed: 'passed', approved: 'passed', approve: 'passed', ok: 'passed', success: 'passed',
+  reject: 'rejected', rejected: 'rejected', failed: 'rejected', fail: 'rejected', request_changes: 'rejected',
+  pending: 'pending', pending_review: 'pending', awaiting_input: 'pending', in_progress: 'pending',
+}
+
+export const normalizeVerdict = (raw) => REVIEW_VERDICTS[String(raw ?? '').trim().toLowerCase().replace(/[\s-]+/g, '_')] || ''
+const VERDICT_LABEL = { passed: '通过', rejected: '未通过', pending: '待审', unknown: '未知' }
+
+export function verdictLabel(verdict) {
+  return VERDICT_LABEL[verdict] ?? verdict
+}
+
+/** 结论 → 下一步：passed 交人工合入、rejected 回修复重提、pending 等决定、unknown 先直读事件流（不留「只说明原因、零动作」） */
+function reviewNextStep(verdict) {
+  if (verdict === 'passed') {
+    return '结论已落库：合入/交回由人工确认（本工具不合 PR、不交回），接管中按 `review_point` 与 `handoff` 判读，交回用 `grape_takeover_finish`；需重开评审用 `grape_review_reject`（会话级 tk_）。'
+  }
+  if (verdict === 'rejected') {
+    return '未通过项按 `reason` / `evidence` 回到 coding 修复，改完重新提审并用本工具重读；本工具不打回，打回与排期走人工或 `grape_review_reject`（会话级 tk_）。'
+  }
+  if (verdict === 'pending') {
+    return '当前待审（节点可能未跑完）：等 QA 节点产出决定后用 `grape_get_issue_review_result` 重读；要看节点进度用 `grape_get_issue_events`。'
+  }
+  return '审核决定尚未产生：用 `grape_get_issue_events` 直读事件流确认是否已进入 QA 节点，或等 QA 节点产出决定后用本工具重读；两者都为空说明仍在排队，不要据此判定通过。'
+}
+
+export function renderReviewResult(data) {
+  if (!data || typeof data !== 'object') return fallbackWithNext(data, '用 `grape_get_issue_review_result` 核对 owner/repo/issue 编号后重试，或 `grape_get_issue_events` 直读事件流。')
+  const v = data.verdict || 'unknown'
+  const lines = [`### QA 审核结论 #${data.issue_number ?? ''}`, '']
+  lines.push(`- 结论: ${v}（${verdictLabel(v)}）`)
+  if (data.review_status) lines.push(`- review_status: ${data.review_status}`)
+  if (data.seq) lines.push(`- 最近决定: seq=${data.seq}${data.reviewer ? ` · ${data.reviewer}` : ''}${data.decided_at ? ` · ${data.decided_at}` : ''}`)
+  if (data.reason) lines.push(`- 原因: ${String(data.reason).slice(0, 500)}`)
+  if (data.evidence) lines.push(`- 证据: ${String(data.evidence).slice(0, 500)}`)
+  const rp = data.review_point
+  if (rp && typeof rp === 'object' && (rp.status || rp.references)) {
+    lines.push(`- review_point: ${rp.status || '-'}${rp.references ? ` · ${rp.references}` : ''}`)
+  }
+  const evs = Array.isArray(data.events) ? data.events : []
+  if (evs.length) {
+    lines.push('', `**审核事件（最近 ${evs.length} 条）**`, '')
+    lines.push(mdTable(evs, [
+      { h: 'seq', v: (e) => e.seq ?? '' },
+      { h: '事件', v: (e) => e.event_type ?? '' },
+      { h: '节点', v: (e) => e.agent_type ?? '' },
+      { h: '状态', v: (e) => e.status ?? '' },
+      { h: '摘要', v: (e) => String(e.summary ?? '').slice(0, 80) },
+    ]))
+  } else {
+    lines.push('', '_未发现审核事件（该 issue 尚未进入 QA/审核节点，或事件流未包含审核决定）。_')
+  }
+  lines.push('', '_只读：本工具只读结论，不通过/不打回。审核动作走 grape_review_pass / grape_review_reject（需会话级 tk_）。_')
+  lines.push('', `_下一步：${reviewNextStep(v)}_`)
+  return lines.join('\n')
 }

@@ -25,19 +25,22 @@ Grape-kit helps **mainstream agents** (opencode / CodeArts / WorkBuddy / dsh / o
 
 ```
 agent (MCP stdio: opencode / CodeArts / WorkBuddy / dsh…; other MCP-capable agents wire up manually)
-  → grape-kit (53 tools · native HTTP · Markdown rendering · initialize-instruction bootstrap)
+  → grape-kit (54 tools · native HTTP · Markdown rendering · initialize-instruction bootstrap)
     → grape server (pipelines / events / takeover session API; CLI only as 401 fallback)
 ```
 
-## Capabilities (53 tools)
+## Capabilities (54 tools)
 
 - **Pipeline control**: trigger (the only A2A entry) · wait_task · task status · cancel/resume with decision gates
 - **Issues & events**: list/detail/events/my-issues · create · structured hand-back templates
 - **Cloud-local collaboration** (v0.3.2+ core): **takeover sessions** atomically hand cloud nodes (e.g. coding) over to your agent — a `tko_` credential (12h) plus the full context bundle (prompt/env/workspace/skill/history) come back; your agent works locally and reports progress. Hand-back is two-phase: `request-finish` only reports completion, and after you confirm **in the conversation** the `finish` call hands back the structured result (the pipeline chain never breaks).
   - **Credential semantics**: `tko_` is repo_session-only (keep working the node / report progress, **no git credential injection**). `request-finish` works with `tko_`, but the final `finish` **requires a user-level credential (`grape_`)**; calling `finish` with `tko_` returns 403 by design. There is no UI confirm button — confirmation happens only in your chat with the agent.
   - **Skill materialization**: on takeover the platform-supplied `assets.skill` is materialized into your local workspace at `<cwd>/.grape-takeover-skills/<skill>/` (`SKILL.md` + `references/*`), and the render prints the on-disk path (`技能已物化：<path>` plus file count and whether references are included) — the takeover prompt's "skills are already materialized, read SKILL.md" stops being a promise. Both inline `files` and a `zip_url` bundle are supported (zip is extracted with Node's built-in `zlib`, zero new dependencies, store/deflate only); OBS reference-form entries (`files` entries holding only `__obs_key__`) are resolved through a short-lived signed URL in the asset or the `GET /api/skills/by-id/{id}/download` endpoint and extracted the same way — that endpoint requires a **user-level credential (`grape_`)**; `tko_`/`tk_` session credentials get 403 by design, and the failure line dispatches the next step accordingly. When neither resolves, materialization fails with the reason "the server must deliver inline/zip_url" and writes nothing (no more silent 0-byte files); entries with an explicit empty string are treated as missing content too. Older platforms send no skill bundle, so the render states "not materialized" explicitly, and a failed materialization only warns — it never invalidates the established session. Skill names go through a whitelist, entries reject path traversal / absolute paths / drive letters / symlinks, and `.skills/` is never written (the worker rmtree's that directory).
+  - **Scripts & takeover credential materialization** (Issue #53): `bundle.assets.scripts` is written to `<cwd>/.grape-takeover-scripts/` (directory 0700, plain scripts 0600, exec scripts 0700); `bundle.env.GRAPE_SESSION_TOKEN` is written to `<cwd>/.grape-takeover-token` (0600, a JSON auth file) and `GRAPE_AUTH_FILE` points at it — a clean workspace can `export GRAPE_AUTH_FILE=<path>` so child processes continue as the tko_ identity. Before writing the token the client adds `/.grape-takeover-token` to `.git/info/exclude` and verifies with `git check-ignore` (credentials never reach a commit); script/credential failures only set `status:failed` + reason and warn in the render — the established session stays valid, and the token is never echoed.
+  - **Per-endpoint credential routing** (Issue #53): `progress` / `request-finish` use tko_ (`GRAPE_SESSION_TOKEN`, or the materialized token `GRAPE_AUTH_FILE` points at), while `status` / `abort` / `finish` use the user-level `grape_`. Mismatched identities never silently fall back; they return `required_auth` (which credential class the endpoint needs plus the next step). The two server statuses keep **separate** exits: **403 → `required_auth`** (identity/capability boundary — do not retry, do not swap tokens), while **401 → `token_expired`** (that credential is itself invalid or expired: an expired `tko_` means reopen the takeover or renew the session credential, an expired user-level credential means reset the API Key — the two remedies stay on their own lines, never merged).
   - Platform requirement: weekly-11+; older platforms fall back to the legacy read-only context automatically. Full sequence: [docs/20261114-takeover-architecture.md](docs/20261114-takeover-architecture.md)
   - **Local takeover workspace override** (Issue #37): `grape_takeover_start` accepts an optional `workspace` (absolute local path). The resolution priority is `workspace` > `bundle.workspace.cwd_hint` > `process.cwd()`; skill materialization, the scripts' `{{CWD}}`, and `GRAPE_AUTH_FILE` are all resolved against the local path, and the result carries `workspace_effective`. When it differs from the cloud `cwd_hint`, the render explicitly states that the cloud path does not exist locally instead of silently substituting. `GRAPE_AUTH_FILE` is rewritten only when it carries `{{CWD}}` or lies under `cwd_hint` (the platform default `<hint>/.grape-takeover-token` is covered by the latter); custom absolute and relative paths are left untouched with a hint to verify/source. `grape_git_credential` shares the same session-root resolution: when `cwd_hint` exists locally it is the boundary (out-of-root paths are rejected), otherwise the explicit workspace is the root and the response explicitly discloses that no cloud boundary applies (`session_boundary` / `session_root_note`).
+- **Read-only review** (Issue #53): `grape_list_pulls` / `grape_get_pull` / `grape_get_pull_files` (PR list / detail / diff file list, session-scoped tk_/tko_) · `grape_get_issue_review_result` (QA verdict: verdict/reason/evidence + recent review events + review_point). All GET-only — no PR creation, review or merge; identity mismatch renders `required_auth`.
 - **Scenes & repos**: list_scenes (market / repo copies) · apply_scene (creates the repo copy, optional set-default) · set_repo_scene (repo default = which pipeline new issues take) · host_repo · sync_repos · managed/member repos · project templates · project-info
 - **Search, knowledge & skills**: search (all/event/repo/agent) · skills ×6 (list/search/detail + **upload/update/convert**: local preflight, auto ZIP with top-level dir, full server `errors`) · knowledge ×2 · dashboard
   - `grape_get_skill_detail` returns the **full** SKILL.md (the old 3000-char cut is gone); above **64KB (UTF-8 bytes)** the body is written **byte-for-byte** to a temp file and only a 2000-char preview plus an explicit `已截断，全文在 <path>` notice (with the byte count) comes back.
@@ -167,7 +170,7 @@ npx -y @grape-dev/grape-kit install --target dsh          # re-assembly after up
 npx -y @grape-dev/grape-kit uninstall --target dsh        # removes the managed block + skill copy only
 ```
 
-> dsh uses the **MCP minimal path** (all 53 tools reused unchanged). The full native Cordis plugin lives in [grape-dsh](https://gitcode.com/grape-dev/grape-dsh); the two coexist.
+> dsh uses the **MCP minimal path** (all 54 tools reused unchanged). The full native Cordis plugin lives in [grape-dsh](https://gitcode.com/grape-dev/grape-dsh); the two coexist.
 
 ### Codex CLI
 
@@ -227,7 +230,7 @@ npx -y @grape-dev/grape-kit uninstall --target trae
 openclaw plugins install clawhub:grape-kit@latest
 ```
 
-The `clawhub:` prefix is the source (matching devkit's listing form). Verify with the plugin's MCP tools list (53 tools). Marketplace page: https://clawhub.ai/grape-dev/plugins/grape-kit
+The `clawhub:` prefix is the source (matching devkit's listing form). Verify with the plugin's MCP tools list (54 tools). Marketplace page: https://clawhub.ai/grape-dev/plugins/grape-kit
 
 Alternatively, register the MCP server directly with the file-based installer (no marketplace needed):
 
@@ -296,7 +299,7 @@ Full release notes: [CHANGELOG.md](CHANGELOG.md) — 27 条发布记录（含 0.
 ## Design principles
 
 - **Trigger, observe, advance, take over — nothing more**: A2A orchestration is server-driven by default; the one client-side fallback is takeover_finish re-dispatching the scene chain's next node (e.g. coding→qa) when the platform's hand-back response carries no dispatch evidence (`handoff.seq>0` / `handoff.reason=already_dispatched`) and an event read-back confirms the next node has no `a2a_event` — and only after the hand-back itself succeeded, so a failed hand-back never pushes the next node into an un-handed-back task; `next_seq` is never treated as the dispatch pointer; a node name outside the scene chain is reported as unknown rather than rewritten; beyond that scope the platform's original hand-off behavior stands; takeovers use session primitives for atomic hand-over and hand-back
-- **Scope is the first gate**: of the 219 contract commands, the 28 session-only ones (git-repo etc.) always 403 for external tokens — excluded outright; `tko_` takeover credentials are repo_session-only and revoked on completion
+- **Scope is the first gate**: of the 219 contract commands, the 28 session-only ones (git-repo etc.) always 403 for external user-level tokens and are excluded by default; **the exception is read-only GET** — `pulls` list/detail/files are exposed with session-scoped `tk_`/`tko_` (`grape_list_pulls` / `grape_get_pull` / `grape_get_pull_files`) **only inside the takeover window**, while write/review/merge endpoints stay excluded; `tko_` takeover credentials are repo_session-only and revoked on completion, so after hand-back use `grape git-repo pulls` or the WebUI to check PRs
 - **Agent-native output**: tool responses are Markdown tables / node chains / event timelines; `wait_task` polls with stage summaries and timeout hints
 
 ## Windows notes
@@ -310,7 +313,7 @@ Full release notes: [CHANGELOG.md](CHANGELOG.md) — 27 条发布记录（含 0.
 ```bash
 npm install
 
-npm test        # 539 unit tests (fake-grape stub, no live server)
+npm test        # unit tests (fake-grape stub, no live server; count printed by the run)
 
 npm run smoke   # real stdio JSON-RPC round-trip: initialize → tools/list → tools/call
 ```

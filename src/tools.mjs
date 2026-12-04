@@ -1,10 +1,11 @@
 /**
- * 精选工具面 —— 随服务端最新契约刷新，人工筛选的 50 个工具（scope 硬门禁先行）。
+ * 精选工具面 —— 随服务端最新契约刷新，人工筛选的 54 个工具（scope 硬门禁先行）。
  *
  * 纳入原则（对齐设计文档 §11 + grape-dsh CLI-CAPABILITY-BOUNDARY / DESIGN-A-MCP）：
  * - 只触发、只观察、可推进（start/resume/cancel 属用户决策层，工具描述里强制「需用户确认」）；
  * - 不暴露 A2A 节点间交接（trigger 是唯一入口，节点流转由服务端 pipelines.json 驱动）；
- * - session_only 命令（git-repo 等 28 个）不纳入 —— 外部 grape_ token 必 403；
+ * - session_only 命令（git-repo 等 28 个）默认不纳入 —— 外部 grape_ token 必 403；
+*   例外：只读 GET 的 git-repo（list/get pulls、pull files）按会话级 tko_/tk_ 纳入，不暴露写/合 PR；
  * - 高危动作（terminate / remove / delete）不纳管，兜底走 `grape` CLI 原生命令。
  *
  * 每个工具：{ name, description, schema, buildArgs, render }
@@ -22,9 +23,8 @@ import { execFileSync } from 'node:child_process'
 import { basename, join, resolve, dirname, isAbsolute, resolve as resolvePath } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { zipDirectory } from './zip.mjs'
-import { api, apiRequest, getBaseUrl, AGENT_TYPES, normalizeTriggerAgent, GrapeApiError } from './api.mjs'
-import { materializeSkillAssets, SKILL_ROOT_DIRNAME } from './skill-materialize.mjs'
-import { materializeTakeoverPackaging } from './takeover-packaging.mjs'
+import { api, apiRequest, getBaseUrl, AGENT_TYPES, normalizeTriggerAgent, GrapeApiError, AUTH_SESSION, AUTH_USER, AUTH_ANY } from './api.mjs'
+import { materializeSkillAssets, materializeTakeoverScripts, materializeTakeoverToken, SKILL_ROOT_DIRNAME, SCRIPTS_DIRNAME, TAKEOVER_TOKEN_FILENAME } from './skill-materialize.mjs'
 import { getServerCapabilities, normalizeSkills, evaluateTakeoverGate } from './capabilities.mjs'
 
 /** kit 安装根（发布包含 skills/，Node 版接管脚本随 skill 副本分发） */
@@ -175,7 +175,7 @@ function mergeBundleEnv(bundleEnv) {
  * 调用方显式传入 workspace 且与 cwd_hint 不一致时，返回体带 `workspace_effective` / `workspace_note`，
  * 供 render 披露「云端路径在本机不存在、已改用本地路径」，不静默替换。
  */
-async function attachSkillMaterialization(json, { workspace, repo } = {}) {
+async function attachTakeoverArtifacts(json, { workspace, repo } = {}) {
   if (!json || typeof json !== 'object') return json
   const bundle = json.bundle || {}
   const explicit = String(workspace ?? '').trim()
@@ -188,25 +188,43 @@ async function attachSkillMaterialization(json, { workspace, repo } = {}) {
     }
   }
   if (json.detail) return json
+  const failShape = (e) => ({
+    status: 'failed',
+    skill: '',
+    path: '',
+    fileCount: 0,
+    hasReferences: false,
+    source: '',
+    reason: e && e.message ? e.message : String(e),
+  })
   try {
     // Issue #39：repo 上下文只喂引用形态的下载端点（repo scope 技能过滤；官方/个人技能自动忽略）；
     // env 走 mergeBundleEnv——bundle.env 不得遮蔽用户级凭据/baseUrl（QA 复审）
     json.skillMaterialization = await materializeSkillAssets(bundle.assets?.skill, cwd, { env: mergeBundleEnv(bundle.env), repo })
   } catch (e) {
-    json.skillMaterialization = {
-      status: 'failed',
-      skill: '',
-      path: '',
-      fileCount: 0,
-      hasReferences: false,
-      source: '',
+    json.skillMaterialization = failShape(e)
+  }
+  // Issue #53：脚本与接管凭据同样落盘；各自失败只告警，不作废已建立会话。
+  // 凭据只认本次接管 bundle.env.GRAPE_SESSION_TOKEN（绝不把宿主自身 token 写进工作区）。
+  try {
+    json.scriptsMaterialization = await materializeTakeoverScripts(bundle.assets?.scripts ?? bundle.scripts, cwd)
+  } catch (e) {
+    json.scriptsMaterialization = { status: 'failed', dir: '', files: [], fileCount: 0, reason: e && e.message ? e.message : String(e) }
+  }
+  try {
+    json.tokenMaterialization = await materializeTakeoverToken((bundle.env || {}).GRAPE_SESSION_TOKEN, cwd, {
+      baseUrl: getBaseUrl(),
+      authFile: (bundle.env || {}).GRAPE_AUTH_FILE,
+    })
+  } catch (e) {
+    json.tokenMaterialization = {
+      status: 'failed', path: '', mode: '', env: {}, git_ignore: { is_git: false, excluded: false },
       reason: e && e.message ? e.message : String(e),
     }
   }
-  try {
-    json.takeoverPackaging = materializeTakeoverPackaging(bundle, cwd)
-  } catch (e) {
-    json.takeoverPackaging = { root: cwd, script_files: [], token_file: '', warnings: [`packaging_failed:${e.message || e}`] }
+  if (json.tokenMaterialization.status === 'ok') {
+    // GRAPE_AUTH_FILE 显式回填到返回的 bundle.env：渲染可见，子进程可继承
+    json.bundle = { ...bundle, env: { ...(bundle.env || {}), ...json.tokenMaterialization.env } }
   }
   return json
 }
@@ -991,6 +1009,97 @@ function invalidReviewArg(message, hint) {
   return new GrapeApiError(message, { status: 400, hint })
 }
 
+/**
+ * Issue #53：takeover 端点的 required_auth 兜底——身份错配不抛裸 401/403，
+ * 而是返回可渲染结构（renderRequiredAuth）。其余错误照常上抛，不吞错。
+ */
+function requiredAuthOrThrow(e, endpoint) {
+  if (e instanceof GrapeApiError && e.code === 'required_auth') {
+    return { required_auth: { code: 'required_auth', endpoint, message: e.message, hint: e.hint || '' } }
+  }
+  throw e
+}
+
+/* ── Issue #53：QA 审核结论派生（只读；事件流 + review_point 两个事实源） ── */
+
+/** verdict 别名单源在 render.mjs（展示层也用它），此处只做只读引用，禁止再复制一份。 */
+const normalizeVerdict = R.normalizeVerdict
+
+/** 事件的结构化交回可能是对象、JSON 字符串或缺失（不猜，缺失即空对象） */
+function structuredOf(event) {
+  const raw = event?.structured_output ?? event?.structuredOutput ?? event?.result
+  if (raw === undefined || raw === null || raw === '') return {}
+  if (typeof raw === 'object' && !Array.isArray(raw)) return raw
+  try {
+    const parsed = JSON.parse(String(raw))
+    return parsed && typeof parsed === 'object' ? parsed : {}
+  } catch { return {} }
+}
+
+/** 决定事件类型判定：review_pass / reviewed / approved 等变体与 verdictOfEvent 共用同一口径 */
+function reviewTypeVerdict(type) {
+  const t = String(type ?? '').trim().toLowerCase()
+  if (!/^review[._-]/.test(t)) return ''
+  if (/(?:reject|fail)/.test(t)) return 'rejected'
+  if (/(?:pass|approve)/.test(t)) return 'passed'
+  return ''
+}
+
+/**
+ * 决定事件与结论的单一口径：结构化交回含 decision/verdict，或事件类型为 review_* 变体。
+ * a2a_event 派发/进行中（`A2A: → qa`）与仅有 status 字段的节点事件都不是审核决定——
+ * 即便 agent_type=qa 也不得纳入（入选用与取值必须同一判据，不留不可达分支）。
+ */
+function decideVerdict(event) {
+  const so = structuredOf(event)
+  const byField = normalizeVerdict(so.decision ?? so.verdict)
+  if (byField) return byField
+  return reviewTypeVerdict(event?.event_type ?? event?.type) || 'unknown'
+}
+
+/** 是否审核决定事件：直接复用 decideVerdict，避免「入选」与「取值」两套字段集漂移 */
+function isReviewDecisionEvent(event) {
+  return decideVerdict(event) !== 'unknown'
+}
+
+/**
+ * 读 QA 结论：`GET /api/issues/{o}/{r}/{n}/events`（含 structured_output）+
+ * `GET /api/issues/{o}/{r}/{n}`（review_point / pipeline.review_status）。
+ * 两个端点在只读场景下用 AUTH_ANY（用户级优先、缺失退会话级）——都是 GET，无写副作用。
+ */
+async function deriveReviewResult(owner, repo, number) {
+  const [detail, eventsPayload] = await Promise.all([
+    api.issueDetail(owner, repo, number, { auth: AUTH_ANY }),
+    api.issueEvents(owner, repo, number, { auth: AUTH_ANY }),
+  ])
+  const events = Array.isArray(eventsPayload) ? eventsPayload : (eventsPayload?.events || [])
+  const reviewEvents = events.filter(isReviewDecisionEvent)
+  const last = reviewEvents[reviewEvents.length - 1]
+  const so = last ? structuredOf(last) : {}
+  const reviewPoint = detail?.review_point ?? null
+  const reviewStatus = String(detail?.pipeline?.review_status ?? reviewPoint?.status ?? '')
+  // 只有决定事件才派生 verdict；review_status 仅作独立字段，不能把派发/进行中状态当结论。
+  const verdict = last ? decideVerdict(last) : 'unknown'
+  return {
+    issue_number: Number(number),
+    verdict,
+    review_status: reviewStatus,
+    review_point: reviewPoint,
+    seq: last?.seq ?? 0,
+    reviewer: last?.agent_type ?? '',
+    decided_at: String(last?.completed_at ?? last?.created_at ?? '').slice(0, 32),
+    reason: String(so.reason ?? so.comment ?? last?.summary ?? ''),
+    evidence: String(so.evidence ?? so.references ?? ''),
+    events: reviewEvents.slice(-10).map((e) => ({
+      seq: e.seq ?? '',
+      event_type: e.event_type ?? e.type ?? '',
+      agent_type: e.agent_type ?? e.agent ?? '',
+      status: e.status ?? '',
+      summary: String(e.summary ?? ''),
+    })),
+  }
+}
+
 /** review.decide 请求体单源：旧 comment 作为 evidence/reason 别名，字段与 _ReviewPassBody/_ReviewRejectBody 对齐。 */
 function reviewPassBody(a) {
   const target = a.target ?? 'processing'
@@ -1409,60 +1518,6 @@ export const TOOLS = [
     },
     async native(a) { return api.myIssues(a.status) },
     render: R.renderIssues,
-  },
-  {
-    name: 'grape_list_pulls',
-    description: '列出仓库 PR（只读）：状态、head/base、mergeable。用于接管前确认云端是否已开 PR。',
-    schema: {
-      type: 'object',
-      properties: { owner: str('owner'), repo: str('repo'), state: str('open/closed/all（默认 open）') },
-      required: ['owner', 'repo'],
-    },
-    buildArgs(a) { return ['git-repo', 'pulls', 'list', '--owner', a.owner, '--repo', a.repo, '--state', a.state || 'open'] },
-    async native(a) { return api.pullsList(a.owner, a.repo, a.state || 'open') },
-    render(json) {
-      const rows = Array.isArray(json) ? json : (json?.pulls || json?.items || [])
-      if (!rows.length) return '没有 PR。'
-      return R.mdTable(rows, [
-        { h: '#', v: (r) => r.number ?? r.iid ?? '' },
-        { h: '标题', v: (r) => String(r.title ?? '').slice(0, 60) },
-        { h: 'head → base', v: (r) => `${r.head?.ref ?? r.source_branch ?? '-'} → ${r.base?.ref ?? r.target_branch ?? '-'}` },
-        { h: '状态', v: (r) => r.state ?? '' },
-        { h: 'mergeable', v: (r) => String(r.mergeable ?? r.merge_status ?? '-') },
-      ])
-    },
-  },
-  {
-    name: 'grape_get_pull',
-    description: '读取单个 PR 的详情与 merge readiness（只读，不合并）。',
-    schema: { type: 'object', properties: OWNER_REPO_NUM, required: ['owner', 'repo', 'number'] },
-    buildArgs(a) { return ['git-repo', 'pulls', 'get', '--owner', a.owner, '--repo', a.repo, '--number', String(a.number)] },
-    async native(a) { return api.pullGet(a.owner, a.repo, a.number) },
-    render(json) {
-      if (!json || typeof json !== 'object') return R.fallbackJson(json)
-      const lines = [`### PR #${json.number ?? '-'}`, '', `- 标题: ${json.title ?? '-'}`]
-      lines.push(`- head → base: ${json.head?.ref ?? '-'} → ${json.base?.ref ?? '-'}`)
-      lines.push(`- 状态: ${json.state ?? '-'} · mergeable: ${json.mergeable ?? json.merge_status ?? '-'}`)
-      if (json.body) lines.push('', String(json.body).slice(0, 3000))
-      return lines.join('\n')
-    },
-  },
-  {
-    name: 'grape_get_pull_files',
-    description: '列出 PR 改动文件与增删行数（只读）。用于评审与 QA 证据。',
-    schema: { type: 'object', properties: OWNER_REPO_NUM, required: ['owner', 'repo', 'number'] },
-    buildArgs(a) { return ['git-repo', 'pulls', 'files', '--owner', a.owner, '--repo', a.repo, '--number', String(a.number)] },
-    async native(a) { return api.pullFiles(a.owner, a.repo, a.number) },
-    render(json) {
-      const rows = Array.isArray(json) ? json : (json?.files || json?.items || [])
-      if (!rows.length) return '没有改动文件。'
-      return R.mdTable(rows, [
-        { h: '文件', v: (r) => r.filename ?? r.new_path ?? r.path ?? '' },
-        { h: '+', v: (r) => r.additions ?? r.additions_count ?? '' },
-        { h: '-', v: (r) => r.deletions ?? r.deletions_count ?? '' },
-        { h: '状态', v: (r) => r.status ?? '' },
-      ])
-    },
   },
   {
     name: 'grape_get_issue_detail',
@@ -2221,6 +2276,9 @@ export const TOOLS = [
       '或用 grape_takeover_abort 让渡回流水线（当前节点重新派发，链不断）。' +
       '⚠️ push 能力边界：tko_ 仅 repo_session 能力，**不含 git 凭据注入**；洁净机器用 `grape_git_credential` 以 tko_ 换一次性本仓券（600s → GIT_ASKPASS 0700）后 push，PR 用 `grape_create_pull`。' +
       `接管同时把平台下发的 bundle.assets.skill 物化到本地工作区 <cwd>/${SKILL_ROOT_DIRNAME}/<skill>/（SKILL.md + references/），渲染给出落盘路径；旧平台未下发技能包时显式提示未物化。` +
+      `bundle.assets.scripts 物化到 <cwd>/${SCRIPTS_DIRNAME}/（目录 0700、普通脚本 0600、exec 脚本 0700）；` +
+      `bundle.env.GRAPE_SESSION_TOKEN 物化到 <cwd>/${TAKEOVER_TOKEN_FILENAME}（0600，JSON auth 文件）并把 \`GRAPE_AUTH_FILE\` 指向它（工作区内先写 .git/info/exclude 并 check-ignore 复核，凭据不进提交）。` +
+      `脚本/凭据物化失败只置 status:failed + reason 并告警，不作废已建立的接管会话；渲染不回显 token 明文。` +
       '⚠️ 引用形态（Issue #39）：`files` 条目只持 `__obs_key__`（无 content/text/data/body）时，客户端先按资产内短签 URL / 契约端点 `GET /api/skills/by-id/{id}/download` 拉 zip 物化；拉不到即 `failed`，渲染行按失败类别给下一步。失败两类：端点 401/403 属凭据缺口——该端点 scope=user_only，接管凭据（tko_/tk_）不可用，换用户级 grape_ 凭据环境或让服务端转 inline/zip_url；其余（缺 skill_id/短签、条目缺正文、混合形态）属平台下发格式问题——找平台改下发，重试客户端无用。两路都解析不出即 `failed`，盘上零副作用，不再静默落 0 字节空文件。' +
       '本地接管（服务端在别的机器/云端跑）时务必传 `workspace`=本机绝对路径：解析优先级 `workspace` > `bundle.workspace.cwd_hint` > `process.cwd()`，' +
       '物化目录、脚本 `{{CWD}}`、`GRAPE_AUTH_FILE` 一律以解析出的本地路径为准；与 cwd_hint 不一致时渲染显式披露「云端路径在本机不存在，已改用本地路径」，不静默替换。' +
@@ -2263,7 +2321,7 @@ export const TOOLS = [
       const gate = evaluateTakeoverGate(skills, caps)
       if (!gate.allowed) return gate.payload
       const r = await api.takeoverStart(a.owner, a.repo, a.number, a.agent_type)
-      const out = await attachSkillMaterialization(r && typeof r === 'object' ? r : { result: r }, { workspace: a.workspace, repo: `${a.owner}/${a.repo}` })
+      const out = await attachTakeoverArtifacts(r && typeof r === 'object' ? r : { result: r }, { workspace: a.workspace, repo: `${a.owner}/${a.repo}` })
       // 判据可追溯：render 需要 version + capabilities + source + handshake_at
       return {
         ...out,
@@ -2329,12 +2387,32 @@ export const TOOLS = [
           lines.push(`- 下一步：${skillMaterializeNextStep(sm.reason)}`)
         }
       }
-      const tp = json.takeoverPackaging
-      if (tp && typeof tp === 'object') {
-        lines.push('', '**接管资产落盘**', '')
-        if (tp.script_files?.length) lines.push(`- 脚本: ${tp.script_files.length} 个 → .grape-takeover/`)
-        if (tp.token_file) lines.push(`- tko_ 凭据: ${tp.token_file}（0600，仅本次会话）`)
-        for (const w of tp.warnings || []) lines.push(`- ⚠️ ${w}`)
+      // Issue #53：脚本与接管凭据落盘结果（native 后置写入；无字段时保持既有渲染）
+      const scm = json.scriptsMaterialization
+      if (scm && typeof scm === 'object' && scm.status !== 'skipped') {
+        lines.push('', '**接管脚本物化（本地工作区）**', '')
+        if (scm.status === 'ok') {
+          lines.push(`- 脚本: ${scm.fileCount} 个 · 目录 ${scm.dir}`)
+          for (const f of (scm.files || []).slice(0, 20)) lines.push(`  - ${f.path}（${f.mode}）`)
+          const sgi = scm.git_ignore
+          if (sgi && sgi.is_git) lines.push(`- git 排除: \`${sgi.rule || `/${SCRIPTS_DIRNAME}/`}\` ${sgi.excluded ? '已写入并 check-ignore 复核通过' : '未能确认（告警）'}（脚本不随 git add -A 进提交）`)
+          lines.push('', '_脚本已落盘可直接执行；路径占位符（{{CWD}}）已在写盘前替换为本地 workspace。_')
+        } else {
+          lines.push(`- ⚠️ 脚本未能物化：${scm.reason || '未知原因'}（接管会话不受影响）`)
+          lines.push('- 下一步：按失败原因修正下发脚本（filename/路径/正文）后重开接管；平台内联脚本渲染仍可用于手工执行。')
+        }
+      }
+      const tk = json.tokenMaterialization
+      if (tk && typeof tk === 'object' && tk.status !== 'skipped') {
+        if (tk.status === 'ok') {
+          lines.push('', '**接管凭据落盘**', '')
+          lines.push(`- 接管凭据已落盘: ${tk.path}（权限 ${tk.mode}，GRAPE_AUTH_FILE 已指向该文件）`)
+          lines.push('- 用法：`export GRAPE_AUTH_FILE=' + tk.path + '`（子进程/后续会话按该文件读取 tko_；token 明文不在此处回显）。')
+          const gi = tk.git_ignore
+          if (gi && gi.is_git) lines.push(`- git 排除: \`${gi.rule || `/${TAKEOVER_TOKEN_FILENAME}`}\` 已写入 \`${gi.exclude_path}\` 并 check-ignore 复核通过（不得提交）`)
+        } else {
+          lines.push('', `- ⚠️ 接管凭据未能落盘：${tk.reason || '未知原因'}（接管会话仍有效；本次仍可用 env.GRAPE_SESSION_TOKEN 继续）`)
+        }
       }
       if (sid) {
         const scriptDir = `${KIT_ROOT}/skills/grape-remote/scripts/takeover`
@@ -2387,12 +2465,17 @@ export const TOOLS = [
       },
     },
     async native(a) {
-      if (a.session_id) return api.takeoverGet(a.session_id, a.renew)
-      if (!a.owner || !a.repo) throw new Error('需要 session_id，或 owner+repo 用于列表')
-      return api.takeoverList(a.owner, a.repo, a.number)
+      try {
+        if (a.session_id) return await api.takeoverGet(a.session_id, a.renew)
+        if (!a.owner || !a.repo) throw new Error('需要 session_id，或 owner+repo 用于列表')
+        return await api.takeoverList(a.owner, a.repo, a.number)
+      } catch (e) {
+        return requiredAuthOrThrow(e, 'status')
+      }
     },
     render(json) {
       if (!json || typeof json !== 'object') return R.fallbackJson(json)
+      if (json.required_auth) return R.renderRequiredAuth(json)
       const sess = json.session || json
       if (Array.isArray(json.sessions) || Array.isArray(json)) {
         const rows = (json.sessions || json).map((r) => r.session || r)
@@ -2456,10 +2539,15 @@ export const TOOLS = [
       required: ['session_id'],
     },
     async native(a) {
-      if (a.client_session) await api.takeoverAttach(a.session_id, a.client_session).catch(() => {})
-      return api.takeoverProgress(a.session_id, a.messages || (a.summary ? [a.summary] : []), a.summary || '')
+      try {
+        if (a.client_session) await api.takeoverAttach(a.session_id, a.client_session).catch(() => {})
+        return await api.takeoverProgress(a.session_id, a.messages || (a.summary ? [a.summary] : []), a.summary || '')
+      } catch (e) {
+        return requiredAuthOrThrow(e, 'progress')
+      }
     },
     render(json) {
+      if (json && typeof json === 'object' && json.required_auth) return R.renderRequiredAuth(json)
       return json && typeof json === 'object' && !json.detail
         ? `进度已回报${json.written != null ? `（written=${json.written}）` : ''}`
         : R.fallbackJson(json)
@@ -2530,7 +2618,7 @@ export const TOOLS = [
       const needsSession = !declared || (!workspaceArg && !ASKPASS_REGISTRY.has(String(a.session_id)))
       let session = null
       if (needsSession) {
-        try { session = await api.takeoverGet(a.session_id) } catch { /* 会话不可读：无法证明 coding 时按未声明处理（保持既有行为） */ }
+        try { session = await api.takeoverGet(a.session_id, false, { auth: AUTH_ANY }) } catch { /* 会话不可读：无法证明 coding 时按未声明处理（保持既有行为） */ }
       }
       const sessionAgent = asAgentType((session?.session ?? session ?? {}).agent_type)
       const effective = declared || sessionAgent
@@ -2543,7 +2631,8 @@ export const TOOLS = [
       if (evidence.pr) evidenceArtifacts.push(`PR: ${evidence.pr}`)
       if (evidenceArtifacts.length) payload.artifacts = [...payload.artifacts, ...evidenceArtifacts]
       if (a.request_only) {
-        const json = await api.takeoverRequestFinish(a.session_id, payload)
+        let json
+        try { json = await api.takeoverRequestFinish(a.session_id, payload) } catch (e) { return requiredAuthOrThrow(e, 'request-finish') }
         const base = json && typeof json === 'object' ? json : { raw: json }
         return {
           ...base,
@@ -2565,7 +2654,9 @@ export const TOOLS = [
       // 正式交回后不再需要 askpass：registry（本进程）+ 显式 workspace；都没有时用会话工作区兜底（跨进程重启）
       const cleanupWs = workspaceArg || sessionWorkspaceOf(session)
       const askpassCleanup = cleanupAskpassFor(a.session_id, cleanupWs)
-      const json = await api.takeoverFinish(a.session_id, { ...payload, outcome: 'completed', handoff: 'a2a' })
+      let json
+      // 正式交回必须用户级凭据（tko_ 会 403）：身份错配走 required_auth，不静默改用 tko_
+      try { json = await api.takeoverFinish(a.session_id, { ...payload, outcome: 'completed', handoff: 'a2a' }) } catch (e) { return requiredAuthOrThrow(e, 'finish') }
       const out = await ensureNextNodeDispatched(json, a)
       const base = out && typeof out === 'object' ? out : { raw: out }
       return {
@@ -2576,6 +2667,7 @@ export const TOOLS = [
     },
     render(json) {
       if (!json || typeof json !== 'object') return R.fallbackJson(json)
+      if (json.required_auth) return R.renderRequiredAuth(json)
       if (json.detail) return `交回失败：${typeof json.detail === 'string' ? json.detail : JSON.stringify(json.detail)}`
       const lines = []
       const isRequestOnly = json.changed === undefined && !json.event_status && !json.next_agent
@@ -2684,12 +2776,15 @@ export const TOOLS = [
     async native(a) {
       // 让渡后本地不再需要凭据：清理本次进程为该 session 写出的 askpass
       const askpassCleanup = cleanupAskpassFor(a.session_id, a.workspace)
-      const json = await api.takeoverAbort(a.session_id, a.redispatch !== false, a.reason || '')
+      let json
+      // 让渡是用户决策层动作：需用户级凭据（abort 与 finish 同一角色）
+      try { json = await api.takeoverAbort(a.session_id, a.redispatch !== false, a.reason || '') } catch (e) { return requiredAuthOrThrow(e, 'abort') }
       const base = json && typeof json === 'object' ? json : { raw: json }
       return { ...base, ...(askpassCleanup.length ? { askpass_cleanup: askpassCleanup } : {}) }
     },
     render(json) {
       if (!json || typeof json !== 'object') return R.fallbackJson(json)
+      if (json.required_auth) return R.renderRequiredAuth(json)
       if (json.detail) return `让渡失败：${typeof json.detail === 'string' ? json.detail : JSON.stringify(json.detail)}`
       const lines = ['### 接管已让渡回流水线', '']
       if (json.redispatched === false) {
@@ -2746,7 +2841,7 @@ export const TOOLS = [
       // ① 会话绑定校验（本仓 + 工作区边界）：拿不到会话就不换券，杜绝「非本仓/越界」静默通过
       let session
       try {
-        session = await A.takeoverGet(a.session_id)
+        session = await A.takeoverGet(a.session_id, false, { auth: AUTH_SESSION })
       } catch (e) {
         const needsSessionToken = e instanceof GrapeApiError && (e.status === 401 || e.status === 403)
         throw new GrapeApiError(`无法校验接管会话 ${a.session_id}：${e?.message || e}`, {
@@ -2952,6 +3047,124 @@ export const TOOLS = [
       if (url) lines.push(`- 链接: ${url}`)
       lines.push('', '_交回前把 PR 编号与 commit sha 传给 grape_takeover_finish（coding 缺项会被拒绝）；本工具不评审、不合并。_')
       return lines.join('\n')
+    },
+  },
+
+  /* ── Issue #53：PR / diff / QA 结论只读工具（明确不扩大写 PR / 合 PR 能力） ── */
+  {
+    name: 'grape_list_pulls',
+    description:
+      '只读：列仓库 PR（编号/标题/状态/分支/作者/更新时间），接管会话内确认 PR 是否存在、是否已合并时用。' +
+      '不要用它建 PR（那是 grape_create_pull）或合并 PR（客户端无合并能力，走人工/WebUI）。' +
+      '端点 GET /api/git-repo/{owner}/{repo}/pulls，scope=session（tk_/tko_）；仅在接管窗口可用——finish/abort 后 tko_ 已吊销，' +
+      '事后核对 PR 请改用 `grape git-repo pulls`（列表/详情/files）或 WebUI。用户级 grape_ 会 403，渲染为 required_auth，不要换 token 重试。' +
+      '判据：列表中出现目标编号即「PR 存在」；默认 state=open（未合 PR），要看已合并/已关闭请显式传 state=all。',
+    schema: {
+      type: 'object',
+      properties: {
+        owner: str('owner'),
+        repo: str('repo'),
+        state: str('PR 状态过滤：open / closed / merged / all（默认 open）'),
+        page: num('页码（默认 1）'),
+        per_page: num('每页条数（默认服务端分页）'),
+      },
+      required: ['owner', 'repo'],
+    },
+    async native(a) {
+      assertRepoSeg(a.owner, a.repo)
+      try {
+        return await api.listPulls(a.owner, a.repo, {
+          state: a.state || 'open',
+          ...(a.page ? { page: a.page } : {}),
+          ...(a.per_page ? { per_page: a.per_page } : {}),
+        })
+      } catch (e) {
+        return requiredAuthOrThrow(e, 'list_pulls')
+      }
+    },
+    render(json) {
+      if (json && typeof json === 'object' && json.required_auth) return R.renderRequiredAuth(json)
+      return R.renderPulls(json)
+    },
+  },
+  {
+    name: 'grape_get_pull',
+    description:
+      '只读：读单个 PR 详情（状态/分支/链接/合并就绪度 merge_readiness），接管会话内核查 PR 是否已创建、是否可合、合并被哪一条件挡住时用。' +
+      '不要用它评审、批准或合并 PR——本工具只 GET。端点 GET /api/git-repo/{owner}/{repo}/pulls/{number}，scope=session（tk_/tko_）；' +
+      '仅在接管窗口可用——finish/abort 后 tko_ 已吊销，事后核对 PR 请改用 `grape git-repo pulls get` 或 WebUI。' +
+      '用户级 grape_ 403 时渲染 required_auth，不要换 token。判据：number 与 html_url 一致即 PR 存在；合并就绪度以 merge_readiness.ready / verdict 为准（fields 内 mergeable / can_merge_check / approval_reviewers_required_passed 仅作展示），ready=true 或 verdict 为可合状态才可合（仅信息）。',
+    schema: {
+      type: 'object',
+      properties: { owner: str('owner'), repo: str('repo'), number: num('PR 编号') },
+      required: ['owner', 'repo', 'number'],
+    },
+    async native(a) {
+      assertRepoSeg(a.owner, a.repo)
+      try {
+        return await api.getPull(a.owner, a.repo, a.number)
+      } catch (e) {
+        return requiredAuthOrThrow(e, 'get_pull')
+      }
+    },
+    render(json) {
+      if (json && typeof json === 'object' && json.required_auth) return R.renderRequiredAuth(json)
+      return R.renderPull(json)
+    },
+  },
+  {
+    name: 'grape_get_pull_files',
+    description:
+      '只读：列 PR diff 的文件清单（文件名/状态/增删行/是否含 diff 内容），接管会话内审查改动面、核对是否漏改文件时用。' +
+      '不要用它改文件、评审或合并；本工具只 GET。端点 GET /api/git-repo/{owner}/{repo}/pulls/{number}/files，scope=session（tk_/tko_）；' +
+      '仅在接管窗口可用——finish/abort 后 tko_ 已吊销，事后核对 diff 请改用 `grape git-repo pulls files` 或 WebUI。' +
+      '该端点一次性返回全部改动文件、不提供分页参数；仅当响应自带 _pagination 时以 changed_files 为权威总数并标注 has_more。' +
+      '需要严格分页的全量清单时改用 `grape git-repo pulls files`（CLI 自动翻页并返回 _pagination）。403 渲染 required_auth，不换 token。',
+    schema: {
+      type: 'object',
+      properties: {
+        owner: str('owner'),
+        repo: str('repo'),
+        number: num('PR 编号'),
+      },
+      required: ['owner', 'repo', 'number'],
+    },
+    async native(a) {
+      assertRepoSeg(a.owner, a.repo)
+      try {
+        return await api.pullFiles(a.owner, a.repo, a.number)
+      } catch (e) {
+        return requiredAuthOrThrow(e, 'get_pull_files')
+      }
+    },
+    render(json) {
+      if (json && typeof json === 'object' && json.required_auth) return R.renderRequiredAuth(json)
+      return R.renderPullFiles(json)
+    },
+  },
+  {
+    name: 'grape_get_issue_review_result',
+    description:
+      '只读：读 issue 的 QA/审核结论（verdict/reason/evidence + 最近审核事件 + review_point），判断 QA 通过、打回原因、待审状态时用。' +
+      '不要用它代替审核动作——通过/打回走 grape_review_pass / grape_review_reject（写端点、需会话级 tk_）。' +
+      '数据源：GET /api/issues/{owner}/{repo}/{number}/events（含 structured_output）与 GET /api/issues/{owner}/{repo}/{number}（review_point/pipeline.review_status）；均为 GET，无副作用。' +
+      '判据：verdict 由结构化 decision/verdict 派生，事件类型兜底；无审核事件时标 unknown 并显式提示「未发现审核事件」，不臆测通过。',
+    schema: {
+      type: 'object',
+      properties: { owner: str('owner'), repo: str('repo'), number: num('issue 编号') },
+      required: ['owner', 'repo', 'number'],
+    },
+    async native(a) {
+      assertRepoSeg(a.owner, a.repo)
+      try {
+        return await deriveReviewResult(a.owner, a.repo, a.number)
+      } catch (e) {
+        return requiredAuthOrThrow(e, 'get_issue_review_result')
+      }
+    },
+    render(json) {
+      if (json && typeof json === 'object' && json.required_auth) return R.renderRequiredAuth(json)
+      return R.renderReviewResult(json)
     },
   },
 
