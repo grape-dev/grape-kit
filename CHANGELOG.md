@@ -6,6 +6,10 @@
 
 ## Unreleased
 
+## 0.5.3-next.2 (2026-12-04)
+
+> **npm next 通道候选版**：以 `npm publish --tag next` 发布——latest 仍指 0.5.2。载荷为 0.5.3-next.1 之上的 WorkBuddy 端云接管产物落盘（skill / scripts / token）、按端点分流 tko_ 与用户级凭据、4 个 PR·diff·QA 只读工具（工具面 50→54，即 !61 合入的完整实现），以及 POSIX GIT_ASKPASS 可执行位修复（#31）；转正 0.5.3 stable 另批。
+
 ### Added
 
 - **接管产物真实落盘（#53，工具面 50→54）**：`grape_takeover_start` 现在把接管包里的三类产物真正写进运行工作区——`bundle.assets.skill`（inline / zip / OBS `zip_url`）→ `<cwd>/.grape-takeover-skills/<skill>/`（含 `references/`）；`bundle.assets.scripts` → `<cwd>/.grape-takeover-scripts/`（目录 0700、普通脚本 0600、exec 脚本 0700）；`bundle.env.GRAPE_SESSION_TOKEN` → `<cwd>/.grape-takeover-token`（0600，JSON `{token, base_url}` auth 文件）并把 `GRAPE_AUTH_FILE` 回填到返回的 `bundle.env`，干净工作区可直接 `export GRAPE_AUTH_FILE=<path>` 让子进程以 tko_ 身份继续。token 写盘前先向 `.git/info/exclude` 写入 `/.grape-takeover-token` 并 `git check-ignore --no-index` 复核（凭据不进提交，非 git 工作区跳过）；三类物化各自独立，失败只置 `status:'failed'` + `reason` 并在渲染中告警，不作废已建立的接管会话，渲染全程不回显 token 明文。脚本/条目路径复用既有安全写入（技能名白名单、逐段路径校验、拒符号链接、0700/0600 权限）。
@@ -25,6 +29,10 @@
 - **Windows 路径用例披露（#53 复审）**：`materializeTakeoverScripts` 不再接收 `platform` 形参（没有 win32 分支就不保留该参数，「有参数无分支」的伪契约删除），权限位按当前平台文件系统直接落盘；Windows 落盘路径**未实机验证**；用例名与本节明确披露（POSIX 实机 + 路径穿越用例，win32 不做文件系统断言）。
 - **401/403 口径与换券归类对齐实现（#53 第 6 轮复审）**：README 双语把「服务端 401/403 归到同一出口」改为两路分列——**403 → `required_auth`**（身份/能力边界，不重试、不换 token）、**401 → `token_expired`**（`tko_` 过期重开接管/续期，用户级凭据过期重置 API Key，两段互斥指引不合并），与 `src/api.mjs` 的 `AUTH_*` 分流及架构文档 §3.5 同口径。`INSTRUCTIONS` 把 `grape_git_credential` 从「session-only 只读 GET」列表拆出，单列「换券（有本地写盘副作用，需会话级 tk_/tko_）」——该工具换一次性本仓券并写 `.grape/git-askpass.sh`/`.cmd` 与 `.git/info/exclude`，与 CONTRIBUTING §6「例外只读 GET 端点必须无副作用」一致；403 边界随之由三类改为四类。新增 2 个用例（`docs-sync` README 双语 401/403 分列、`server` 换券不并入只读 GET），单测 601→603。
 - **第 7 轮复审收口（#53）**：`renderReviewResult` 补 `_下一步：_`（此前四个只读 render 里只有它缺）——`passed` 指向人工确认合入/交回（本工具不合 PR）、`rejected` 指向回 coding 修复后重提、`pending` 等 QA 决定、`verdict=unknown` 不再是「只说明原因、零动作」，改为用 `grape_get_issue_events` 直读事件流或等 QA 节点产出决定后重读；README 双语去掉写死的单测数（改为「以 `npm test` 实际输出为准」，与 CONTRIBUTING §6「单测数不写死」一致）；`docs/20261114-takeover-architecture.md` 流程图标签改为「54 工具面（其中 takeover ×6 / git 写回 ×2 / 只读 PR·QA ×4）」，分项不再被读成合计 12；`materializeTakeoverScripts` 删除未使用的 `platform` 形参并同步 JSDoc 与用例（不留「有参数无分支」的伪契约）。
+
+### Fixed
+
+- **POSIX `GIT_ASKPASS` 可执行位（#31，!64）**：`grape_git_credential` 写出的 `.grape/git-askpass.sh` 由 0600 改为 0700（仅属主可执行）——0600 下 git 无法执行 askpass，干净机器换券后 push 直接失败；工具描述与渲染同步为 0700，Windows 仍按目录 ACL 口径。
 
 ## 0.5.3-next.1 (2026-12-02)
 

@@ -66,11 +66,13 @@ test('CHANGELOG 保留 Unreleased 段（下一周期入口），候选节 0.5.2-
     !/^- \S/m.test(unreleasedBody) || /### (Added|Changed|Fixed)/.test(unreleasedBody),
     'Unreleased 段有条目时必须按 Added/Changed/Fixed 归类（发版后允许空段）',
   )
-  // 0.5.3-next.1 是 npm next 通道候选节（预发布号），排在全部已发布节之前（changelog.test 同口径断言）
-  // next 候选节按发布史倒序：0.5.3-next.1 在首位，0.5.3-next.0 紧随其后，stable 节 0.5.2 保留在后（发布史不删）
-  assert.match(md.slice(firstVersion, firstVersion + 50), /^## 0\.5\.3-next\.1 \(2026-12-02\)/, '首个版本节应为 next 候选节 0.5.3-next.1 (2026-12-02)')
+  // 0.5.3-next.2 是 npm next 通道候选节（预发布号），排在全部已发布节之前（changelog.test 同口径断言）
+  // next 候选节按发布史倒序：0.5.3-next.2 在首位，0.5.3-next.1 紧随其后，stable 节 0.5.2 保留在后（发布史不删）
+  assert.match(md.slice(firstVersion, firstVersion + 50), /^## 0\.5\.3-next\.2 \(2026-12-04\)/, '首个版本节应为 next 候选节 0.5.3-next.2 (2026-12-04)')
+  const atNext31 = md.search(/^## 0\.5\.3-next\.1 \(2026-12-02\)/m)
+  assert.ok(atNext31 > firstVersion, '候选节 0.5.3-next.1 应保留在 next.2 之后（发布史不删）')
   const atNext30 = md.search(/^## 0\.5\.3-next\.0 \(2026-12-02\)/m)
-  assert.ok(atNext30 > firstVersion, '候选节 0.5.3-next.0 应保留在 next.1 之后（发布史不删）')
+  assert.ok(atNext30 > atNext31, '候选节 0.5.3-next.0 应保留在 next.1 之后（发布史不删）')
   const at052 = md.search(/^## 0\.5\.2 \(2026-11-26\)/m)
   assert.ok(at052 > atNext30, 'stable 节 0.5.2 应保留在候选节之后（发布史不删）')
   const atNext2 = md.search(/^## 0\.5\.2-next\.2 \(2026-11-26\)/m)
@@ -342,12 +344,15 @@ test('Issue #53 插件清单 / 集成 README 工具面与 TOOL_NAMES 同源（ma
   }
 })
 
-test('Issue #53 CHANGELOG Unreleased 覆盖落盘 / 凭据分流 / 只读工具（Added 归类）', () => {
+test('Issue #53 CHANGELOG 0.5.3-next.2 候选节覆盖落盘 / 凭据分流 / 只读工具（Added 归类）', () => {
   const md = read('CHANGELOG.md')
-  const at = md.search(/^## Unreleased$/m)
-  const firstVersion = md.search(/^## \d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)? \(/m)
-  const body = md.slice(at, firstVersion)
-  assert.match(body, /### Added/, 'Unreleased 段应按 Added 归类')
+  const at = md.search(/^## 0\.5\.3-next\.2 \(2026-12-04\)$/m)
+  assert.ok(at >= 0, 'CHANGELOG 应有 0.5.3-next.2 候选节（#53 内容已由 Unreleased 转候选节）')
+  const next = md.slice(at + 1).search(/^## /m)
+  const body = next === -1 ? md.slice(at) : md.slice(at, at + 1 + next)
+  assert.match(body, /--tag next/, '候选节应写明 npm next 通道口径（latest 仍为 0.5.2）')
+  assert.match(body, /转正/, '候选节应写明转正 0.5.3 stable 的条件')
+  assert.match(body, /### Added/, '候选节应按 Added 归类')
   for (const [re, what] of [
     [/\.grape-takeover-token/, '#53 接管凭据落盘'],
     [/\.grape-takeover-scripts/, '#53 接管脚本落盘'],
