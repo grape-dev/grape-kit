@@ -27,6 +27,10 @@
 - **401/403 口径与换券归类对齐实现（#53 第 6 轮复审）**：README 双语把「服务端 401/403 归到同一出口」改为两路分列——**403 → `required_auth`**（身份/能力边界，不重试、不换 token）、**401 → `token_expired`**（`tko_` 过期重开接管/续期，用户级凭据过期重置 API Key，两段互斥指引不合并），与 `src/api.mjs` 的 `AUTH_*` 分流及架构文档 §3.5 同口径。`INSTRUCTIONS` 把 `grape_git_credential` 从「session-only 只读 GET」列表拆出，单列「换券（有本地写盘副作用，需会话级 tk_/tko_）」——该工具换一次性本仓券并写 `.grape/git-askpass.sh`/`.cmd` 与 `.git/info/exclude`，与 CONTRIBUTING §6「例外只读 GET 端点必须无副作用」一致；403 边界随之由三类改为四类。新增 2 个用例（`docs-sync` README 双语 401/403 分列、`server` 换券不并入只读 GET），单测 601→603。
 - **第 7 轮复审收口（#53）**：`renderReviewResult` 补 `_下一步：_`（此前四个只读 render 里只有它缺）——`passed` 指向人工确认合入/交回（本工具不合 PR）、`rejected` 指向回 coding 修复后重提、`pending` 等 QA 决定、`verdict=unknown` 不再是「只说明原因、零动作」，改为用 `grape_get_issue_events` 直读事件流或等 QA 节点产出决定后重读；README 双语去掉写死的单测数（改为「以 `npm test` 实际输出为准」，与 CONTRIBUTING §6「单测数不写死」一致）；`docs/20261114-takeover-architecture.md` 流程图标签改为「54 工具面（其中 takeover ×6 / git 写回 ×2 / 只读 PR·QA ×4）」，分项不再被读成合计 12；`materializeTakeoverScripts` 删除未使用的 `platform` 形参并同步 JSDoc 与用例（不留「有参数无分支」的伪契约）。
 
+### Fixed
+
+- **403 通道归类按端点纠偏（#57 第 9 轮复审）**：`INSTRUCTIONS` 不再把 `confirm-done` 列入「tk_ 专属端点」——该端点 `x-token-scope=user_only`，与会话级 `tk_` 方向相反；403 边界由四类改为五类，单列 `user_only` 一类并给出下一步（换用户级 `grape_` / Web JWT，或设 `GRAPE_CLI_MODE=USER`，或走 WebUI 确认完成）。`grape_confirm_done` 的 403 hint 从审核端点 `reviewPost` 的 tk_ 方向拆出（新增 `CONFIRM_DONE_USER_ONLY_HINT`），不再把用户推向错误凭据。新增 2 个用例（`server` INSTRUCTIONS 归类、`tools` confirm_done 403 hint），单测 613→615。
+
 ## 0.5.3-next.1 (2026-12-02)
 
 > **npm next 通道候选版**：以 `npm publish --tag next` 发布——latest 仍指 0.5.2。载荷为 0.5.3-next.0 之上的 doctor 契约连通性显示修复（#52）与 WorkBuddy 接管收口（#53/#54）；转正 0.5.3 stable 另批。

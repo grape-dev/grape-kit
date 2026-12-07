@@ -977,17 +977,20 @@ async function ensureNextNodeDispatched(json, args = {}, apiMod = api) {
  * 审核类端点直调：apiRequest 是 src/api.mjs 的命名导出，必须直接调用
  * （曾误写成 api.apiRequest → 三个工具 native 必崩）。403 属凭据通道边界，
  * 补上可执行的修复动作，避免用户误以为权限缺失而反复重试。
+ *
+ * 「审核端点」与 `confirm-done` 的 token scope 相反，hint 必须按端点区分：
+ * 审核 = x-token-scope=session/tk_ 专属；confirm-done = x-token-scope=user_only。
+ * 共用一个 hint 会把用户推向错误凭据方向（QA 第 9 轮）。
  */
-async function reviewPost(path, body) {
+const REVIEW_TK_ONLY_HINT = '审核端点仅放行会话级 tk_ token；用户级 grape_ Key 会被 403 拒绝（属凭据通道边界，不是权限缺失）。请改用 Grape WebUI 审核，或由持有 tk_ 会话的宿主执行。'
+const CONFIRM_DONE_USER_ONLY_HINT = 'confirm-done 端点 x-token-scope=user_only：仅放行用户级 grape_ / Web JWT，会话级 tk_ 会被 403 拒绝（属凭据通道边界，不是权限缺失）。请改用用户级 grape_ 凭据（或 GRAPE_CLI_MODE=USER）后重试，或用 Grape WebUI 确认完成。'
+
+async function reviewPost(path, body, hint = REVIEW_TK_ONLY_HINT) {
   try {
     return await apiRequest('POST', path, { body })
   } catch (e) {
     if (e instanceof GrapeApiError && e.status === 403) {
-      throw new GrapeApiError(e.message, {
-        status: 403,
-        code: e.code,
-        hint: '审核端点仅放行会话级 tk_ token；用户级 grape_ Key 会被 403 拒绝（属凭据通道边界，不是权限缺失）。请改用 Grape WebUI 审核，或由持有 tk_ 会话的宿主执行。',
-      })
+      throw new GrapeApiError(e.message, { status: 403, code: e.code, hint })
     }
     throw e
   }
@@ -1879,7 +1882,7 @@ export const TOOLS = [
     schema: { type: 'object', properties: { owner: str('仓库 owner'), repo: str('仓库名'), number: num('issue 编号'), confirmation: str('完成确认说明（必填）') }, required: ['owner', 'repo', 'number', 'confirmation'] },
     async native(a) {
       const id = await resolveIssueId(a.owner, a.repo, a.number)
-      return reviewPost(`/api/issues/${id}/confirm-done`, { confirmation: a.confirmation })
+      return reviewPost(`/api/issues/${id}/confirm-done`, { confirmation: a.confirmation }, CONFIRM_DONE_USER_ONLY_HINT)
     },
     render(json) {
       return json && typeof json === 'object' && !json.detail

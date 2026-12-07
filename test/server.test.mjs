@@ -248,7 +248,7 @@ test('自管理五工具经 server 派发：返回 Markdown，且不触碰 CLI /
 })
 
 /* ── QA 第 5 轮（PR #61）：INSTRUCTIONS 的 403 边界（含 session-only 只读 GET）
- * 第 6 轮复审后换券单列为第四类，类别数断言放宽为 三/四，避免本用例随拆分误红。 ── */
+ * 第 6 轮复审后换券单列为第四类，第 9 轮再单列 user_only 为第五类；类别数断言放宽为 三/四/五，避免本用例随拆分误红。 ── */
 
 test('INSTRUCTIONS 403 分类：tk_ 专属 / 仓库未纳管 / session-only 只读 GET', () => {
   assert.match(INSTRUCTIONS, /403 分[三四五]类/)
@@ -262,7 +262,7 @@ test('INSTRUCTIONS 403 分类：tk_ 专属 / 仓库未纳管 / session-only 只�
  * 与 CONTRIBUTING §6「例外只读 GET 端点必须无副作用」矛盾；INSTRUCTIONS 必须单列一类。 */
 
 test('INSTRUCTIONS 换券单列：grape_git_credential 不得并入 session-only 只读 GET', () => {
-  assert.match(INSTRUCTIONS, /403 分[三四五]类/, '拆分后 403 应为四类')
+  assert.match(INSTRUCTIONS, /403 分[三四五]类/, '类别数断言随拆分放宽（三/四/五）')
   const readOnlyLine = INSTRUCTIONS.split('\n').find((l) => /session[- ]only|只读 GET/.test(l)) || ''
   assert.ok(readOnlyLine, '应保留 session-only 只读 GET 这一类')
   assert.doesNotMatch(readOnlyLine, /grape_git_credential/, '换券不得再并入只读 GET 列表（有写盘副作用）')
