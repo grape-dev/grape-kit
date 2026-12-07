@@ -251,7 +251,7 @@ test('自管理五工具经 server 派发：返回 Markdown，且不触碰 CLI /
  * 第 6 轮复审后换券单列为第四类，类别数断言放宽为 三/四，避免本用例随拆分误红。 ── */
 
 test('INSTRUCTIONS 403 分类：tk_ 专属 / 仓库未纳管 / session-only 只读 GET', () => {
-  assert.match(INSTRUCTIONS, /403 分[三四]类/)
+  assert.match(INSTRUCTIONS, /403 分[三四五]类/)
   assert.match(INSTRUCTIONS, /session[- ]only|只读 GET|只读端点/, '必须点名 session-only 只读 GET 这一类')
   assert.match(INSTRUCTIONS, /grape_list_pulls|pulls/i, '应给出只读 PR 工具作为示例')
   assert.match(INSTRUCTIONS, /git-repo pulls|WebUI/, '应给交回后的替代通道')
@@ -262,7 +262,7 @@ test('INSTRUCTIONS 403 分类：tk_ 专属 / 仓库未纳管 / session-only 只�
  * 与 CONTRIBUTING §6「例外只读 GET 端点必须无副作用」矛盾；INSTRUCTIONS 必须单列一类。 */
 
 test('INSTRUCTIONS 换券单列：grape_git_credential 不得并入 session-only 只读 GET', () => {
-  assert.match(INSTRUCTIONS, /403 分[三四]类/, '拆分后 403 应为四类')
+  assert.match(INSTRUCTIONS, /403 分[三四五]类/, '拆分后 403 应为四类')
   const readOnlyLine = INSTRUCTIONS.split('\n').find((l) => /session[- ]only|只读 GET/.test(l)) || ''
   assert.ok(readOnlyLine, '应保留 session-only 只读 GET 这一类')
   assert.doesNotMatch(readOnlyLine, /grape_git_credential/, '换券不得再并入只读 GET 列表（有写盘副作用）')
@@ -271,4 +271,18 @@ test('INSTRUCTIONS 换券单列：grape_git_credential 不得并入 session-only
   assert.match(credentialLine, /grape_git_credential/, '换券这一类应点名 grape_git_credential')
   assert.match(credentialLine, /tk_|tko_/, '换券应写明需会话级 tk_/tko_')
   assert.match(credentialLine, /askpass/i, '换券应点名实际写盘产物（git-askpass）')
+})
+
+/* ── QA 第 9 轮：confirm-done 是 user_only 端点，不得混入 tk_ 专属一类 ──
+ * 混列会让模型按「换 tk_ 会话」方向处理，而正确方向是用户级 grape_ / Web JWT / GRAPE_CLI_MODE=USER。 */
+
+test('INSTRUCTIONS 403 分类：confirm-done 属 user_only，不得列入 tk_ 专属端点', () => {
+  const tkLine = INSTRUCTIONS.split('\n').find((l) => /tk_ 专属端点/.test(l)) || ''
+  assert.ok(tkLine, '应保留 tk_ 专属端点这一类')
+  assert.match(tkLine, /review-pass|review-reject/, 'tk_ 专属一类应点名审核决策端点')
+  assert.doesNotMatch(tkLine, /confirm[-_]done/, 'confirm-done 是 user_only，不得列入 tk_ 专属')
+  const userLine = INSTRUCTIONS.split('\n').find((l) => /user[_ ]only/i.test(l)) || ''
+  assert.ok(userLine, '应单列 user_only 一类')
+  assert.match(userLine, /confirm[-_]done/, 'user_only 一类应点名 confirm-done')
+  assert.match(userLine, /grape_|Web JWT|GRAPE_CLI_MODE=USER/, '应给出用户级凭据下一步')
 })
