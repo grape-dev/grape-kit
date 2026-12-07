@@ -303,6 +303,30 @@ test('审核工具 403 抛出带修复动作的通道提示', async () => {
   )
 })
 
+test('confirm_done 403 归因 user_only 通道，不复用审核端点的 tk_ 专属提示', async () => {
+  await withFakeFetch(
+    async (url, opts) => {
+      if (String(url).endsWith('/api/issues/a/b/1') && opts.method === 'GET') {
+        return new Response(JSON.stringify({ issue_number: 1, issue_id: 88 }), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      return new Response(JSON.stringify({ detail: 'forbidden' }), { status: 403, headers: { 'content-type': 'application/json' } })
+    },
+    async () => {
+      const { GrapeApiError } = await import('../src/api.mjs')
+      await assert.rejects(
+        findTool('grape_confirm_done').native({ owner: 'a', repo: 'b', number: 1, confirmation: '已完成并核实' }),
+        (e) => {
+          assert.ok(e instanceof GrapeApiError && e.status === 403)
+          assert.match(e.hint, /user_only|用户级/, 'confirm-done 应归因 user_only / 用户级凭据')
+          assert.match(e.hint, /GRAPE_CLI_MODE=USER|Web JWT|WebUI/, '应给出用户级凭据或 WebUI 的下一步')
+          assert.doesNotMatch(e.hint, /仅放行会话级 tk_/, '不得复用审核端点的「仅 tk_」方向')
+          return true
+        },
+      )
+    },
+  )
+})
+
 test('审核/确认完成直读 issue detail 解析 issue_id，不受列表默认 per_page=20 分页影响', async () => {
   const calls = []
   await withFakeFetch(

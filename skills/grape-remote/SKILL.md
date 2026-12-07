@@ -58,25 +58,54 @@ grape-kit 凭据取值链（`src/api.mjs` 的 `resolveCredentials`），按优�
 - **env 里的坏 token 会覆盖 file 里的好 token**（优先级所致）。doctor 全绿但调用 401 时，先怀疑当前生效档的 token 已失效或为占位残留（如测试期写入的假值），清理后用 `auth init` 重写。
 - **doctor 契约连通性 200 只测服务端可达，不校验鉴权**；`doctor` 全绿 ≠ token 有效。
 - **自证工具可用性**：用只读工具（如 `grape_list_my_issues(status=processing)`）真调一次，比 doctor 更能反映"能不能用"。
+- **宿主 MCP env ≠ CLI 进程 env**：宿主连接器配置里的 token 只注入 MCP 连接器进程，CLI 进程读不到——注入落点与恢复命令见「CLI 通道」第 1 条。
 - **stdio 型 MCP 与宿主连接卡片**：部分宿主的 Token 连接卡片面向 HTTP 型远程 MCP 设计（回填到请求 headers 的 `${VAR}` 占位）；grape-kit 是 stdio 型（`command: npx`），没有 HTTP 请求，卡片 token 不保证经 env 送达。凭据主路径是文件通道 `auth init`；卡片填了但调用仍 401 时，如实说明这是送达机制不匹配，不是用户填错，不要让用户反复重试。
 - **不要在对话正文索要或复述 token**：真实 token 一旦贴进对话即视为泄露，应提示用户到平台轮换。
 
 **凭据分层**：本地连接只需要 `grape_` API Token（grape-kit 客户端消费）；华为云 AK/SK 属 Grape 平台服务端配置（账户页，供 SRE 节点部署与 OBS 使用），不进 grape-kit 进程 env，也不要在对话中索要云厂商密钥。
 
+## CLI 通道（宿主 MCP env ≠ CLI 进程 env）
+
+grape-remote 的日常观察走 MCP 工具；当需要直接命令行（如 `grape issues confirm done`）时，先把下面三点对齐，否则会出现「服务地址未配置」「未找到 #N」「403」这类看似权限/网络的假故障。
+
+1. **token 注入落点不同**：宿主 MCP 配置的 `mcpServers.grape-kit.env.GRAPE_API_TOKEN` 只注入 MCP 连接器进程，`grape` CLI 进程读不到。CLI 会话需显式 `export GRAPE_API_TOKEN=<token>`，或先用 `npx -y @grape-dev/grape-kit auth init --token <token>` 落文件档（`~/.grape/config.json`）。
+2. **`base_url` 默认值陷阱**：未设 `GRAPE_BASE_URL` 时，CLI 默认连 `http://localhost:8000`；连本地没服务会报「服务地址未配置 / 连接失败」，这不是网络故障。显式 `export GRAPE_BASE_URL=https://www.grapedev.cn`（或目标环境地址）。
+3. **`--issue_id` 取服务端内部 id，不是 issue number**：`--issue_id` 传 `grape issues detail` 返回体里的 `issue_id`（内部数字 id），不是页面/URL 上的 issue number。混淆二者是「未找到 #N」与 404 的常见根因。
+
+命令模板（可直接复制）：
+
+```bash
+export GRAPE_API_TOKEN=<token>                  # 宿主 MCP env 不保证传到 CLI 进程
+export GRAPE_BASE_URL=https://www.grapedev.cn   # CLI 默认 localhost:8000，别省略
+grape issues detail --owner <o> --repo <r> --number <N> --json-out   # 从返回体读 issue_id
+grape issues confirm done --issue_id <issue_id> \
+  --json '{"confirmation":"<完成确认说明>"}'          # body 必填；issue_id 传内部 id，不是 number
+```
+
+> `confirm done` 属 user_only 子命令，可见性由 `GRAPE_CLI_MODE=USER|ALL` 决定；WORKER 模式下即使已导出 `GRAPE_API_TOKEN` 也不列出。
+
+**confirm done 失败归因顺序（先参数、后权限）**：
+
+1. CLI `exit=1` + 中文「未找到 #N」/ 404 → 优先怀疑 number / issue_id 混淆：核对 `--issue_id` 是否用了 detail 返回的内部 `issue_id`，而不是 issue number。
+2. 参数确认无误后再看 HTTP 状态：401 = token 失效或未送达（按「凭据与排障」三段式排查）；403 = 通道语义边界（confirm-done 端点 `x-token-scope=user_only`：仅放行用户级 `grape_` / Web JWT，会话级 `tk_` → 403）。下一步：导出 `GRAPE_API_TOKEN` 改走用户级凭据，或设 `GRAPE_CLI_MODE=USER` 后重试。
+3. 不要因为一条「未找到」或 403 就直接归因为权限不足——参数语义与权限是两类问题，判据顺序反过来会白绕一圈。
+
 ## 标准动作序列
 
 - **领任务**：`grape_list_my_issues(status=processing)` → 用户选定 → `grape_get_issue_detail` 读验收要求。
+- **触发前前置检查**：先 `grape_get_pipeline_info` 看节点链——已有 `running` 节点就**不要**重复触发（会重复起跑/多派），等当前节点结束或先接管；再核对目标仓库 `dev_scene`，为空说明无默认场景、将走智能推荐，链路**可能不含 sre、无法自动部署**，触发前主动提示用户该风险。
 - **触发**：`grape_trigger_pipeline(owner, repo, issue_number)` → 记下返回的 `seq`。
 - **等待**：`grape_wait_task(seq)`（默认 300s 上限）。超时**不要**无限重等——改用 `grape_get_task_status(seq)` 让用户稍后复查。
 - **看进度**：`grape_get_pipeline_info` 看节点链（vod→issue→coding→qa→sre）；`grape_get_issue_events` 看事件明细。
 
 ## 等待与复查节奏（用户参数优先，规则不冲突）
 
-这三条按优先级生效，彼此不矛盾：
+这四条按优先级生效，彼此不矛盾：
 
 1. **用户显式参数最高优先级**：用户一旦明确给出轮询间隔或次数（例如"每 5 秒查一次、最多 3 次"），就**严格照做**——按用户给的间隔、用户给的次数执行并停止；不要擅自改成 60-120s，不要擅自加长次数，也不要把"查 N 次"偷偷换成"持续值守"。用户参数覆盖下面所有默认值。
 2. **用户未给参数时的默认间隔**：仅当用户没有指定间隔时，用 **60-120s** 作为默认值；不要用 5 分钟或更长，也不要几秒内连续刷。
 3. **用户未给参数时的默认停止条件**：仅当用户没有指定次数时，以任务状态变化为准持续复查，不设硬上限；长时间无变化就如实告知状态，由用户决定是否继续。
+4. **长节点耗时预期（提前告知，避免盲等）**：coding、qa、sre 等节点常 >300s（大型实现更久），`grape_wait_task` 的 300s 上限超时属正常，不代表卡死。向用户说明「当前节点预计还需数百秒」，并改用 `grape_get_task_status(seq)` 复查，不要连续重复 `wait_task` 或误判停滞。
 
 简言之：**先听用户的，用户没说才用默认**。有变化才汇报、无变化保持安静这条始终成立。
 
@@ -120,6 +149,7 @@ grape-kit 凭据取值链（`src/api.mjs` 的 `resolveCredentials`），按优�
 - **交回判据**（详见「端云协同」③）：已派发 = `handoff.seq>0` 或 `handoff.reason=already_dispatched`；`next_seq` 恒 0 仅辅助展示，不构成派发证据。
 - **凭据分层**：本地遥控只需 `grape_` Token；华为云 AK/SK 属平台服务端配置（SRE 部署与 OBS），不经本地连接传入。
 - **409 agent_mismatch 裁决**：只能接管当前活跃节点，先 `grape_get_pipeline_info` 确认再 start，未活跃按 60-120s 轮询。
+- **vod 单节点 completed 合法性**：vod 判定为「测试验证类、无功能需求」时不转 spec、不发起 A2A，issue 维持 open 待手动关闭。此时节点链 `completed(1/1)` + issue 仍 open 属**正常终态**，不是停滞、无需重跑。
 
 ## 输出约定
 
