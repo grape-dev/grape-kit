@@ -1874,8 +1874,8 @@ export const TOOLS = [
       + '端点：先解析内部 issue_id，再 POST /api/issues/{issue_id}/confirm-done，body confirmation；成功后 status=completed、stage=done（终态幂等）。'
       + '入参语义：number 是仓库 issue number，工具会先 GET /api/issues/{owner}/{repo}/{number} 读服务端 issue_id 再发请求；直接走 CLI 时必须传 detail 返回的 issue_id，不能传 number。'
       + '回读判据：接口成功不等于收尾——用 grape_get_issue_detail 复核 status=completed / stage=done。'
-      + '通道：confirm-done 仅放行会话级 tk_ token，用户级 grape_ Key 会 403。'
-      + '失败归因顺序：先查 number/issue_id 语义（CLI exit=1 + 中文「未找到 #N」多为传错 number），再判 HTTP 401（token 失效/未送达）或 403（通道边界，换 token 无效）。',
+      + '通道：confirm-done 端点 x-token-scope=user_only——仅放行用户级 grape_ / Web JWT，会话级 tk_ → 403。'
+      + '失败归因顺序：先查 number/issue_id 语义（CLI exit=1 + 中文「未找到 #N」多为传错 number），再判 HTTP 401（token 失效/未送达）或 403（通道边界：改用用户级 grape_ 凭据或设 GRAPE_CLI_MODE=USER 后重试）。',
     schema: { type: 'object', properties: { owner: str('仓库 owner'), repo: str('仓库名'), number: num('issue 编号'), confirmation: str('完成确认说明（必填）') }, required: ['owner', 'repo', 'number', 'confirmation'] },
     async native(a) {
       const id = await resolveIssueId(a.owner, a.repo, a.number)

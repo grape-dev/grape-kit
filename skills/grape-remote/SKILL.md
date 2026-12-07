@@ -58,7 +58,7 @@ grape-kit 凭据取值链（`src/api.mjs` 的 `resolveCredentials`），按优�
 - **env 里的坏 token 会覆盖 file 里的好 token**（优先级所致）。doctor 全绿但调用 401 时，先怀疑当前生效档的 token 已失效或为占位残留（如测试期写入的假值），清理后用 `auth init` 重写。
 - **doctor 契约连通性 200 只测服务端可达，不校验鉴权**；`doctor` 全绿 ≠ token 有效。
 - **自证工具可用性**：用只读工具（如 `grape_list_my_issues(status=processing)`）真调一次，比 doctor 更能反映"能不能用"。
-- **宿主 MCP env ≠ CLI 进程 env**：宿主连接器配置里的 `mcpServers.grape-kit.env.GRAPE_API_TOKEN` 只在 MCP 连接器进程生效；真正走 `grape` CLI 时该进程读不到这份 env，需在 CLI 会话显式导出，或 `auth init` 落文件档（见「CLI 通道」）。
+- **宿主 MCP env ≠ CLI 进程 env**：宿主连接器配置里的 token 只注入 MCP 连接器进程，CLI 进程读不到——注入落点与恢复命令见「CLI 通道」第 1 条。
 - **stdio 型 MCP 与宿主连接卡片**：部分宿主的 Token 连接卡片面向 HTTP 型远程 MCP 设计（回填到请求 headers 的 `${VAR}` 占位）；grape-kit 是 stdio 型（`command: npx`），没有 HTTP 请求，卡片 token 不保证经 env 送达。凭据主路径是文件通道 `auth init`；卡片填了但调用仍 401 时，如实说明这是送达机制不匹配，不是用户填错，不要让用户反复重试。
 - **不要在对话正文索要或复述 token**：真实 token 一旦贴进对话即视为泄露，应提示用户到平台轮换。
 
@@ -78,15 +78,16 @@ grape-remote 的日常观察走 MCP 工具；当需要直接命令行（如 `gra
 export GRAPE_API_TOKEN=<token>                  # 宿主 MCP env 不保证传到 CLI 进程
 export GRAPE_BASE_URL=https://www.grapedev.cn   # CLI 默认 localhost:8000，别省略
 grape issues detail --owner <o> --repo <r> --number <N> --json-out   # 从返回体读 issue_id
-grape issues confirm done --issue_id <issue_id>                      # 传内部 issue_id，不是 number
+grape issues confirm done --issue_id <issue_id> \
+  --json '{"confirmation":"<完成确认说明>"}'          # body 必填；issue_id 传内部 id，不是 number
 ```
 
-> `confirm done` 属 user_only 子命令，需 `GRAPE_CLI_MODE=USER|ALL` 或已提供 `GRAPE_API_TOKEN` 才可见。
+> `confirm done` 属 user_only 子命令，可见性由 `GRAPE_CLI_MODE=USER|ALL` 决定；WORKER 模式下即使已导出 `GRAPE_API_TOKEN` 也不列出。
 
 **confirm done 失败归因顺序（先参数、后权限）**：
 
 1. CLI `exit=1` + 中文「未找到 #N」/ 404 → 优先怀疑 number / issue_id 混淆：核对 `--issue_id` 是否用了 detail 返回的内部 `issue_id`，而不是 issue number。
-2. 参数确认无误后再看 HTTP 状态：401 = token 失效或未送达（按「凭据与排障」三段式排查）；403 = 通道语义边界（confirm-done 仅放行会话级 `tk_`，用户级 `grape_` Key 会 403，换 token 无效）。
+2. 参数确认无误后再看 HTTP 状态：401 = token 失效或未送达（按「凭据与排障」三段式排查）；403 = 通道语义边界（confirm-done 端点 `x-token-scope=user_only`：仅放行用户级 `grape_` / Web JWT，会话级 `tk_` → 403）。下一步：导出 `GRAPE_API_TOKEN` 改走用户级凭据，或设 `GRAPE_CLI_MODE=USER` 后重试。
 3. 不要因为一条「未找到」或 403 就直接归因为权限不足——参数语义与权限是两类问题，判据顺序反过来会白绕一圈。
 
 ## 标准动作序列
@@ -99,7 +100,7 @@ grape issues confirm done --issue_id <issue_id>                      # 传内部
 
 ## 等待与复查节奏（用户参数优先，规则不冲突）
 
-这三条按优先级生效，彼此不矛盾：
+这四条按优先级生效，彼此不矛盾：
 
 1. **用户显式参数最高优先级**：用户一旦明确给出轮询间隔或次数（例如"每 5 秒查一次、最多 3 次"），就**严格照做**——按用户给的间隔、用户给的次数执行并停止；不要擅自改成 60-120s，不要擅自加长次数，也不要把"查 N 次"偷偷换成"持续值守"。用户参数覆盖下面所有默认值。
 2. **用户未给参数时的默认间隔**：仅当用户没有指定间隔时，用 **60-120s** 作为默认值；不要用 5 分钟或更长，也不要几秒内连续刷。
