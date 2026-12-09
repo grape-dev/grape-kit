@@ -6,6 +6,10 @@
 
 ## Unreleased
 
+## 0.5.3 (2026-12-09)
+
+> **stable 转正版（latest）**：0.5.3-next.2 dev 载荷转正——WorkBuddy 接管产物落盘、按端点分流凭据、4 个只读 PR/QA 工具（#53）、遥控 skill CLI 通道与 confirm done 判据（#57）、POSIX GIT_ASKPASS 0700（#31）。0.5.2 保持历史。
+
 ### Added
 
 - **接管产物真实落盘（#53，工具面 50→54）**：`grape_takeover_start` 现在把接管包里的三类产物真正写进运行工作区——`bundle.assets.skill`（inline / zip / OBS `zip_url`）→ `<cwd>/.grape-takeover-skills/<skill>/`（含 `references/`）；`bundle.assets.scripts` → `<cwd>/.grape-takeover-scripts/`（目录 0700、普通脚本 0600、exec 脚本 0700）；`bundle.env.GRAPE_SESSION_TOKEN` → `<cwd>/.grape-takeover-token`（0600，JSON `{token, base_url}` auth 文件）并把 `GRAPE_AUTH_FILE` 回填到返回的 `bundle.env`，干净工作区可直接 `export GRAPE_AUTH_FILE=<path>` 让子进程以 tko_ 身份继续。token 写盘前先向 `.git/info/exclude` 写入 `/.grape-takeover-token` 并 `git check-ignore --no-index` 复核（凭据不进提交，非 git 工作区跳过）；三类物化各自独立，失败只置 `status:'failed'` + `reason` 并在渲染中告警，不作废已建立的接管会话，渲染全程不回显 token 明文。脚本/条目路径复用既有安全写入（技能名白名单、逐段路径校验、拒符号链接、0700/0600 权限）。

@@ -66,9 +66,9 @@ test('CHANGELOG 保留 Unreleased 段（下一周期入口），候选节 0.5.2-
     !/^- \S/m.test(unreleasedBody) || /### (Added|Changed|Fixed)/.test(unreleasedBody),
     'Unreleased 段有条目时必须按 Added/Changed/Fixed 归类（发版后允许空段）',
   )
-  // 0.5.3-next.1 是 npm next 通道候选节（预发布号），排在全部已发布节之前（changelog.test 同口径断言）
-  // next 候选节按发布史倒序：0.5.3-next.1 在首位，0.5.3-next.0 紧随其后，stable 节 0.5.2 保留在后（发布史不删）
-  assert.match(md.slice(firstVersion, firstVersion + 50), /^## 0\.5\.3-next\.1 \(2026-12-02\)/, '首个版本节应为 next 候选节 0.5.3-next.1 (2026-12-02)')
+  // 0.5.3 是 stable 转正节，排在 Unreleased 之后、全部历史节之前（changelog.test 同口径断言）
+  // 发布史倒序：0.5.3 在首位，0.5.3-next.1 紧随其后（发布史不删）
+  assert.match(md.slice(firstVersion, firstVersion + 50), /^## 0\.5\.3 \(2026-12-09\)/, '首个版本节应为 stable 节 0.5.3 (2026-12-09)')
   const atNext30 = md.search(/^## 0\.5\.3-next\.0 \(2026-12-02\)/m)
   assert.ok(atNext30 > firstVersion, '候选节 0.5.3-next.0 应保留在 next.1 之后（发布史不删）')
   const at052 = md.search(/^## 0\.5\.2 \(2026-11-26\)/m)
@@ -342,12 +342,12 @@ test('Issue #53 插件清单 / 集成 README 工具面与 TOOL_NAMES 同源（ma
   }
 })
 
-test('Issue #53 CHANGELOG Unreleased 覆盖落盘 / 凭据分流 / 只读工具（Added 归类）', () => {
+test('Issue #53 CHANGELOG 0.5.3 节覆盖落盘 / 凭据分流 / 只读工具（Added 归类）', () => {
   const md = read('CHANGELOG.md')
-  const at = md.search(/^## Unreleased$/m)
-  const firstVersion = md.search(/^## \d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)? \(/m)
-  const body = md.slice(at, firstVersion)
-  assert.match(body, /### Added/, 'Unreleased 段应按 Added 归类')
+  const at = md.search(/^## 0\.5\.3 \(2026-12-09\)$/m)
+  const next = md.slice(at + 1).search(/^## /m)
+  const body = next === -1 ? md.slice(at) : md.slice(at, at + 1 + next)
+  assert.match(body, /### Added/, '0.5.3 节应按 Added 归类')
   for (const [re, what] of [
     [/\.grape-takeover-token/, '#53 接管凭据落盘'],
     [/\.grape-takeover-scripts/, '#53 接管脚本落盘'],
@@ -356,7 +356,7 @@ test('Issue #53 CHANGELOG Unreleased 覆盖落盘 / 凭据分流 / 只读工具�
     [/grape_get_issue_review_result/, '#53 QA 结论只读工具'],
     [/不新增写 PR/, '#53 不扩大写 PR 能力'],
   ]) {
-    assert.match(body, re, `Unreleased 应记录 ${what}`)
+    assert.match(body, re, `0.5.3 节应记录 ${what}`)
   }
 })
 
