@@ -22,6 +22,7 @@ import { checkUpdateStatus, formatUpdateNotice } from './src/update-check.mjs'
 import { resolveCredentials, getBaseUrl, grapeHome, readAuthChannel, npxCacheRoot, apiRequest, hintFor } from './src/api.mjs'
 import { classifyRegQuery, REG_QUERY } from './src/registry.mjs'
 import { CREDENTIAL_ENV_KEYS, BACKUP_NAMESPACE, scanRcResidues, cleanCredentialChannels } from './src/credential-channels.mjs'
+import { changelogVersionCheck } from './src/changelog-check.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const DEFAULT_SCRIPT = resolve(HERE, 'grape-kit-mcp.mjs')
@@ -196,9 +197,22 @@ function printInstallGuide() {
   }
   console.log(`\n${capabilityMenu()}\n`)
 }
-const baseChecks = () => [nodeCheck(), ...envChecks()]
+/** CHANGELOG 版本节检查（Issue #61）：读本包 package.json 的 version 与 CHANGELOG.md 最新版本节，
+ *  判定收敛在 src/changelog-check.mjs（纯函数）；这里只做两处只读 I/O，不联网、不改状态。
+ *  CHANGELOG 缺失按「无版本节」warn 处理——旧安装包不带 CHANGELOG.md 时 doctor 不得崩溃。 */
+function changelogCheck() {
+  let pkgVersion = ''
+  try { pkgVersion = JSON.parse(readFileSync(join(HERE, 'package.json'), 'utf8')).version || '' } catch { /* 包损坏由「版本更新」行暴露 */ }
+  // GRAPE_KIT_CHANGELOG_FILE 仅供测试注入缺失文件路径（验证真实 I/O 失败路径），生产默认读包内 CHANGELOG.md
+  const changelogFile = String(process.env.GRAPE_KIT_CHANGELOG_FILE || '').trim() || join(HERE, 'CHANGELOG.md')
+  let text = null
+  try { text = readFileSync(changelogFile, 'utf8') } catch { /* 缺失按无版本节处理 */ }
+  return changelogVersionCheck({ pkgVersion, changelogText: text }).line
+}
+/** 裸 doctor 与全部宿主共用的基础序列（CHANGELOG 版本节放末尾，不影响既有行的位置与语义） */
+const baseChecks = () => [nodeCheck(), ...envChecks(), ['CHANGELOG 版本节', changelogCheck()]]
 /** 单宿主详情与裸 doctor 汇总共用的检查序列（CLI 位于 node 之后），避免位置切片耦合 */
-const baseChecksWithCli = () => [nodeCheck(), cliCheck(), ...envChecks()]
+const baseChecksWithCli = () => [nodeCheck(), cliCheck(), ...envChecks(), ['CHANGELOG 版本节', changelogCheck()]]
 /** 契约连通性探针：返回值必须自带三态前缀（printChecks 按前缀渲染，裸字符串一律 [!!]）。
  *  可达且 2xx → `ok（contract <状态码>）`；不可达/超时 → `note（网络不可达…）`（非失败结论，
  *  避免把网络故障误报成必须修复的故障）；其余状态码原样保留 → [!!]（契约端点真故障）。
@@ -213,13 +227,13 @@ function connectivityCheck(baseUrl) {
   if (!hit) return 'note（网络不可达/超时，非凭据结论；请确认服务端已启动且地址可达）'
   return out
 }
-/** 检查项渲染三态：ok 前缀 → [ok]（通过）；note 前缀 → [--]（信息行，如优先级视图的
- *  未命中/被覆盖档——非失败、无修复动作，混进 [!!] 或 [ok] 都会误导「全部 [ok] 即就绪」的约定）；
- *  其余 → [!!]（失败，必须给出修复动作）。 */
+/** 检查项渲染三态：ok 前缀 → [ok]（通过）；note / warn 前缀 → [--]（信息行，如优先级视图的
+ *  未命中/被覆盖档、CHANGELOG 待补账——非失败、无即修故障，混进 [!!] 或 [ok] 都会误导
+ *  「全部 [ok] 即就绪」的约定）；其余 → [!!]（失败，必须给出修复动作）。 */
 function printChecks(checks) {
   for (const [k, v] of checks) {
     const s = String(v)
-    const mark = s.startsWith('ok') ? '[ok]' : s.startsWith('note') ? '[--]' : '[!!]'
+    const mark = s.startsWith('ok') ? '[ok]' : s.startsWith('note') || s.startsWith('warn') ? '[--]' : '[!!]'
     console.log(`  ${mark} ${k}: ${v}`)
   }
 }

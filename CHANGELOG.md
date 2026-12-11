@@ -6,6 +6,10 @@
 
 ## Unreleased
 
+### Added
+
+- **doctor「CHANGELOG 版本节」一致性检查（#61）**：`doctor`（裸模式与全部 `--target` 宿主）新增一行 `CHANGELOG 版本节`，比对 kit 自身 `CHANGELOG.md` 最新版本节与 `package.json` 的 `version`——一致 → `[ok]`；CHANGELOG 缺版本节或落后于包版本 → `[--]`（文案标明「发版前需补账」，不改变「没有 `[!!]` 即就绪」契约）；`package.json` 落后于 CHANGELOG → `[!!]`（账先于包纪律被破坏）。解析 / 比较 / 三态文案收敛在 `src/changelog-check.mjs` 纯函数（跳过 `## Unreleased` 与围栏代码块——按开围栏字符与长度闭合，长围栏内的短围栏不误判闭合；取文件首个版本节；semver 比较复用 `src/update-check.mjs` 的 `compareVersions` 单一实现，含 prerelease 与多位数，不引入依赖，不可解析按未知态 `[--]`）；CHANGELOG 文件缺失按无版本节 `[--]` 处理，旧安装包不崩溃。不发版：`package.json` version 未改。
+
 ## 0.5.3 (2026-12-09)
 
 > **stable 转正版（latest）**：0.5.3-next.2 dev 载荷转正——WorkBuddy 接管产物落盘、按端点分流凭据、4 个只读 PR/QA 工具（#53）、遥控 skill CLI 通道与 confirm done 判据（#57）、POSIX GIT_ASKPASS 0700（#31）。0.5.2 保持历史。
