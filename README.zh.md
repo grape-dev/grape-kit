@@ -98,6 +98,8 @@ npx -y @grape-dev/grape-kit doctor     # 展示完整 runtime > env > file 优�
 
 `auth init` 在 `GRAPE_AUTH_FILE` 已设置时写它，否则写 `GRAPE_HOME/config.json`——写入目标始终与解析目标一致，写盘后回读校验。`doctor` 输出中命中档显示 `[ok]`；未命中/被覆盖档显示 `[--]`（信息行，无需处理）。
 
+每次 `doctor` 还会输出一行 `CHANGELOG 版本节`：比对 kit 自身 `CHANGELOG.md` 最新版本节与 `package.json` 的 `version`——两者一致显示 `[ok]`；CHANGELOG 缺版本节或落后于包版本显示 `[--]` 并提示「发版前需补账」（允许包先行于已发布账目）；`package.json` 落后于 CHANGELOG 显示 `[!!]`——账必须先记，包版本不得落后于账。
+
 普通 `uninstall` 只移除宿主条目并提示残留凭据；加 `--clean-global` 才会删除 `~/.grape`（文件通道 + worker 注册产物）、用户级 `GRAPE_API_TOKEN`/`GRAPE_BASE_URL`（POSIX：从 rc 文件精确删除 `export` 行，备份只保留非凭据行——含凭据的备份等于换个文件名把 token 留盘；Windows：两条通道并列——`reg delete` 删用户级环境变量 + 同一套 rc 清理处理 Git Bash 读取的 `.bashrc` / `.bash_profile` / `config.fish`，rc 不是只有 POSIX 才会留下凭据行），并仅清理含 `node_modules/@grape-dev` 的 `_npx` 缓存条目。`--clean-global` 带不带 `--target` 均可执行（零宿主痕迹时也照跑全局清理）；`--dry-run` 先预览将删除项、不动盘：
 
 ```bash
