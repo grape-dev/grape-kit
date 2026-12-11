@@ -25,12 +25,13 @@ after(() => {
 })
 
 /** 隔离 HOME / 凭据通道（同 test/doctor-probe.test.mjs 口径）：doctor 不得读到宿主真实凭据或配置 */
-function run(args, h) {
+function run(args, h, extraEnv = {}) {
   return new Promise((resolve) => {
     const p = spawn(process.execPath, [SETUP, ...args], {
       cwd: h,
       env: {
         ...process.env,
+        ...extraEnv,
         HOME: h,
         GRAPE_HOME: join(h, '.grape'),
         GRAPE_AUTH_FILE: join(h, 'auth.json'),
@@ -87,6 +88,22 @@ test('parseLatestVersionSection：取文件首个版本节，跳过 Unreleased �
     '',
   ].join('\n')
   assert.equal(parseLatestVersionSection(md), '0.6.0')
+})
+
+test('parseLatestVersionSection：长围栏（四重反引号）内的三重反引号不算闭合，代码块内标题不计', () => {
+  const md = [
+    '## Unreleased',
+    '',
+    '````markdown',
+    '```',
+    '## 9.9.9 (2099-01-01)',
+    '```',
+    '````',
+    '',
+    '## 1.2.3 (2026-12-20)',
+    '',
+  ].join('\n')
+  assert.equal(parseLatestVersionSection(md), '1.2.3')
 })
 
 test('parseLatestVersionSection：v 前缀 / 无日期 / prerelease 均可识别，无版本节返回 null', () => {
@@ -166,3 +183,12 @@ for (const [name, args] of [['裸 doctor', ['doctor']], ['doctor --target openco
     }
   })
 }
+test('裸 doctor：CHANGELOG 文件真实缺失（I/O 失败）→ [--] 且退出 0，不崩溃', async () => {
+  const h = home()
+  const { status, stdout, stderr } = await run(['doctor'], h, { GRAPE_KIT_CHANGELOG_FILE: join(h, 'no-such-CHANGELOG.md') })
+  assert.equal(status, 0, `CHANGELOG 缺失时 doctor 仍应退出 0（stderr: ${stderr}）`)
+  const line = lineFor(stdout, LABEL)
+  assert.ok(line, `输出应含「${LABEL}」行；实际：\n${stdout}`)
+  assert.match(line, /\[--\]/, `CHANGELOG 缺失应为 [--] 信息行，不渲染成 [!!]；实际：${line}`)
+  assert.match(line, /warn/)
+})
