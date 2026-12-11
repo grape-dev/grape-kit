@@ -272,6 +272,12 @@ npx -y @grape-dev/grape-kit intro     # reprint the capability map at any time
 
 `intro` and the install-end output share one constant, so the two cannot drift. It takes no `--target` — the map is host-independent and only local credential state is read; use the per-host sections above for host-specific commands.
 
+### Help & documentation (`help` / `--help`)
+
+`npx -y @grape-dev/grape-kit help` prints the usage lines plus the supported `--target` list, and always ends with a `Documentation:` line pointing at the repository home page (`https://gitcode.com/grape-dev/grape-kit`), so the project entry is one line below the command you just typed.
+
+`--help` / `-h` print the same text, including after a subcommand (`doctor --help`, `uninstall --help`). They are help queries and never execute anything — before #63 `doctor --help` fell through to a full self-check instead of showing help. The usage body is unchanged apart from the appended line; `test/doctor-docs-line.test.mjs` locks both the last line and the exact line order.
+
 ## Version history
 
 Full release notes: [CHANGELOG.md](CHANGELOG.md) — 28 条发布记录（含 0.0.0-stage 占位包与 0.5.3 stable 转正）

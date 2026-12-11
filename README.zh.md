@@ -272,6 +272,12 @@ npx -y @grape-dev/grape-kit intro     # 随时重看能力地图
 
 `intro` 与安装结束共用同一份常量，文案不会漂移。它不收 `--target`——能力地图与宿主无关，只读本地凭据状态；宿主相关命令见上面各宿主小节。
 
+### 帮助与文档入口（`help` / `--help`）
+
+`npx -y @grape-dev/grape-kit help` 打印用法行与受支持 `--target` 清单，**末行固定是 `Documentation:` 行**，指向仓库主页 `https://gitcode.com/grape-dev/grape-kit`——刚敲完命令就能看到项目入口，不用再翻文档。
+
+`--help` / `-h` 打印同一份文本，子命令后也生效（`doctor --help`、`uninstall --help`）。它们只查询帮助、不执行任何动作：改前（#63）`doctor --help` 会落进执行分支直接跑一次自检。除末尾新增行外，用法本体逐字不变；`test/doctor-docs-line.test.mjs` 同时锁末行与行序。
+
 ## 版本历史
 
 | 版本 | 日期 | 要点 |

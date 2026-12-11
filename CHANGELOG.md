@@ -8,6 +8,7 @@
 
 ### Added
 
+- **帮助输出末尾补仓库主页文档链接行（#63）**：`help` / 无参 / `--help` / `-h` 收敛到唯一实现 `printUsage()`，末行固定 `Documentation: https://gitcode.com/grape-dev/grape-kit`；`<子命令> --help`（如 `doctor --help`）此前会落进执行分支直接跑一次自检，现按帮助查询处理、不执行任何检查。帮助本体（4 行用法 + 10 个 `--target` 行）逐字与顺序不变，`test/doctor-docs-line.test.mjs` 同时锁末行与行序（红 → 绿分提交）。不发版：`package.json` version 未改。
 - **doctor「CHANGELOG 版本节」一致性检查（#61）**：`doctor`（裸模式与全部 `--target` 宿主）新增一行 `CHANGELOG 版本节`，比对 kit 自身 `CHANGELOG.md` 最新版本节与 `package.json` 的 `version`——一致 → `[ok]`；CHANGELOG 缺版本节或落后于包版本 → `[--]`（文案标明「发版前需补账」，不改变「没有 `[!!]` 即就绪」契约）；`package.json` 落后于 CHANGELOG → `[!!]`（账先于包纪律被破坏）。解析 / 比较 / 三态文案收敛在 `src/changelog-check.mjs` 纯函数（跳过 `## Unreleased` 与围栏代码块——按开围栏字符与长度闭合，长围栏内的短围栏不误判闭合；取文件首个版本节；semver 比较复用 `src/update-check.mjs` 的 `compareVersions` 单一实现，含 prerelease 与多位数，不引入依赖，不可解析按未知态 `[--]`）；CHANGELOG 文件缺失按无版本节 `[--]` 处理，旧安装包不崩溃。不发版：`package.json` version 未改。
 
 ## 0.5.3 (2026-12-09)
