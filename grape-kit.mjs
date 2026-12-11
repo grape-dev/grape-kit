@@ -2623,6 +2623,19 @@ function printResidualHint() {
   console.log('  清理命令: npx -y @grape-dev/grape-kit uninstall --clean-global')
 }
 
+/** 帮助输出（唯一实现）：用法行 + 宿主列表 + 末尾仓库主页文档链接行（#63）。
+ *  `help` / 无参 / `--help` / `-h` / `<子命令> --help` 一律走这里——帮助文本是 CLI 契约面，
+ *  再散写一份就会让末行文档链接只出现在某个入口（Spec AC1 要求 doctor --help 末尾也在场）。 */
+function printUsage() {
+  console.log(`用法: node setup.mjs install|uninstall|doctor [--target ${SUPPORTED_TARGETS.join('|')}] [--probe]`)
+  console.log('      node setup.mjs uninstall [--target <宿主>] [--clean-global] [--dry-run]   同时清理 ~/.grape 凭据与使用痕迹（--dry-run 先预览）')
+  console.log('      node setup.mjs auth init --token <grape_...> [--base-url <url>]   凭据唯一写入入口（文件通道 + env 指引）')
+  console.log('      node setup.mjs intro                   重看安装后能力地图（与宿主无关，随时可用）')
+  for (const [name, host] of Object.entries(HOSTS)) console.log(`  --target ${name.padEnd(10)} ${host.label}`)
+  // 用户常从帮助里找项目入口：末行固定给仓库主页（测试锁末行，勿插到中间）
+  console.log('Documentation: https://gitcode.com/grape-dev/grape-kit')
+}
+
 /* ---------- main ---------- */
 
 // 本文件是 CLI 入口（package.json bin.grape-kit），脚本主体即 main：不做「入口 vs import.meta.url」
@@ -2631,6 +2644,13 @@ function printResidualHint() {
 // 静默 exit=0 无输出（PR #36 QA P0）。需要单测的清理逻辑放在 src/credential-channels.mjs。
 if (cmd === '--version' || cmd === 'version' || cmd === '-v') {
   console.log(JSON.parse(readFileSync(join(HERE, 'package.json'), 'utf8')).version)
+  process.exit(0)
+}
+
+// `--help` / `-h` 属帮助查询，不得落进执行分支：修复前 `doctor --help` 会直接跑一次 doctor 自检
+// （#63 判断项：帮助面被绕过）。帮助面收敛到 printUsage 单点，末行文档链接对全部入口一致。
+if (process.argv.slice(2).some((a) => a === '--help' || a === '-h')) {
+  printUsage()
   process.exit(0)
 }
 
@@ -2723,10 +2743,7 @@ if (cmd === 'intro') {
   }
 } else {
   // intro 不吃 --target（只读本地凭据状态，重看能力地图与宿主无关）：与 install/uninstall/doctor 拆行，
-  // 否则用户会以为 `grape-kit intro --target codearts` 能指定宿主
-  console.log(`用法: node setup.mjs install|uninstall|doctor [--target ${SUPPORTED_TARGETS.join('|')}] [--probe]`)
-  console.log('      node setup.mjs uninstall [--target <宿主>] [--clean-global] [--dry-run]   同时清理 ~/.grape 凭据与使用痕迹（--dry-run 先预览）')
-  console.log('      node setup.mjs auth init --token <grape_...> [--base-url <url>]   凭据唯一写入入口（文件通道 + env 指引）')
-  console.log('      node setup.mjs intro                   重看安装后能力地图（与宿主无关，随时可用）')
-  for (const [name, host] of Object.entries(HOSTS)) console.log(`  --target ${name.padEnd(10)} ${host.label}`)
+  // 否则用户会以为 `grape-kit intro --target codearts` 能指定宿主。
+  // 未知子命令 / `help` 同样打印帮助（含末行文档链接）：帮助面只有 printUsage 一处实现。
+  printUsage()
 }
