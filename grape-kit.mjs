@@ -18,7 +18,7 @@ import { homedir, tmpdir } from 'node:os'
 import { join, dirname, resolve, basename } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { spawnSync } from 'node:child_process'
-import { checkUpdateStatus, formatUpdateNotice } from './src/update-check.mjs'
+import { checkUpdateStatus, formatUpdateNotice, compareVersions } from './src/update-check.mjs'
 import { resolveCredentials, getBaseUrl, grapeHome, readAuthChannel, npxCacheRoot, apiRequest, hintFor } from './src/api.mjs'
 import { classifyRegQuery, REG_QUERY } from './src/registry.mjs'
 import { CREDENTIAL_ENV_KEYS, BACKUP_NAMESPACE, scanRcResidues, cleanCredentialChannels } from './src/credential-channels.mjs'
@@ -196,9 +196,37 @@ function printInstallGuide() {
   }
   console.log(`\n${capabilityMenu()}\n`)
 }
-const baseChecks = () => [nodeCheck(), ...envChecks()]
+/** Issue #62：CHANGELOG 最新版本节与 package.json version 的一致性检查（发版簿记纪律的自检面）。
+ *  版本节口径与 test/changelog.test.mjs 的 sections() 一致：只认 `## <version> (<YYYY-MM-DD>)` 形式的
+ *  节头，`## Unreleased` 与其它二级标题不算版本节；文件缺失 / 无任何版本节 → cv = null。
+ *  比较一律复用 src/update-check.mjs 的 compareVersions（semver 含预发布语义：0.5.3-next.2 < 0.5.3），
+ *  不自造比较器。三态前缀契约（printChecks）：ok（ → [ok]；note（ → [--]；无前缀 → [!!]——
+ *  warn 档必须写 note（ 前缀，写成 warn（ 会被渲染成 [!!]，把补账提示误报成必须修复的失败项。
+ *  读文件/解析异常一律降级 warn（note）不得抛出：账本读失败不构成「账先于包」的证据，
+ *  不能阻断「没有 [!!] 即就绪」的安装引导结论。零网络、零新依赖。 */
+function changelogVersionCheck() {
+  const label = 'CHANGELOG 版本节'
+  try {
+    const pv = JSON.parse(readFileSync(join(HERE, 'package.json'), 'utf8')).version
+    let cv = null
+    if (existsSync(join(HERE, 'CHANGELOG.md'))) {
+      for (const line of readFileSync(join(HERE, 'CHANGELOG.md'), 'utf8').split('\n')) {
+        const m = /^## (\S+) \((\d{4}-\d{2}-\d{2})\)$/.exec(line)
+        if (m) { cv = m[1]; break }
+      }
+    }
+    const cmp = cv === null ? -1 : compareVersions(cv, pv)
+    if (cmp === 0) return [[label, `ok（CHANGELOG 最新版本节 ${cv} 与 package.json ${pv} 一致）`]]
+    if (cmp === null) return [[label, `note（CHANGELOG ${cv} / package.json ${pv} 无法按 semver 解析，未做一致性判定）`]]
+    if (cmp > 0) return [[label, `package.json ${pv} 落后于 CHANGELOG ${cv}：账先于包，需先发版或回退该 CHANGELOG 节`]]
+    return [[label, `note（CHANGELOG 最新版本节 ${cv ?? '缺失'} 落后于 package.json ${pv}；发版前需补账）`]]
+  } catch {
+    return [[label, 'note（CHANGELOG / package.json 读取失败，未做一致性判定）']]
+  }
+}
+const baseChecks = () => [nodeCheck(), ...envChecks(), ...changelogVersionCheck()]
 /** 单宿主详情与裸 doctor 汇总共用的检查序列（CLI 位于 node 之后），避免位置切片耦合 */
-const baseChecksWithCli = () => [nodeCheck(), cliCheck(), ...envChecks()]
+const baseChecksWithCli = () => [nodeCheck(), cliCheck(), ...envChecks(), ...changelogVersionCheck()]
 /** 契约连通性探针：返回值必须自带三态前缀（printChecks 按前缀渲染，裸字符串一律 [!!]）。
  *  可达且 2xx → `ok（contract <状态码>）`；不可达/超时 → `note（网络不可达…）`（非失败结论，
  *  避免把网络故障误报成必须修复的故障）；其余状态码原样保留 → [!!]（契约端点真故障）。

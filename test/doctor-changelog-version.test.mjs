@@ -136,8 +136,10 @@ test('⑦ 既有检查行逐行不变：实现版剔除新增行后，与实现�
   const baseline = await run(join(baselineDir, 'grape-kit.mjs'), ['doctor', '--target', 'opencode'], baselineDir)
   assert.equal(patched.status, 0, patched.stderr)
   assert.equal(baseline.status, 0, baseline.stderr)
-  const kept = String(patched.stdout).split('\n').filter((l) => !l.includes(LABEL))
-  assert.deepEqual(kept, String(baseline.stdout).split('\n'), '剔除新增行后，既有行的顺序与文案必须与实现前基线完全一致')
+  // 输出含各自的临时目录路径（authFile / opencode.json 等）：归一化为占位符后逐行比对文案
+  const norm = (s, d) => String(s).split('\n').map((l) => l.split(d).join('<DIR>'))
+  const kept = norm(patched.stdout, patchedDir).filter((l) => !l.includes(LABEL))
+  assert.deepEqual(kept, norm(baseline.stdout, baselineDir), '剔除新增行后，既有行的顺序与文案必须与实现前基线完全一致')
   assert.ok(String(patched.stdout).includes(LABEL), '实现版应出现新增检查行')
   assert.ok(!String(baseline.stdout).includes(LABEL), '基线版不应出现新增检查行（锚点 sha 校验）')
 })
