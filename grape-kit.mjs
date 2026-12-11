@@ -203,8 +203,10 @@ function printInstallGuide() {
 function changelogCheck() {
   let pkgVersion = ''
   try { pkgVersion = JSON.parse(readFileSync(join(HERE, 'package.json'), 'utf8')).version || '' } catch { /* 包损坏由「版本更新」行暴露 */ }
+  // GRAPE_KIT_CHANGELOG_FILE 仅供测试注入缺失文件路径（验证真实 I/O 失败路径），生产默认读包内 CHANGELOG.md
+  const changelogFile = String(process.env.GRAPE_KIT_CHANGELOG_FILE || '').trim() || join(HERE, 'CHANGELOG.md')
   let text = null
-  try { text = readFileSync(join(HERE, 'CHANGELOG.md'), 'utf8') } catch { /* 缺失按无版本节处理 */ }
+  try { text = readFileSync(changelogFile, 'utf8') } catch { /* 缺失按无版本节处理 */ }
   return changelogVersionCheck({ pkgVersion, changelogText: text }).line
 }
 /** 裸 doctor 与全部宿主共用的基础序列（CHANGELOG 版本节放末尾，不影响既有行的位置与语义） */

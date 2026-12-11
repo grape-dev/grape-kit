@@ -4,7 +4,7 @@ import { spawn } from 'node:child_process'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { parseLatestVersionSection, compareVersions, changelogVersionCheck } from '../src/changelog-check.mjs'
+import { parseLatestVersionSection, changelogVersionCheck } from '../src/changelog-check.mjs'
 
 /* Issue #61：doctor 新增「CHANGELOG 版本节」与 package.json version 的一致性检查。
  * Seam 1 = 纯函数（解析 / 比较 / 三态文案，无 I/O），Seam 2 = CLI 公开入口 `doctor [--target <宿主>]`
@@ -114,22 +114,6 @@ test('parseLatestVersionSection：v 前缀 / 无日期 / prerelease 均可识别
   assert.equal(parseLatestVersionSection(''), null)
   // 三级标题与行内提及不是版本节头
   assert.equal(parseLatestVersionSection('### 1.2.3\n\n见 1.2.3 节\n'), null)
-})
-
-test('compareVersions：数值比较（多位数不回退字典序）', () => {
-  assert.equal(compareVersions('0.10.0', '0.9.9'), 1)
-  assert.equal(compareVersions('0.5.3', '0.5.3'), 0)
-  assert.equal(compareVersions('1.0.0', '0.99.99'), 1)
-  assert.equal(compareVersions('0.5.2', '0.5.3'), -1)
-})
-
-test('compareVersions：prerelease 按 semver —— 有 prerelease < 无 prerelease，段序号按数值', () => {
-  assert.equal(compareVersions('0.5.3-next.2', '0.5.3'), -1)
-  assert.equal(compareVersions('0.5.3', '0.5.3-next.2'), 1)
-  assert.equal(compareVersions('0.5.3-next.2', '0.5.3-next.10'), -1)
-  assert.equal(compareVersions('0.5.3-next.2', '0.5.3-next.2'), 0)
-  // 数字段 < 非数字段（semver 11.4.3）
-  assert.equal(compareVersions('0.5.3-2', '0.5.3-next'), -1)
 })
 
 test('changelogVersionCheck：一致 → ok', () => {

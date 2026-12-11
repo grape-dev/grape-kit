@@ -229,3 +229,18 @@ test('formatUpdateNotice：doctor 与 MCP 共用文案，包含两个等价开�
   assert.match(msg, /GRAPE_KIT_SKIP_UPDATE_CHECK=1/)
   assert.match(msg, /GRAPE_KIT_NO_UPDATE_CHECK=1/)
 })
+
+// semver 单源：doctor「CHANGELOG 版本节」复用此实现，锁定多段 prerelease（连字符不截断）行为
+test('compareVersions：数值按位比较、多段 prerelease 不截断', async () => {
+  const { compareVersions } = await import('../src/update-check.mjs')
+  assert.equal(compareVersions('0.10.0', '0.9.9'), 1)
+  assert.equal(compareVersions('0.5.3', '0.5.3'), 0)
+  assert.equal(compareVersions('0.5.3-next.2', '0.5.3'), -1)
+  assert.equal(compareVersions('0.5.3-next.2', '0.5.3-next.10'), -1)
+  assert.equal(compareVersions('0.5.3-2', '0.5.3-next'), -1)
+  // 连字符多段 prerelease 整段比较（旧副本 split('-', 2) 会截断成 0）
+  assert.equal(compareVersions('0.5.3-next-beta', '0.5.3-next'), 1)
+  assert.equal(compareVersions('0.5.3-next', '0.5.3-next-beta'), -1)
+  // 不可解析 → null（未知态）
+  assert.equal(compareVersions('not-a-version', '0.5.3'), null)
+})
