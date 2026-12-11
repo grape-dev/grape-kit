@@ -23,7 +23,12 @@ jobs:
       matrix:
         node-version: [20, 22]
     steps:
+      # 完整历史（fetch-depth: 0）：test/doctor-changelog-version.test.mjs 用例⑦ 以固定锚点 sha
+      # （db234d1:grape-kit.mjs）取实现前基线做既有行逐行比对；actions/checkout 默认 fetch-depth: 1 的
+      # 浅克隆下该对象不可达，用例会退化为 skip（见该文件 baselineKitSource）。
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: ${{ matrix.node-version }}

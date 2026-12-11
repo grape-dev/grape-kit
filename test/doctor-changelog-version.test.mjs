@@ -16,7 +16,8 @@ import { join } from 'node:path'
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url))
 const LABEL = 'CHANGELOG 版本节'
-/** 实现前基线（dev tip，本 PR 的 merge-base）：用例⑦ 既有行比对锚点；既有检查行文案演进时随发版更新此 sha */
+/** 实现前基线（dev tip，本 PR 的 merge-base）：用例⑦ 既有行比对锚点；既有检查行文案演进时随发版更新此 sha。
+ *  该对象只在完整历史的克隆里可达——CI 用 actions/checkout 的 fetch-depth: 0 保证它被拉下来（见 .github/workflows/ci.yml）。 */
 const BASELINE_SHA = 'db234d162b62ab3a648a0964ede85515a0e38f39'
 
 const dirs = []
@@ -74,6 +75,19 @@ function fixture(pkgVersion, changelogBody, { kitSource = join(ROOT, 'grape-kit.
   return dir
 }
 
+/** 实现前基线版 grape-kit.mjs（用例⑦ 的对照组），从锚点提交读取；锚点对象不可达时返回 null。
+ *  浅克隆（如 actions/checkout 默认 fetch-depth=1）下锚点提交不在本地对象库，`git show` 会报
+ *  「exists on disk, but not in <sha>」——这是环境缺失而非行为回归，调用方据此显式 skip 并注明；
+ *  对象可达却读不出文件则照实抛错，不降级成 skip。 */
+function baselineKitSource() {
+  try {
+    execFileSync('git', ['-C', ROOT, 'cat-file', '-e', BASELINE_SHA], { stdio: 'ignore' })
+  } catch {
+    return null
+  }
+  return execFileSync('git', ['-C', ROOT, 'show', `${BASELINE_SHA}:grape-kit.mjs`], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 })
+}
+
 const md = (body) => `# Changelog\n\n${body}`
 const section = (v, d) => `## ${v} (${d})\n\n### Added\n\n- fixture 条目\n`
 
@@ -126,11 +140,15 @@ test('⑥ 预发布号（0.5.3-next.2 节 / package 0.5.3）→ [--]（compareVe
   assert.ok(!doctorLine(r).includes('[!!]'), `自造比较器会把 0.5.3-next.2 判成大于 0.5.3 触发 [!!]：${doctorLine(r)}`)
 })
 
-test('⑦ 既有检查行逐行不变：实现版剔除新增行后，与实现前基线（' + BASELINE_SHA.slice(0, 7) + '）输出完全相等', async () => {
+test('⑦ 既有检查行逐行不变：实现版剔除新增行后，与实现前基线（' + BASELINE_SHA.slice(0, 7) + '）输出完全相等', async (t) => {
+  const baselineSource = baselineKitSource()
+  if (baselineSource === null) {
+    return t.skip(`基线对象 ${BASELINE_SHA.slice(0, 7)}:grape-kit.mjs 不在本地对象库（浅克隆；CI 已配 fetch-depth: 0，本地可 git fetch --unshallow 后复跑）——既有行逐行比对未执行`)
+  }
   const changelog = md(section('0.5.3', '2026-12-09'))
   const patchedDir = fixture('0.5.3', changelog)
   const baselineKit = join(patchedDir, 'baseline-grape-kit.mjs')
-  writeFileSync(baselineKit, execFileSync('git', ['-C', ROOT, 'show', `${BASELINE_SHA}:grape-kit.mjs`], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 }))
+  writeFileSync(baselineKit, baselineSource)
   const baselineDir = fixture('0.5.3', changelog, { kitSource: baselineKit })
   const patched = await run(join(patchedDir, 'grape-kit.mjs'), ['doctor', '--target', 'opencode'], patchedDir)
   const baseline = await run(join(baselineDir, 'grape-kit.mjs'), ['doctor', '--target', 'opencode'], baselineDir)
