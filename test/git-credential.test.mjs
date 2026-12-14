@@ -271,6 +271,24 @@ test('Critical：git 仓库内写入 .git/info/exclude 的 /.grape/，check-igno
   } finally { rmSync(ws, { recursive: true, force: true }) }
 })
 
+test('Critical：.grape/git-askpass.sh 已被 git 跟踪时 fail-closed 拒绝写盘并指引 git rm --cached（Issue #67）', async () => {
+  const ws = tmpWs()
+  try {
+    execFileSync('git', ['init', '-q', ws])
+    const rel = POSIX ? '.grape/git-askpass.sh' : '.grape/git-askpass.cmd'
+    mkdirSync(join(ws, '.grape'), { recursive: true })
+    const pre = join(ws, rel)
+    writeFileSync(pre, 'PRE_EXISTING', { mode: 0o600 })
+    execFileSync('git', ['add', rel], { cwd: ws })
+    await assert.rejects(
+      runCred({ session_id: 'tkos_1', owner: 'acme', repo: 'demo', workspace: ws }, { apiModule: fakeApi({ __ws: ws }), now: () => NOW, platform: 'linux' }),
+      (e) => e.status === 400 && /git rm --cached/.test(`${e.message} ${e.hint || ''}`),
+      '已跟踪路径必须 fail-closed 并给出 git rm --cached 指引',
+    )
+    assert.equal(readFileSync(pre, 'utf8'), 'PRE_EXISTING', '已跟踪文件不得被改写')
+  } finally { rmSync(ws, { recursive: true, force: true }) }
+})
+
 test('Critical：无法确认 .grape 被排除（伪 git 目录 / rev-parse 失败）时拒绝写盘', async () => {
   const ws = tmpWs()
   try {

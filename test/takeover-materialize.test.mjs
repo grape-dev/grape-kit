@@ -172,6 +172,37 @@ test('T4 git 工作区：token 文件写入 .git/info/exclude 并通过 check-ig
   } finally { drop(cwd) }
 })
 
+test('T4b 已跟踪 token 文件：fail-closed 拒绝落盘、不含 excluded:true，并指引 git rm --cached（Issue #67）', async () => {
+  const cwd = tmp()
+  try {
+    execFileSync('git', ['init', '-q'], { cwd })
+    const target = join(cwd, TAKEOVER_TOKEN_FILENAME)
+    writeFileSync(target, 'old-plaintext')
+    execFileSync('git', ['add', TAKEOVER_TOKEN_FILENAME], { cwd })
+    const r = await materializeTakeoverToken('tko_new', cwd)
+    assert.equal(r.status, 'failed')
+    assert.notEqual(r.git_ignore?.excluded, true, '已跟踪路径不得返回 excluded:true 假象')
+    assert.match(r.reason, /已跟踪/)
+    assert.match(r.reason, /git rm --cached/)
+    assert.equal(readFileSync(target, 'utf8'), 'old-plaintext', '已跟踪文件不得被新 token 覆盖')
+  } finally { drop(cwd) }
+})
+
+test('T4c 子目录工作区（父仓 git 根）：token 落盘并按相对 toplevel 规则排除（与 #66 共享判据）', async () => {
+  const root = tmp()
+  const sub = join(root, 'sub')
+  try {
+    mkdirSync(sub, { recursive: true })
+    execFileSync('git', ['init', '-q'], { cwd: root })
+    const r = await materializeTakeoverToken('tko_sub', sub)
+    assert.equal(r.status, 'ok', r.reason)
+    assert.equal(r.git_ignore.is_git, true)
+    assert.equal(r.git_ignore.excluded, true)
+    assert.match(String(r.git_ignore.rule || ''), /\/sub\/\.grape-takeover-token$/)
+    execFileSync('git', ['check-ignore', '-q', `sub/${TAKEOVER_TOKEN_FILENAME}`], { cwd: root })
+  } finally { drop(root) }
+})
+
 test('T6 平台下发的 bundle.env.GRAPE_AUTH_FILE 在工作区内时沿用该路径（{{CWD}} 渲染），越界退回默认文件名', async () => {
   const cwd = tmp()
   try {
