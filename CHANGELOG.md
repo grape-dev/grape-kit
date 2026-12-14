@@ -6,7 +6,187 @@
 
 ## Unreleased
 
-暂无待发布变更。下一开发周期的用户可见变更先落本段（按 Added / Changed / Fixed 归类，见 CONTRIBUTING §7），发版时并入对应版本节。
+### Added
+
+- **doctor「CHANGELOG 版本节」一致性检查（#61）**：`doctor`（裸模式与全部 `--target` 宿主）新增一行 `CHANGELOG 版本节`，比对 kit 自身 `CHANGELOG.md` 最新版本节与 `package.json` 的 `version`——一致 → `[ok]`；CHANGELOG 缺版本节或落后于包版本 → `[--]`（文案标明「发版前需补账」，不改变「没有 `[!!]` 即就绪」契约）；`package.json` 落后于 CHANGELOG → `[!!]`（账先于包纪律被破坏）。解析 / 比较 / 三态文案收敛在 `src/changelog-check.mjs` 纯函数（跳过 `## Unreleased` 与围栏代码块——按开围栏字符与长度闭合，长围栏内的短围栏不误判闭合；取文件首个版本节；semver 比较复用 `src/update-check.mjs` 的 `compareVersions` 单一实现，含 prerelease 与多位数，不引入依赖，不可解析按未知态 `[--]`）；CHANGELOG 文件缺失按无版本节 `[--]` 处理，旧安装包不崩溃。不发版：`package.json` version 未改。
+
+## 0.5.3 (2026-12-09)
+
+> **stable 转正版（latest）**：0.5.3-next.2 dev 载荷转正——WorkBuddy 接管产物落盘、按端点分流凭据、4 个只读 PR/QA 工具（#53）、遥控 skill CLI 通道与 confirm done 判据（#57）、POSIX GIT_ASKPASS 0700（#31）。0.5.2 保持历史。
+
+### Added
+
+- **接管产物真实落盘（#53，工具面 50→54）**：`grape_takeover_start` 现在把接管包里的三类产物真正写进运行工作区——`bundle.assets.skill`（inline / zip / OBS `zip_url`）→ `<cwd>/.grape-takeover-skills/<skill>/`（含 `references/`）；`bundle.assets.scripts` → `<cwd>/.grape-takeover-scripts/`（目录 0700、普通脚本 0600、exec 脚本 0700）；`bundle.env.GRAPE_SESSION_TOKEN` → `<cwd>/.grape-takeover-token`（0600，JSON `{token, base_url}` auth 文件）并把 `GRAPE_AUTH_FILE` 回填到返回的 `bundle.env`，干净工作区可直接 `export GRAPE_AUTH_FILE=<path>` 让子进程以 tko_ 身份继续。token 写盘前先向 `.git/info/exclude` 写入 `/.grape-takeover-token` 并 `git check-ignore --no-index` 复核（凭据不进提交，非 git 工作区跳过）；三类物化各自独立，失败只置 `status:'failed'` + `reason` 并在渲染中告警，不作废已建立的接管会话，渲染全程不回显 token 明文。脚本/条目路径复用既有安全写入（技能名白名单、逐段路径校验、拒符号链接、0700/0600 权限）。
+- **按端点分流 tko_ / 用户级凭据（#53）**：`progress` / `request-finish` 走会话级 tko_（`GRAPE_SESSION_TOKEN`，或 `GRAPE_AUTH_FILE` 指向的落盘 token），`status` / `abort` / `finish` 走用户级 `grape_`（`GRAPE_API_TOKEN` / `GRAPE_AUTH_FILE` / `~/.grape/config.json`）。新增显式凭据选择（`AUTH_SESSION` / `AUTH_USER` / 只读 `AUTH_ANY`）与 token 身份分类：会话级 token 不再被当作用户级凭据，`GRAPE_API_TOKEN` 里只有 tk_/tko_ 时按身份错配处理。身份不符或服务端 403 统一输出 `required_auth`（说明该端点需要哪类凭据 + 下一步），**不静默回退到另一身份重试**；服务端 401 单列 `token_expired`（tko_ 过期重开接管/续期，用户级凭据过期重置 API Key），不再把「不要换 token」与「重置 API Key」拼成矛盾指引；`finish` 不再以 tko_ 反复 403。
+- **PR / diff / QA 结论只读工具（#53）**：`grape_list_pulls`（`GET /api/git-repo/{owner}/{repo}/pulls`）· `grape_get_pull`（`.../pulls/{number}`）· `grape_get_pull_files`（`.../pulls/{number}/files`，文件名/状态/增删行/diff 存在性）——三者 scope=session（tk_/tko_），用户级 grape_ 403 时渲染 `required_auth`；`grape_get_issue_review_result` 从 issue 事件 `structured_output` + `review_point`/`pipeline.review_status` 派生 QA 结论（verdict/reason/evidence/最近审核事件，无事件显式 `unknown`）。全部 GET-only，**不新增写 PR / 评审 / 合 PR 能力**。`grape_get_pull` 按真实 payload 判读：`merge_readiness` 的 `mergeable` / `can_merge_check` / `approval_reviewers_required_passed` 在 `fields` 内，结论以 `ready` / `verdict` 为准（扁平旧形态仍兼容），不再输出 `undefined`。`grape_get_pull_files` 不再暴露 `page` / `per_page`：被调端点实测忽略分页参数、一次性返回全部改动文件；仅当响应自带 `_pagination` 时才以 `changed_files` 为权威总数并标注 `has_more`，需要严格分页请走 `grape git-repo pulls files`（CLI 自动翻页）。
+- **遥控 skill CLI 通道与 confirm done 判据补全（#57）**：`skills/grape-remote/SKILL.md` 新增「CLI 通道」小节——宿主 MCP `env` 只在连接器进程生效、CLI 需显式导出或 `auth init`；CLI 默认 `base_url=http://localhost:8000`（需 `GRAPE_BASE_URL` 覆盖）；`--issue_id` 取 `grape issues detail --json-out` 的内部 `issue_id` 而非 issue number，并附命令模板（`confirm done` 必带 `--json '{"confirmation":"..."}'`，契约 `requestBody.required=true`）。补 `confirm done` 失败归因顺序（先查 number/issue_id 语义，再判 401/403）与通道语义（端点 `x-token-scope=user_only`：用户级 `grape_` / Web JWT 放行，会话级 `tk_` → 403，下一步换用户级凭据或 `GRAPE_CLI_MODE=USER`）、vod 单节点 `completed` 属正常终态非停滞、触发前 `grape_get_pipeline_info` 的 running 前置检查与空 `dev_scene` 的 sre 缺失预警、coding 等长节点 >300s 的耗时预期与 `grape_get_task_status` 复查。`grape_confirm_done` 工具 description 同步 number→issue_id 解析与失败判据。
+
+### Changed
+
+- **接管落盘收敛为单一实现（#53）**：dev 分支并行落地的 `src/takeover-packaging.mjs`（脚本写 `.grape-takeover/` 扁平目录、token 写纯文本）与 Spec 指定的 `src/skill-materialize.mjs` 重复；本版保留 `skill-materialize.mjs` 一套（脚本目录 0700 / 普通 0600 / exec 0700、subdir 保留、token 为 `{token, base_url}` JSON auth 文件、`.git/info/exclude` 复核），删除重复模块与其测试——纯文本 token 无法被 `GRAPE_AUTH_FILE` 的 JSON 文件通道读取，属不可用实现。同时保留 dev 侧 `renderPipeline` 的「业务状态（阶段/节点态/审核/SRE）」行。
+- **接管凭据路径沿用平台下发**：`materializeTakeoverToken` 接受 `bundle.env.GRAPE_AUTH_FILE`，`{{CWD}}` 按本地 workspace 渲染；仅当解析后仍在工作区内才沿用该路径，上跳/越界路径拒绝并退回 `.grape-takeover-token`。落盘前逐段校验自定义路径的中间目录，父目录为符号链接时拒绝写入（防凭据被写到工作区外）；渲染的 git 排除规则改用实际落盘相对路径，不再硬编码默认文件名。
+- **接管脚本字符串数组缺 filename 的行为收窄**：`bundle.assets.scripts` 为字符串数组且无 filename/name 时，由早期实现的默认命名改为显式 `status:'failed'` + reason（不猜扩展名、不静默丢弃）。
+- **只读 PR 渲染别名与默认过滤对齐既有工具**：`grape_list_pulls` 未传 `state` 时默认 `open`（不再放大为 `all`）；`grape_list_pulls` / `grape_get_pull` / `grape_get_pull_files` 渲染恢复 `source_branch`/`target_branch`、`mergeable`/`merge_status`、`additions_count`/`deletions_count`/`path` 等旧字段别名。
+- **request-finish 内部会话读取改用只读 `AUTH_ANY`**：洁净工作区仅提供 tko_ 时也能读到会话 `agent_type`，不再静默跳过 coding 产物校验；`required_auth` 指引按实际端点区分（只读 pulls 不再误写为 progress / request-finish）。
+
+- **接管脚本与凭据的落盘口径补齐（#53 复审）**：`assets.scripts` 写盘前把 `{{CWD}}` 替换为本地 workspace（物化文件不残留占位符，平台 `.ps1` env 脚本可直接执行）；数字 `mode` 统一按权限位解释（`{mode:600}` 不再被判为可执行）；`.grape-takeover-scripts/` 与 token 一样写入 `.git/info/exclude` 并 `check-ignore` 复核（脚本不随 `git add -A` 进提交，失败仅告警）。
+- **只读 PR 工具口径与文档同步（#53 复审）**：`grape_list_pulls` 描述默认值与 native 对齐为 `state=open`（看已合并显式传 `state=all`）；三个只读 PR 工具描述限定「接管窗口内可用」，并给交回后替代通道（`grape git-repo pulls` / WebUI）；`docs/20261114-takeover-architecture.md` 补「接管产物物化（scripts/token）」与「按端点分流凭据」两节、工具面改为 54，`docs-sync` 增加 `docs/` 工具面与章节断言；`INSTRUCTIONS` 的 403 边界补第三类（session-only 只读 GET）。四个只读工具 render 的异常兜底统一附下一步。
+- **Windows 路径用例披露（#53 复审）**：`materializeTakeoverScripts` 不再接收 `platform` 形参（没有 win32 分支就不保留该参数，「有参数无分支」的伪契约删除），权限位按当前平台文件系统直接落盘；Windows 落盘路径**未实机验证**；用例名与本节明确披露（POSIX 实机 + 路径穿越用例，win32 不做文件系统断言）。
+- **401/403 口径与换券归类对齐实现（#53 第 6 轮复审）**：README 双语把「服务端 401/403 归到同一出口」改为两路分列——**403 → `required_auth`**（身份/能力边界，不重试、不换 token）、**401 → `token_expired`**（`tko_` 过期重开接管/续期，用户级凭据过期重置 API Key，两段互斥指引不合并），与 `src/api.mjs` 的 `AUTH_*` 分流及架构文档 §3.5 同口径。`INSTRUCTIONS` 把 `grape_git_credential` 从「session-only 只读 GET」列表拆出，单列「换券（有本地写盘副作用，需会话级 tk_/tko_）」——该工具换一次性本仓券并写 `.grape/git-askpass.sh`/`.cmd` 与 `.git/info/exclude`，与 CONTRIBUTING §6「例外只读 GET 端点必须无副作用」一致；403 边界随之由三类改为四类。新增 2 个用例（`docs-sync` README 双语 401/403 分列、`server` 换券不并入只读 GET），单测 601→603。
+- **第 7 轮复审收口（#53）**：`renderReviewResult` 补 `_下一步：_`（此前四个只读 render 里只有它缺）——`passed` 指向人工确认合入/交回（本工具不合 PR）、`rejected` 指向回 coding 修复后重提、`pending` 等 QA 决定、`verdict=unknown` 不再是「只说明原因、零动作」，改为用 `grape_get_issue_events` 直读事件流或等 QA 节点产出决定后重读；README 双语去掉写死的单测数（改为「以 `npm test` 实际输出为准」，与 CONTRIBUTING §6「单测数不写死」一致）；`docs/20261114-takeover-architecture.md` 流程图标签改为「54 工具面（其中 takeover ×6 / git 写回 ×2 / 只读 PR·QA ×4）」，分项不再被读成合计 12；`materializeTakeoverScripts` 删除未使用的 `platform` 形参并同步 JSDoc 与用例（不留「有参数无分支」的伪契约）。
+
+### Fixed
+
+- **403 通道归类按端点纠偏（#57 第 9 轮复审）**：`INSTRUCTIONS` 不再把 `confirm-done` 列入「tk_ 专属端点」——该端点 `x-token-scope=user_only`，与会话级 `tk_` 方向相反；403 边界由四类改为五类，单列 `user_only` 一类并给出下一步（换用户级 `grape_` / Web JWT，或设 `GRAPE_CLI_MODE=USER`，或走 WebUI 确认完成）。`grape_confirm_done` 的 403 hint 从审核端点 `reviewPost` 的 tk_ 方向拆出（新增 `CONFIRM_DONE_USER_ONLY_HINT`），不再把用户推向错误凭据。新增 2 个用例（`server` INSTRUCTIONS 归类、`tools` confirm_done 403 hint），单测 613→615。
+
+## 0.5.3-next.1 (2026-12-02)
+
+> **npm next 通道候选版**：以 `npm publish --tag next` 发布——latest 仍指 0.5.2。载荷为 0.5.3-next.0 之上的 doctor 契约连通性显示修复（#52）与 WorkBuddy 接管收口（#53/#54）；转正 0.5.3 stable 另批。
+
+### Changed
+
+- **WorkBuddy 端云接管收口**（#53 / #54，PR !59 + !63，WorkBuddy 专家 1.1.7 联调暴露缺陷）：takeover_start 后把 `assets.scripts` 与 `env.GRAPE_SESSION_TOKEN` 落盘到工作区 `.grape-takeover/`（token 0600）；新增只读工具 `grape_list_pulls` / `grape_get_pull` / `grape_get_pull_files`；pipeline 渲染补 `issue_stage` / `issue_task_status` / `review_status` / `sre_result`，`review_status=pending_review` 时 verdict 明确提示「节点已完成但业务待审核」（消除 4/4 completed 与业务态的口径困惑）；review-pass/reject 改走修复后的 review 方法（405→403 语义对齐）；packaging 补路径穿越防护与测试。
+
+### Fixed
+
+- `doctor` 契约连通性成功/不可达路径对齐三态前缀（#52）：`connectivityCheck()` 返回值此前把成功与网络故障都落成裸串，`printChecks()` 统一判定下误渲染为 `[!!]`。现在 2xx → `ok（contract <code>）`（`[ok]`）、不可达/超时/无输出 → `note（网络不可达/超时，非凭据结论；请确认服务端已启动且地址可达）`（`[--]`），其它状态码原样返回仍 `[!!]`（契约端点真故障需修复）；三态判定仍只在 `printChecks()` 一处。不发额外网络请求、不带 `--probe` 零网络行为不变、无 API/MCP 契约变化。
+
+## 0.5.3-next.0 (2026-12-02)
+
+> **npm next 通道候选版**：以 `npm publish --tag next` 发布——latest 仍指 0.5.2，`npm i -g @grape-dev/grape-kit` 默认不落本版。载荷：服务端 2.3.1a1 契约联动（#50 review.decide）与 doctor 凭据有效性探针（#46）；转正 0.5.3 stable 另批。
+
+### Changed
+
+- **服务端契约联动（服务端 2.3.1a1，来源：版本联动发版单 #50）**：按最新 `GET /api/health` 握手（`version=2.3.1a1`、`capabilities=["review.decide"]`）刷新内置端点快照。审核工具对齐 `review.decide` 决定语义：`grape_review_pass` / `grape_grape_review_reject` 端点由旧 `/api/issues/{owner}/{repo}/{number}/review-*` 改为契约端点 `/api/issues/{issue_id}/review-*`（直读 `GET /api/issues/{owner}/{repo}/{number}` 解析内部 `issue_id`，与 `confirm-done` 共用 resolver；避开列表默认 `per_page=20` 导致待审 issue 不在首页时误报 404）；请求体对齐 `_ReviewPassBody`（`target`/`evidence`/`pr_number`，`target` 仅 `processing`，`done` 只走人工 `confirm-done`）与 `_ReviewRejectBody`（`target`/`reason`，`target=processing|awaiting_input`）；旧 `comment` 入参保留为 `evidence`/`reason` 别名，既有调用不破坏。回执按 `changed`/`status`/`reason` 渲染真实结果，未命中给下一步（`grape_get_pipeline_info` 核对）。客户端能力握手新增声明 `review.decide=true`（`X-Grape-Client-Capabilities` 由能力映射单源生成，能力名常量 `CAP_REVIEW_DECIDE` 与 `capabilities.mjs` 门禁复用同一份字面量）。
+
+### Fixed
+
+- `doctor --probe` 增加凭据有效性探针（#46）：用 `resolveCredentials()` 解析出的**实际生效** token 真调 `GET /api/auth/me`，把「doctor 全绿但调用 401」变成「明确 FAIL + 一步修复」。200 → 新增 `[ok]`（含用户名与当前档位）；401 → `[!!]` 附 `hintFor(401)` 恢复指引与档位标签（runtime `①` / env `②` / file `③`），env 档额外提示「覆盖 file 档，优先清理 `GRAPE_API_TOKEN`」；网络不可达/超时与 5xx 一律 `note`（`[--]`，非凭据结论），不与凭据故障混淆。探针行紧邻「契约连通性」，11 个 doctor 入口（10 单宿主 + 裸 doctor 汇总）统一接入；无 token 时不发请求（维持「未设置（需配置凭据）」），不带 `--probe` 零网络行为不变，输出不回显 token。
+
+## 0.5.2 (2026-11-26)
+
+> **0.5.2-next 线转正版**（next.0/next.1/next.2 三候选合并转正）。转正条件全绿：真机 @next 回归（0.5.2-next.2 深链 + atomcode 5.2.8 全链实测）+ **#41 B1/B2/D 组深链回补完成**（载体 eos-cloud-album #67：workspace 入参优先 ✓、引用形态技能显式拒绝+零副作用 ✓、重复接管幂等 ✓、finish handoff.seq=116256 判据 ✓，证据评论 id 204345666）+ 用户批准。
+
+### Changed
+
+- 0.5.2-next 全部载荷转正进入 latest：#37 workspace 入参 / #38 win32 rc 双通道 / #39 OBS 引用物化修复 / atomcode 插件分发（根 manifest + integrations/ + 官方策展市场 PR #8）/ 0.5.1 线的 #28 技能物化、#30 派发判据、#31 git 写回、#32 capabilities 握手。
+
+## 0.5.2-next.2 (2026-11-26)
+
+> **npm next 通道候选版**：latest 仍指 0.5.1。载荷：AtomCode 官方策展市场（community 层）投稿所需的仓根 manifest。
+
+### Added
+
+- 仓根 `.atomcode-plugin/plugin.json`（AtomCode 插件 manifest，声明 skills/grape-remote）：AtomCode 官方策展市场（atomcode-plugins-official）community 层收录的前提——引擎按「仓根即插件」处理，需根 manifest 声明资产；经官方 validate.py 校验口径预检通过（skills frontmatter name/description 齐、name 合法、版本一致）。官方市场条目将 pin `v0.5.2-next.2`（与 npm 同号同源）；自建 marketplace 通道（integrations/atomcode/）并行保留。
+
+## 0.5.2-next.1 (2026-11-26)
+
+> **npm next 通道候选版**：latest 仍指 0.5.1。载荷为 0.5.2-next.0 之上新增的 AtomCode 插件分发支持。
+
+### Added
+
+- AtomCode 插件分发（devkit 先例落位）：根 `plugin.json`（agent-plugins.org 插件身份）+ `integrations/atomcode/` 完整 marketplace（`.atomcode-plugin/marketplace.json` + `plugins/grape-kit/`：plugin.json / mcp.json / skills/grape-remote / commands/grape-status.md）。安装：`atomcode plugin marketplace add <repo>` + `atomcode plugin install grape-kit@grape-kit-marketplace`；npm 发布面不受影响（files 白名单不含新目录）。**实测（atomcode 5.2.8）**：marketplace add → install → 9 文件落地全通；插件内 mcp.json 不自动注册，插件 README 与安装引导改为明确给出 `atomcode mcp add --global grape-kit npx -- -y -p @grape-dev/grape-kit grape-kit-mcp` 注册命令；MCP stdio 真实往返 50 工具 + 真实调用通过。
+
+## 0.5.2-next.0 (2026-11-26)
+
+> **npm next 通道候选版**：以 `npm publish --tag next` 发布——latest 仍指 0.5.1，`npm i -g @grape-dev/grape-kit` 默认不落本版。转正 0.5.2 stable 的条件：真机 `@next` 回归通过 + B1（workspace 入参物化落盘）/ B2（幂等）/ D 组（finish 判据）真机回补后另行批准。#39（OBS 物化误判）修复已并入本版。
+
+### Added
+
+- 本地接管 workspace 覆盖（#37）：`grape_takeover_start` 新增可选 `workspace`（本机绝对路径）。统一解析优先级 `args.workspace` > `bundle.workspace.cwd_hint` > `process.cwd()`（`resolveLocalWorkspace`，纯优先级、不探测存在性），技能物化目录、接管脚本 `{{CWD}}`、`GRAPE_AUTH_FILE` 均以解析出的本地路径为准，返回体带 `workspace_effective`；与云端 `cwd_hint` 不一致时渲染显式披露「云端工作区路径在本机不存在（<hint>），已改用 <本地路径>」，不静默替换。本地接管不再被云端路径锁死，且不依赖平台 #3620。
+- `GRAPE_AUTH_FILE` 本地化（#37）：`{{CWD}}` 占位符以本地 workspace 填充；位于 `cwd_hint` 根内的云端路径（含平台默认 `<hint>/.grape-takeover-token`）按前缀替换为本地 workspace；自定义绝对路径与相对路径一律不改写（相对路径不丢子目录），仅对绝对路径提示「本机可能不可读、source 前先确认」。
+
+### Fixed
+
+- `grape_git_credential` 换券会话根（#37）：改为单一解析器 `resolveCredentialSessionRoot`——`cwd_hint` 在本机存在时作可信越界边界（workspace 必须在其内，工作区外继续拒绝且不落盘），本机不存在（本地接管）时显式 workspace 即会话根并**明确降级披露**「无云端工作区可作越界边界、仅校验目录存在」，返回 `session_root` / `session_boundary` / `session_root_note`；workspace 必须是本机已存在的目录，工具描述与真实边界一致。
+- 接管技能物化不再把 OBS 引用形态写成 0 字节空文件（#39）：`assets.skill.files` 条目只持 `__obs_key__`（无 `content`/`text`/`data`/`body`）时，此前 `pickContent` 的 `?? ''` 兜底产出空串，落盘 0 字节 `.grape-takeover-skills/<skill>/<file>` 而接管 prompt 仍声称「技能已物化」，agent 读到空 SKILL.md。现在：① 条目无正文且持引用键 → 整包走引用解析（资产内短签 `zip_url`/`download_url`，或按 `skill_id` 调契约端点 `GET /api/skills/by-id/{id}/download` 取 `{url, expires_in}` 后拉 zip）→ 复用既有零依赖 ZIP 解压物化；② 两路都解析不出 → `failed()` 拒绝物化，reason 明示「引用形态技能需服务端转 inline/zip_url 下发，客户端不解析 OBS 引用」，盘上零副作用、接管会话不受影响；③ 条目既无正文也无引用键、或资产混入引用条目（不能只落半份技能）同样显式 `failed`，`?? ''` 空文件兜底全线移除。渲染行新增来源标注（`inline`/`zip`/`reference` 经引用形态拉取），成功给实际落盘条数、失败给 reason。新增 `api.skillDownload`（下载端点封装，`scope=user_only`）；本 issue 共 18 个单测（红-绿实现 7 例 + QA 复审修复 11 例）。QA 复审（PR !37）同批修齐：① 物化失败行按类别分派下一步——401/403 凭据 → 用户级 `grape_` 凭据环境或请服务端转 inline/zip_url（端点 `scope=user_only`，接管 `tko_`/`tk_` 凭据必 403）；下发格式问题 → 找平台改下发；网络/超时/短签过期 → 重开接管取新短签；删笼统「可重试」，工具描述补 403 凭据边界；② `apiRequest` 新增 binary 通道——下载端点非 OBS 形态直出 zip 二进制原样回传 Buffer，`zipSourceOf` 二进制分支经默认通道可达（注释与行为一致）；③ 物化 env 改为 `bundle.env` 与 `process.env` 合并（`process.env` 非空值优先），用户级凭据与 `GRAPE_BASE_URL` 不被平台会话环境遮蔽，自部署实例的下载请求不再回落默认生产域；④ 端点调用与 zip 拉取共用 15s 超时单旋钮（此前端点调用吃 `apiRequest` 30s 默认，接管最坏 +45s）；⑤ 判空口径统一（`hasBody` 单一谓词）：显式 `content:''` 与缺正文同判 `failed`，不落 0 字节文件、不遮蔽 `text` 等后续字段的非空取值
+- #38 修复 Windows 上 `uninstall --clean-global` 不清理 Git Bash 读取的 rc 文件：rc 通道（凭据行判据 / 扫描 / 清理 / 掩码备份）单列到 `src/credential-channels.mjs`，两平台共用同一份实现——`scanResidues()` 的 rc 扫描不再被 win32 平台门禁跳过，win32 分支删完注册表后不再提前 `return` 而是继续清理 `.bashrc` / `.bash_profile` / `config.fish`（注册表与 rc 是两条并列通道）。掩码备份不含明文凭据；写回保持原 CRLF 行尾，且改为原子替换（同目录临时文件 + rename，保留原权限位，单个 rc 被占用时只告警并继续清理其余文件，不再整段中断）。BOM 只在结果首行本身有内容时补回文件起点：首行凭据行被删后不再留下「只有 BOM 的一行」或落在中间行的 U+FEFF（两者都会被 bash 当成命令名，每次开 shell 多一条 `command not found`）。备份文件命名空间由模块单一导出，扫描旧含凭据备份与写新备份不再各写一份。README 双语同步 Windows 双通道口径。
+- #38 修正 `doctor` 无凭据时的 `(FAIL)` 误导读法：`GRAPE_API_TOKEN` token 行与「当前生效凭据来源」改为「未设置（需配置凭据）」/「未配置（需先配置凭据）」等措辞，仍保持 `[!!]` 分类与 `exit=0`，配置解析失败档仍以 `解析失败` 可辨识。。
+
+## 0.5.1 (2026-11-25)
+
+> **0.5.1-next.0 转正版**。next 通道回归（Linux @next 装机 + 474/474 单测 + stdio 冒烟 50 工具 + 真实调用）与 #23 Windows 11 实机回填均已完成（#23 实测记录见其评论；其中 win32 rc 文件清理分叉已登记转 fix 流程，不阻塞本版）。
+
+### Changed
+
+- package.json 新增 `mcpName` 字段：Official MCP Registry 归属验证要求（声明本包对应 Registry 条目 `io.github.grape-dev/grape-kit`），无功能影响。
+- 0.5.1-next.0 候选节所载全部载荷（#28 技能物化、#30 派发判据、#31 git 写回、#32 capabilities 握手）随本版转正进入 latest。
+
+## 0.5.1-next.0 (2026-11-25)
+
+> **npm next 通道候选版**：以 `npm publish --tag next` 发布——latest 仍指 0.5.0，`npm i -g @grape-dev/grape-kit` 默认不落本版。转正 0.5.1 stable 的条件：真机 `@next` 回归通过 + #23 Windows 11 回填后另行批准。（两项条件已于同日完成，转正见 0.5.1 节。）
+
+### Added
+
+- git 写回闭环（#31）：`grape_git_credential`（tko_ 换一次性本仓券，GIT_ASKPASS 0600，过期自检、无静默回退、symlink 与 exclude 复核）与 `grape_create_pull`（只建 PR）；`takeover_finish` coding 交回 branch/commit/PR 校验与 askpass 清理。工具面 48→50。
+- `grape_takeover_start` 物化平台下发的 `bundle.assets.skill`（#28）：接管建立后把节点技能落到本地工作区 `<cwd>/.grape-takeover-skills/<skill>/`（`SKILL.md` + `references/*`），渲染给出 `技能已物化：<path>` + 文件数 + 是否含 references——接管 prompt 里「技能已物化，直接读 SKILL.md」由指引变成事实。内联 `files`（数组或「路径→内容」映射）与 `zip_url` 两种下发都支持（zip 走 `zlib.inflateRawSync` 零依赖解压，仅 store/deflate，剥离 `<skill>/` 顶层前缀）；物化幂等覆盖，重复接管不叠加文件。
+- 物化安全面：技能名白名单 `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`（拒 `.` / `..` / `.skills` / 分隔符与盘符，非法即拒绝、不归一化），条目路径拒 `..`、绝对路径、反斜杠与盘符、`.skills` 段（大小写/尾点归一后比较），逐级 `lstat` 拒符号链接（含 zip 的 `S_IFLNK` 条目）并做落盘前缀校验；恒不写 `.skills/`（worker 会 rmtree 该目录）。zip 解压在 inflate 前按 `usize` 预检剩余额度并传 `maxOutputLength` 封顶（64MB），解压后校验长度与 CRC-32，压缩比无法绕过上限。
+- 客户端 capabilities 握手（Issue #32）：`grape_takeover_start` 接管前调 `GET /api/health` 读取服务端 `version` + `capabilities[]`，兼容 `string[]` / `{name:boolean}` / `{name:{supported:boolean}}` 三种形状；`CLIENT_CAPABILITIES` 随握手上报 `skills.multi=true`（新服务端可在 session 建立时拦截未声明支持的旧客户端）。节点 required 技能数 > 1 且服务端未声明 `skills.multi` 时 **fail-closed**：返回结构化拒绝体（稳定错误码 `E_CAP_UNSUPPORTED_MULTI_SKILL`，首行「**接管已被拒绝：E_CAP_UNSUPPORTED_MULTI_SKILL**」），含 required 技能、服务端版本、已声明能力、能力来源、握手时间与三条升级指引（升级服务端 / 升级 kit / 改为单技能节点），判据可追溯到本次握手；拒绝时不发起 takeover 请求，不再静默只跑 `skills[0]`。旧服务端仅允许单技能，单技能路径行为不变。
+- 旧服务端（`/api/health` 404 或缺字段）与网络失败按 `source=unknown`、`capabilities=[]` 处理，不伪造能力、不做长负缓存（下次调用重试）；TTL 过期后重取失败回退 `stale-cache` 并保留上一份真实握手结果。单技能 + 旧服务端行为不变。
+- `takeover_bundle.v2` 与 `skills.multi` 正交：v2 只描述 bundle 结构，不隐含多技能支持；客户端唯一判据是 `skills.multi`。
+- `normalizeSkills()` 技能清单解析单一入口（`skills[]` > `assets.skill` > `env.GRAPE_BOUND_SKILL`），供 #28 复用。
+
+### Changed
+
+- 接管渲染新增「技能物化」段：`ok` 给落盘路径、`legacy`（旧平台未下发技能包）与 `failed` 各给显式 warning，失败不作废已建立的接管会话。
+
+- `grape_takeover_finish` 派发判据对齐平台真实返回（#30）：已派发 = `handoff.seq>0` 或 `handoff.reason=already_dispatched`；平台不回填的 `next_seq`（恒 0）降级为辅助展示信号，不再据此误判「未派发」而重复补发/误告警。双判据缺失时以本轮 `handoff_seq` 为事件下界回读 issue 事件，只认本轮之后且非 `failed` 的下一节点 `a2a_event`，历史轮次/失败事件不再被当成本轮已派发。旧字段 `handoff_seq` 与结构化 `handoff.seq` 不同源，仅见 `handoff_seq` 时先回读核实、不直接判已派发。
+- 兜底派发范围由硬编码 `coding→qa` 改为按**场景链 `next`** 推导（缺省取场景接口 `scenes detail` 的节点 `next`，支持自定义链如 coding→review→sre）；响应未带链且场景接口不可用时不猜默认链、落 `pending` 待人工确认；场景链之外节点名仍原样上报、落 `pending` 待人工裁决；部署类节点（`sre`）保留用户确认门、不自动派发。`grape_takeover_status` 渲染与 finish 复用同一判据函数，口径不再漂移。
+- 事件回读增加 `issueEvents` 存在性守卫与 `total` 截断检测：api 模块缺该函数或分页截断时落 `pending`，不再误判「无事件」重复派发。
+- `grape_takeover_start` 成功路径的 render 披露 `capabilities: <version> [..]（来源 server）| 判据：通过（required=N）`，判据可追溯到本次握手；工具 description 补能力依赖与拒绝错误码说明。
+
+### Fixed
+
+- #30 修复 `next_seq` 恒 0 导致的「派发未证实」误告警与重复补发；补发响应缺事件 `seq` 仍判未证实、不冒充成功。
+- `grape_get_skill_detail` 不再静默截断 SKILL.md：常规体量（≤64KB，按 UTF-8 字节）**全文直出**（去掉旧的 `slice(0, 3000)`）；超过 64KB 时把正文**逐字节**写入 `os.tmpdir()` 下的临时文件（保留不删，供调用方读全文），返回文件路径 + 前 2000 字预览，并显式标注「已截断，全文在 `<path>`（共 N 字节）」。`grape_get_knowledge_detail` 的同类截断不在本次范围（单测 270→273）。
+
+## 0.5.0 (2026-11-25)
+
+### Added
+
+- **场景三段式工具面**（修复宿主实测 P3/P4/P5 的静默失败）：`grape_apply_scene` 改为走 `POST /api/scenes/market/{id}/apply` 在仓库内**创建场景副本**（响应带 `scene_id=custom-xxxxxxxx`），应用后**回读** `GET /api/scenes?repo=` 确认副本存在；输入只认市场数字 id 或场景名，未命中即本地拒绝（不再让服务端静默回落 `default`），`custom-` 副本 id 直接引导到新工具。`set_default=true` 时再调 `POST …/default-scene` 完成「设为仓库默认」。
+- `grape_set_repo_scene`：写 `managed_repos.dev_scene`（或 `clear=true` 清空回落智能推荐），写后回读 `dev_scene`，不一致时报「未确认」而不是宣称已切换。此前 kit 没有任何工具能改仓库默认场景，「应用场景」与「切换场景」被混为一谈。
+- `grape_list_scenes` 支持仓库视角：传 `owner/repo` 列仓库场景副本（`custom-xxxxxxxx`，`set_repo_scene` 的唯一合法入参），不传则列市场模板。
+- **技能上传/升级/跨 scope**（此前只能手搓 HTTP）：`grape_upload_skill` / `grape_update_skill` / `grape_convert_skill`。上传前做与服务端 `validate_skill` 同口径的本地预检（`SKILL.md`、frontmatter `name`/`version`/`description`、name 必须等于目录名、标签不得与 Agent 类型重名），一次列全部问题、**预检不过不发请求**；ZIP 由内置 `src/zip.mjs` 现场打包（顶层目录 = 技能目录名，UTF-8 文件名，零依赖），服务端 `detail.errors` 全量透出。
+- `grape_create_issue` 把 `description` 标为必填（服务端缺正文 400「任务描述必填」）。
+- 新增 5 个安装目标，`--target` 全量达到 10 个（`SUPPORTED_TARGETS` 由 5 扩到 10）：`codex` / `openclaw` / `hermes` / `atomcode` / `trae`。每个新宿主均提供 `install` / `uninstall`（含 `--dry-run`）/ `doctor`（含 `--probe`）/ `detect` 四件套，并纳入宿主自动检测与 `--target all` 汇总。
+- codex：`~/.codex/config.toml` TOML 托管块 `[mcp_servers.grape-kit]` + `[mcp_servers.grape-kit.env]`，只增删托管块与 grape-kit 表，保留其它表与注释；`GRAPE_CODEX_CONFIG` 可覆盖路径。
+- openclaw：`~/.openclaw/openclaw.json` 的 `mcp.servers.grape-kit`，兼容旧 `mcpServers` 键；`GRAPE_OPENCLAW_CONFIG` 可覆盖路径。
+- hermes：`~/.hermes/config.yaml` 的 `mcp_servers.grape-kit`（保注释/保序）+ `grape-remote` skill 副本到 `~/.hermes/skills/`；`HERMES_HOME` / `GRAPE_HERMES_CONFIG` 可覆盖。
+- atomcode：`~/.atomcode/mcp.json` 的 `mcpServers.grape-kit`，`ATOMCODE_HOME` 可覆盖根路径。
+- trae：项目级 `.trae/mcp.json` 的 `mcpServers.grape-kit`（仅项目级语义，不做用户级兜底），`GRAPE_TRAE_CONFIG` 可覆盖；路径对齐 Trae 官方 MCP 入口。
+- 每个新宿主补 fake HOME 单测（含 TOML 注释/他人表保留、YAML 保注释与条目隔离、JSON 容器兼容、dry-run 不动盘、幂等与备份），单测 270→296；README / README.zh 新增 10 宿主支持矩阵与 5 个宿主专段。
+- 自管理五工具（Issue #27，工具面 39 → 48）：`grape_kit_version` 版本全景（本地 kit 版本 / npm latest 与更新可用性 / grape CLI 回退通道 / 服务端连通性与契约版本 / 凭据来源档位，各通道 best-effort 降级不阻塞其余字段）、`grape_kit_check_update` 主动更新检查（`dismiss` 拒绝版本落 `~/.grape/grape-kit-dismiss.json`，**3 天冷却**内同版本不再提醒、新版本立即重新提醒，与启动期 24h 缓存语义解耦）、`grape_kit_upgrade` / `grape_kit_install` / `grape_kit_uninstall` 只生成可复制命令（安装形态自动识别：全局 npm / npx 缓存 / ClawHub / 项目本地依赖 / 未知，未知形态只给手动指引不给命令）。
+- 新增 `src/lifecycle.mjs` 自管理核心：纯函数 + 可注入依赖（home/env/fetch/spawn/now），五宿主只读检出（opencode / workbuddy / codearts / officeace / dsh，含配置损坏与托管块不完整的显式区分），与 `grape-kit.mjs` 的检测逻辑成对维护并有同夹具一致性断言（防两份逻辑漂移）。
+
+### Changed
+
+- MCP `initialize` instructions 重写为可执行契约：角色边界（禁止 `force` 越门禁、卡点交还用户）、场景/技能/接管三条易错语义、写动作一律回读、403 两类分流。
+- `grape_takeover_finish` 派发前先查 issue 事件：平台已派发下一节点（`handoff_seq` 之后已有该节点 `a2a_event`）时只报事实、**不再客户端补发**——消除「pending_dispatch 假警报」，同时避免同一节点被重复派发跑两遍；交回响应缺 `repo_key`/`issue_number` 时回读会话补齐，不再误报「缺少仓库/issue 标识」。
+- 修正 `grape-kit.mjs` 中「hermes 无 MCP client」的过时注释：hermes 已支持 MCP client（`config.yaml` 的 `mcp_servers` 段），安装器写入条目并附带 skill 副本。
+- 裸 `doctor` 汇总自检由 5 宿主扩到全部 10 宿主；`uninstall` 零痕迹提示与 `help` 用法统一随 `SUPPORTED_TARGETS` 自动列出全部宿主。
+- dsh 补充 `--dry-run` 预览实现（托管块 / skill / receipt 只列不删），与其它宿主预览口径一致。
+- `trae` 收窄为严格项目级：当前目录与 `$HOME` 相同时 `install` / `uninstall` 直接拒绝并提示到目标项目目录执行（此时项目级路径等同用户级 `~/.trae/mcp.json`）；`--target all` 与全量卸载枚举不再包含项目级宿主，跳过时显式披露原因，任意目录下 `--target all` 不再静默创建 `.trae/`。
+- `src/server.mjs` INSTRUCTIONS 补第 8 条纪律：自管理工具属用户决策层——`grape_kit_version` / `grape_kit_check_update` 只读直执行，`grape_kit_upgrade` / `grape_kit_install` / `grape_kit_uninstall` **只生成命令、不执行任何变更**，执行前必须获得用户确认。
+- README 双语能力总览与工具面口径同步为 48 工具（新增「自管理」条目）；`scripts/smoke.mjs` / `scripts/sweep-0.2.mjs` 工具数断言 39 → 48，冒烟新增 `grape_kit_version` / `grape_kit_check_update` 只读调用。`grape-kit.mjs`（CLI）与 `src/update-check.mjs`（启动期提醒红线）**均零行为改动**：`src/lifecycle.mjs` 自持 registry URL / 有界超时 / 取数，只复用 `update-check.mjs` 的纯 semver 函数（同值由 `test/lifecycle.test.mjs` 断言兜住漂移）。
+- `CONTRIBUTING.md` 自身纳入「工具数变化必须同步」清单（§1 冒烟注释与 §6 数字），并由 `test/docs-sync.test.mjs` 按 `TOOL_NAMES` 实际数量断言，避免规范文字外的漏改。
+
+### Fixed
+
+- QA 复审（PR #21）BOM 口径对齐：`src/lifecycle.mjs` 对纯 JSON 宿主（workbuddy / officeace）的检出不再私自剥 BOM——与 CLI `detectJsonEntry` 同口径（BOM 配置报 `damaged`），jsonc 通道仍按 `parseLoose` 剥 BOM；两侧判定分歧（lifecycle=installed / doctor=damaged）消除，并有 BOM 夹具（纯 JSON damaged、jsonc installed）与同夹具一致性断言兜住。
+- QA 复审（PR #21）损坏宿主不给假动作：`grape_kit_install` / `grape_kit_uninstall` 遇 `damaged` 宿主不再生成命令（CLI 对解析失败的配置 `exit 1`），改为单列 `blocked` 并带出解析错误与「先修复或移走该文件」指引；「已装配跳过」与「配置损坏待修复」不再混为一谈。
+- QA 复审（PR #21）同步指针去行号：`src/lifecycle.mjs` 对 `grape-kit.mjs` 的 14 处同步指针由「文件:行号」改为函数名/常量名锚，并新增 `SYNC_POINTERS` 清单 + 校验测试（CLI 侧改名/删除即变红），消除行号随无关改动 7/14 失准的漂移面。
+- QA 复审第 3 轮 dismiss 三处口径（Q4/Q5/Q6）：`recordDismiss` 写盘失败不再被吞——如实返回 `ok:false` + 原因，`checkForUpdate` 不再把失败当「已忽略」，工具渲染「记录失败（路径不可写）」并说明下次仍会提示；registry 不可达且未传 `dismissVersion` 时**不再兜底记当前版本**（该版本永不触发冷却），改为返回 `dismissSkipped` 说明原因并提示显式指定版本；`grape_kit_version` 的版本全景改为读 dismiss 状态，「已忽略（冷却中）」不再被说成「有可用更新 / 已是最新」。
+- QA 复审第 3 轮判断项：空命令文案区分「目标宿主配置均损坏（先修复）」与「均为相反状态」（SJ5）；`HOST_STATE` / 新增 `UPDATE_STATE` 常量单源，判定与两端渲染不再散落字面量（SJ6/SJ7）；`credentialSummary` 三层嵌套三元拆成档位映射表、检出结果去掉与 `host` 重复的 `label`（SJ7）；三个写工具的「用户决策层」描述纳入 `test/tools.test.mjs` 决策门断言表（SJ8）。
+- QA 复审第 3 轮贡献流程模板口径（S2）：`.github/PULL_REQUEST_TEMPLATE.md` / `.github/ISSUE_TEMPLATE/bug_report.md` 工具数 39 → 44、单测数不再写死（以 `npm test` 实际输出为准），两个模板纳入 `CONTRIBUTING.md` §6 同步清单并由 `test/docs-sync.test.mjs` 断言。
+- `detectHosts` 的 hermes 探测改用 `hermesPaths().home`，`HERMES_HOME` 覆盖时可被自动命中。
+- codex `uninstall --dry-run` 在文件仅剩托管条目时明确披露「将删除整个文件」，预览与执行同源。
+- hermes 裸 `mcp_servers:` 头按首个内容行判定形态：序列（`  - a`）与标量（`  foo`）取值一律中止安装并保持文件原样——此前会追加托管条目，产出 mapping+sequence 混层（`yaml.safe_load` 直接 ParserError）。
+- hermes 手写条目摘除区间只纳入缩进更深的注释：同层用户注释（如 `# my other server`）不再被重装/卸载吞掉，兑现 README「comments preserved」。
+- codex 表头判定改行级剥离注释后精确匹配：仅含注释行 `# [mcp_servers.grape-kit]` 的配置不再被 doctor 报 `[ok]`，`uninstall` 也不再打印「已移除（备份: …）」而文件未变。
+- 卸载不再残留空容器：hermes 摘除条目后若 `mcp_servers` 段已空则连段头一并移除，配置只剩本次写入的空容器（hermes 空段 / JSON 宿主空 `mcpServers` / `mcp.servers`）时直接删除该文件，写前备份且 `--dry-run` 同步披露（与 codex `removeFile` 同口径）。
+- `test/setup-targets.test.mjs` 子进程补 `DSH_HOME` 置空：宿主运行环境自带 `DSH_HOME` 时不再命中真实 `~/.dsh`（零痕迹用例假绿，且会对真实宿主配置执行卸载）。
+- `AGENTS.md` 结构速览同步 hermes 口径：skill 副本改为「MCP client 宿主（hermes）与无 MCP 宿主共用」，与 `grape-kit.mjs` / README 一致（CONTRIBUTING §7）。
 
 ## 0.4.0 (2026-11-23)
 
