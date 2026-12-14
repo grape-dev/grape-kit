@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test, beforeEach, afterEach, after } from 'node:test'
 import { mkdtempSync, writeFileSync, mkdirSync, readFileSync } from 'node:fs'
-import { tmpdir, homedir } from 'node:os'
+import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
 import { rmSync, existsSync } from 'node:fs'
 
@@ -35,7 +35,7 @@ function withTempHome() {
 // update-check 的缓存路径是模块常量（homedir 固定），测试通过注入 fetch/now/env 控制，
 // 缓存文件侧通过 mock existsSync/readFileSync 隔离——这里用注入参数覆盖全部外部 IO 判断。
 
-async function loadMod(cacheHit) {
+async function loadMod() {
   // 动态改写 cachePath：通过临时 HOME 不可行（模块加载时已固化），改为注入判定
   const mod = await import('../src/update-check.mjs')
   return mod
@@ -164,7 +164,7 @@ test('checkUpdate：24h 缓存过期 → 重新请求 registry', async () => {
 
 test('checkUpdate：HOME 下无 .grape 目录时自动创建缓存，24h 去重仍生效', async () => {
   const { checkUpdate } = await loadMod()
-  const { home, restore } = withTempHome()
+  const { restore } = withTempHome()
   try {
     let called = 0
     const fetchImpl = async () => { called++; return { ok: true, json: async () => ({ version: '9.9.9' }) } }
@@ -180,7 +180,7 @@ test('checkUpdate：HOME 下无 .grape 目录时自动创建缓存，24h 去重�
 
 test('checkUpdate：registry 异常时落 24h 退避缓存，下次不再请求', async () => {
   const { checkUpdate } = await loadMod()
-  const { home, restore } = withTempHome()
+  const { restore } = withTempHome()
   try {
     let called = 0
     const first = await checkUpdate('0.3.2', {
@@ -204,7 +204,7 @@ test('checkUpdate：registry 异常时落 24h 退避缓存，下次不再请求'
 
 test('checkUpdate：非 2xx 响应同样落 24h 退避缓存', async () => {
   const { checkUpdate } = await loadMod()
-  const { home, restore } = withTempHome()
+  const { restore } = withTempHome()
   try {
     let called = 0
     await checkUpdate('0.3.2', {

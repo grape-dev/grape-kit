@@ -30,7 +30,11 @@ function rpc(method, params, timeoutMs = 60_000) {
   const id = nextId++
   return new Promise((res, rej) => {
     const timer = setTimeout(() => { pending.delete(id); rej(new Error(`RPC 超时: ${method}`)) }, timeoutMs)
-    pending.set(id, (msg) => { clearTimeout(timer); msg.error ? rej(new Error(JSON.stringify(msg.error))) : res(msg.result) })
+    pending.set(id, (msg) => {
+      clearTimeout(timer)
+      if (msg.error) rej(new Error(JSON.stringify(msg.error)))
+      else res(msg.result)
+    })
     proc.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n')
   })
 }

@@ -400,7 +400,6 @@ export function renderTrigger(data) {
     lines.push(`    n${a}["${a}"]:::wait`)
   }
   // 按链序连线（agent 可能是链中任一节点）
-  const chain = ['vod', 'issue', 'coding', 'qa', 'sre'].filter((a, i) => i === 0 || a !== agent)
   const nodes = [agent, ...['issue', 'coding', 'qa', 'sre'].filter((a) => a !== agent)]
   let prev = null
   for (const a of nodes) {

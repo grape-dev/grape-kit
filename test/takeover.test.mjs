@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { join } from 'node:path'
-import { TOOLS, findTool } from '../src/tools.mjs'
+import { findTool } from '../src/tools.mjs'
 
 /* takeover 工具组（v0.3.2，weekly-11+ PR #1268 一等接管资源）*/
 
@@ -98,7 +98,6 @@ test('takeover_finish 两阶段 native 分派', async () => {
     takeoverRequestFinish: async (sid, p) => { calls.push(['request-finish', sid, p]); return { ok: 1 } },
     takeoverFinish: async (sid, p) => { calls.push(['finish', sid, p]); return { ok: 1 } },
   }
-  const origApi = findTool('grape_takeover_progress') // 仅为确保模块结构存在
   // 直接替换 tools.mjs 内部 api 引用不易，改为验证 payload 构造逻辑走原生调用拦截：
   // 用 import 的 api 模块 monkeypatch
   const apiMod = await import('../src/api.mjs')
@@ -158,10 +157,10 @@ test('CLI：grape-kit --version 输出版本号（P2-14）', async () => {
 
 
 test('CLI：install --target workbuddy 支持（P0-1/P0-2，WorkBuddy 报告）', async () => {
-  const { execFileSync, spawnSync } = await import('node:child_process')
-  const { mkdtempSync, rmSync, existsSync, readFileSync, writeFileSync, mkdirSync } = await import('node:fs')
+  const { spawnSync } = await import('node:child_process')
+  const { mkdtempSync, rmSync, existsSync, readFileSync, mkdirSync } = await import('node:fs')
   const { join } = await import('node:path')
-  const { tmpdir, homedir } = await import('node:os')
+  const { tmpdir } = await import('node:os')
   const dir = mkdtempSync(join(tmpdir(), 'wk-test-'))
   const fakeHome = join(dir, 'home')
   mkdirSync(fakeHome, { recursive: true })

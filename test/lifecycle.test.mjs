@@ -255,8 +255,6 @@ test('S1b BOM 夹具（jsonc 宿主 codearts）：两侧都报 installed（BOM �
 
 /* ── S2：安装形态判定（升级命令按形态生成，Spec §3.3） ── */
 
-const PKG = '/pkg/@grape-dev/grape-kit'
-
 test('S2 npx 缓存运行（posix / win32）→ 生成强拉最新的 npx 升级命令', () => {
   const posix = detectInstallForm({
     pkgPath: '/home/u/.npm/_npx/a1b2/node_modules/@grape-dev/grape-kit',

@@ -14,7 +14,7 @@
  */
 import { readFileSync, writeFileSync, existsSync, mkdirSync, rmSync, readdirSync, statSync, rmdirSync, chmodSync, realpathSync } from 'node:fs'
 import { createInterface } from 'node:readline'
-import { homedir, tmpdir } from 'node:os'
+import { homedir } from 'node:os'
 import { join, dirname, resolve, basename } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { spawnSync } from 'node:child_process'

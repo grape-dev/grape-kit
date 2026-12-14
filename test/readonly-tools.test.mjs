@@ -4,7 +4,7 @@ import { mkdtempSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { api, apiRequest, GrapeApiError } from '../src/api.mjs'
+import { api } from '../src/api.mjs'
 import { findTool, TOOL_NAMES } from '../src/tools.mjs'
 
 /* ── Issue #53：PR / diff / QA 结论只读工具（不扩大写 PR / 合 PR 能力） ──

@@ -12,9 +12,9 @@
 
 ```bash
 npm ci            # 按 package-lock.json 安装（CI 同口径）
+npm run lint      # 静态 correctness 门禁（ESLint：未定义符号/未使用变量等，秒级）
 npm test          # 单测：fake-grape 替身，不依赖真实服务端
 npm run smoke     # 冒烟：真实 stdio JSON-RPC 往返（54 tools）
-0c1ec3f (feat(#31): git 写回受控工具（换券+GIT_ASKPASS）与 coding 交回校验（工具面 39→41）)
 ```
 
 - 需要连真实实例自测时，凭据只走环境变量：`GRAPE_API_TOKEN`（勿写入任何 agent 配置文件）。
@@ -44,7 +44,7 @@ git fetch origin
 git checkout -b feat/issue-12-xxx origin/dev
 ```
 
-3. **开发 + 自测**：提交前必须 `npm ci && npm test` 全绿，`npm run smoke` 通过。
+3. **开发 + 自测**：提交前必须 `npm ci && npm run lint && npm test` 全绿，`npm run smoke` 通过。
 4. **提 PR 到 `dev`**，按仓库 PR 模板写清动机、改动点、验证结果与风险。
 5. **评审**：至少 1 名 Maintainer approve；有异议在同一分支继续提交，勿新开 PR。
 6. **合入**：CI 全绿且评审通过后由 Maintainer 合并（squash 或 merge 依仓库设置）。
@@ -55,7 +55,8 @@ git checkout -b feat/issue-12-xxx origin/dev
 
 PR 合入前必须同时满足：
 
-- CI（`.github/workflows/ci.yml`）在 Node 20 与 22 上均通过：`npm ci` → `npm test` → `npm run smoke`
+- CI（`.github/workflows/ci.yml`）在 Node 20 与 22 上均通过：`npm ci` → `npm run lint` → `npm test` → `npm run smoke`
+- lint 是 **correctness-only** 门禁（`eslint.config.mjs` 仅开 `no-undef` / `no-unused-vars` / `no-unused-expressions` / `no-async-promise-executor` / `no-self-compare`）：报错一律修代码，不得改规则或加 `eslint-disable` 绕过；未经 Issue 讨论不引入 Prettier / `tsc --checkJs` / husky / lint-staged
 - 至少 1 个 approve；涉及 `src/` 核心路径、工具面契约、安全相关改动建议 2 个
 - 无未解决的 review 评论；分支与 `dev` 无冲突
 - 未提交任何真实凭据（token / 私钥 / 内网地址）

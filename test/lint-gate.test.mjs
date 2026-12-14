@@ -2,7 +2,6 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { existsSync, readFileSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -59,7 +58,7 @@ test('Issue #72 eslint.config.mjs：correctness-only 规则集 + Node globals，
     assert.notEqual(rules[name], 0, `${name} 不得关闭`)
   }
   const unused = Array.isArray(rules['no-unused-vars']) ? rules['no-unused-vars'] : []
-  assert.match(JSON.stringify(unused), /"argsIgnorePattern","\^_"/, 'no-unused-vars 应忽略以 _ 开头的参数')
+  assert.equal(unused[1]?.argsIgnorePattern, '^_', 'no-unused-vars 应忽略以 _ 开头的参数')
   // correctness-only：style 类规则要么不出现，要么显式 off
   for (const style of ['quotes', 'semi', 'indent', 'comma-dangle', 'no-console', 'eqeqeq']) {
     const v = rules[style]
@@ -77,11 +76,18 @@ test('Issue #72 lint 规则在真实源文件上生效（--print-config 解析�
   const r = spawnSync(process.execPath, [ESLINT_BIN, '--print-config', 'src/tools.mjs'], { cwd: ROOT, encoding: 'utf8' })
   assert.equal(r.status, 0, `--print-config 应成功: ${r.stderr}`)
   const resolved = JSON.parse(r.stdout)
-  assert.equal(resolved.rules['no-undef'][0], 'error', 'src/*.mjs 解析后 no-undef 应为 error')
-  assert.equal(resolved.rules['no-unused-vars'][0], 'error', 'src/*.mjs 解析后 no-unused-vars 应为 error')
-  assert.equal(resolved.rules['no-async-promise-executor'][0], 'error', 'no-async-promise-executor 应为 error')
-  assert.equal(resolved.rules['no-self-compare'][0], 'error', 'no-self-compare 应为 error')
-  assert.notEqual(resolved.rules.quotes, 'warn', 'quotes 不得进入门禁')
+  const sev = (name) => {
+    const rule = resolved.rules[name]
+    if (rule === undefined) return -1
+    const v = Array.isArray(rule) ? rule[0] : rule
+    return v === 'error' ? 2 : v === 'warn' ? 1 : Number(v)
+  }
+  assert.equal(sev('no-undef'), 2, 'src/*.mjs 解析后 no-undef 应为 error')
+  assert.equal(sev('no-unused-vars'), 2, 'src/*.mjs 解析后 no-unused-vars 应为 error')
+  assert.equal(sev('no-unused-expressions'), 2, 'no-unused-expressions 应为 error')
+  assert.equal(sev('no-async-promise-executor'), 2, 'no-async-promise-executor 应为 error')
+  assert.equal(sev('no-self-compare'), 2, 'no-self-compare 应为 error')
+  assert.equal(sev('quotes'), -1, 'quotes 不得进入门禁')
   const processGlobal = resolved.languageOptions?.globals?.process
   assert.ok(processGlobal !== undefined, '解析后的 Node globals 应含 process（否则 no-undef 误报）')
   assert.ok(processGlobal === false || processGlobal === 'readonly' || processGlobal === 'writable', 'process 应为只读全局')

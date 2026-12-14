@@ -23,6 +23,7 @@
     "node": ">=20"
   },
   "scripts": {
+    "lint": "eslint .",
     "test": "node --test test/*.test.mjs",
     "smoke": "node scripts/smoke.mjs"
   },
@@ -60,5 +61,8 @@
   "homepage": "https://www.grapedev.cn/",
   "bugs": {
     "url": "https://gitcode.com/grape-dev/grape-kit/issues"
+  },
+  "devDependencies": {
+    "eslint": "^10.17.0"
   }
 }
