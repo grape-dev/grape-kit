@@ -25,6 +25,7 @@ import { fileURLToPath } from 'node:url'
 import { zipDirectory } from './zip.mjs'
 import { api, apiRequest, getBaseUrl, AGENT_TYPES, normalizeTriggerAgent, GrapeApiError, AUTH_SESSION, AUTH_USER, AUTH_ANY } from './api.mjs'
 import { materializeSkillAssets, materializeTakeoverScripts, materializeTakeoverToken, SKILL_ROOT_DIRNAME, SCRIPTS_DIRNAME, TAKEOVER_TOKEN_FILENAME } from './skill-materialize.mjs'
+import { ensureIgnored, GitIgnoreError } from './git-ignore.mjs'
 import { getServerCapabilities, normalizeSkills, evaluateTakeoverGate } from './capabilities.mjs'
 
 /** kit 安装根（发布包含 skills/，Node 版接管脚本随 skill 副本分发） */
@@ -402,34 +403,22 @@ function askpassCmd({ username, password, expiresAt }) {
 const CMD_UNSAFE_RE = /["%&^|<>()!`]/
 
 /**
- * git 仓库内把 `/.grape/` 写进 `.git/info/exclude`，并用 `git check-ignore --no-index` 复核。
- * 非 git 工作区（无提交风险）跳过；是 git 仓库但无法确认已排除 → 拒绝写盘（600s 券不得进远端历史）。
- * worktree 中 `.git` 是文件，用 `git rev-parse --git-path info/exclude` 定位真实 exclude 文件。
+ * git 工作树内把按仓根锚定的 `.grape/` 规则写进 git exclude 路径，并用 `git check-ignore --no-index` 复核。
+ * 非 git 工作区跳过写入（不据此宣称无提交风险）；是 git 工作树但无法确认已排除 → 拒绝写盘
+ * （600s 券不得进远端历史）。判据/规则锚定/exclude 定位/复核统一委托 `src/git-ignore.mjs`。
  */
 function ensureGrapeIgnored(ws) {
-  const dotGit = join(ws, '.git')
-  if (!existsSync(dotGit)) return { is_git: false, excluded: false }
-  let rel = join('.git', 'info', 'exclude')
   try {
-    rel = execFileSync('git', ['rev-parse', '--git-path', 'info/exclude'], { cwd: ws, encoding: 'utf8' }).trim() || rel
-  } catch { /* 保持默认 .git/info/exclude */ }
-  const excludePath = resolve(ws, rel)
-  try {
-    const cur = existsSync(excludePath) ? readFileSync(excludePath, 'utf8') : ''
-    const hasRule = cur.split(/\r?\n/).some((line) => /^\s*\/?\.grape\/?\s*$/.test(line))
-    if (!hasRule) {
-      mkdirSync(dirname(excludePath), { recursive: true })
-      const sep0 = cur && !cur.endsWith('\n') ? '\n' : ''
-      writeFileSync(excludePath, `${cur}${sep0}/.grape/\n`)
-    }
-    execFileSync('git', ['check-ignore', '--no-index', '-q', join(ASKPASS_DIR, ASKPASS_POSIX)], { cwd: ws })
+    // probe 精确到实际凭据文件，目录规则下也要对最终落盘文件复核
+    return ensureIgnored(ws, `${ASKPASS_DIR}/`, { strict: true, probe: `${ASKPASS_DIR}/${ASKPASS_POSIX}` })
   } catch (e) {
+    if (!(e instanceof GitIgnoreError)) throw e
+    const rule = e.rule || '/.grape/'
     throw new GrapeApiError('拒绝写入 askpass：无法确认 .grape/ 已被 git 排除（600s 券可能被提交进远端历史）', {
       status: 400,
-      hint: `写入 .git/info/exclude 的 /.grape/ 规则后 check-ignore 复核未通过（${e?.message || e}）。请先修复工作区 git exclude（可手动添加 /.grape/）后重新换券；本次未写入任何凭据文件。`,
+      hint: `写入 .git/info/exclude 的 ${rule} 规则后 ${e.message}。请先修复工作区 git exclude（可手动添加 ${rule}）后重新换券；本次未写入任何凭据文件。`,
     })
   }
-  return { is_git: true, excluded: true, exclude_path: excludePath }
 }
 
 function askpassFiles(ws) {
@@ -2285,7 +2274,7 @@ export const TOOLS = [
       '⚠️ push 能力边界：tko_ 仅 repo_session 能力，**不含 git 凭据注入**；洁净机器用 `grape_git_credential` 以 tko_ 换一次性本仓券（600s → GIT_ASKPASS 0700）后 push，PR 用 `grape_create_pull`。' +
       `接管同时把平台下发的 bundle.assets.skill 物化到本地工作区 <cwd>/${SKILL_ROOT_DIRNAME}/<skill>/（SKILL.md + references/），渲染给出落盘路径；旧平台未下发技能包时显式提示未物化。` +
       `bundle.assets.scripts 物化到 <cwd>/${SCRIPTS_DIRNAME}/（目录 0700、普通脚本 0600、exec 脚本 0700）；` +
-      `bundle.env.GRAPE_SESSION_TOKEN 物化到 <cwd>/${TAKEOVER_TOKEN_FILENAME}（0600，JSON auth 文件）并把 \`GRAPE_AUTH_FILE\` 指向它（工作区内先写 .git/info/exclude 并 check-ignore 复核，凭据不进提交）。` +
+      `bundle.env.GRAPE_SESSION_TOKEN 物化到 <cwd>/${TAKEOVER_TOKEN_FILENAME}（0600，JSON auth 文件）并把 \`GRAPE_AUTH_FILE\` 指向它（工作区内先按仓根锚定写 git exclude 并 check-ignore 复核，凭据不进提交）。` +
       `脚本/凭据物化失败只置 status:failed + reason 并告警，不作废已建立的接管会话；渲染不回显 token 明文。` +
       '⚠️ 引用形态（Issue #39）：`files` 条目只持 `__obs_key__`（无 content/text/data/body）时，客户端先按资产内短签 URL / 契约端点 `GET /api/skills/by-id/{id}/download` 拉 zip 物化；拉不到即 `failed`，渲染行按失败类别给下一步。失败两类：端点 401/403 属凭据缺口——该端点 scope=user_only，接管凭据（tko_/tk_）不可用，换用户级 grape_ 凭据环境或让服务端转 inline/zip_url；其余（缺 skill_id/短签、条目缺正文、混合形态）属平台下发格式问题——找平台改下发，重试客户端无用。两路都解析不出即 `failed`，盘上零副作用，不再静默落 0 字节空文件。' +
       '本地接管（服务端在别的机器/云端跑）时务必传 `workspace`=本机绝对路径：解析优先级 `workspace` > `bundle.workspace.cwd_hint` > `process.cwd()`，' +
@@ -2822,7 +2811,7 @@ export const TOOLS = [
       '在工作区写 `.grape/git-askpass.sh`（POSIX）/ `.cmd`（Windows），POSIX 权限 0700（可执行、仅属主）、Windows 目录 ACL；脚本内嵌到期 epoch，' +
       '过期后非零退出并在 stderr 提示「重新换券」，**不存在**静默回退本机 git / CLI 凭据的分支。' +
       '⚠️ 先校验：owner/repo 必须与接管会话绑定的仓库一致（非本仓拒绝）；workspace 越界边界取决于会话 `cwd_hint` 是否在本机存在——本机存在时 workspace 必须在其中（越界拒绝且不落盘），本机不存在（本地接管）时显式 workspace 即会话根、无额外越界边界，返回体 `session_root_note` 会明确披露该降级；此场景请只传本机可信工作区。' +
-      '⚠️ 提交防泄漏：.grape 目录或 askpass 目标文件为 symlink 时拒绝写入（不越界写）；git 仓库内写盘前把 `/.grape/` 写入 `.git/info/exclude` 并 `git check-ignore --no-index` 复核，无法确认即拒绝（600s 券不得进远端历史）。' +
+      '⚠️ 提交防泄漏：.grape 目录或 askpass 目标文件为 symlink 时拒绝写入（不越界写）；git 工作树内写盘前把按仓根锚定的 `/.grape/` 规则写入 `git rev-parse --git-path info/exclude` 指向的 exclude 文件并 `git check-ignore --no-index` 复核，无法确认即拒绝（600s 券不得进远端历史）。' +
       '⚠️ 凭据短时（600s）：push 前重新换券、不缓存；返回只含掩码口令，不回显明文。' +
       'cleanup=true 只删除本工具写出的 askpass 文件（幂等），不换券。',
     schema: {
@@ -2986,9 +2975,9 @@ export const TOOLS = [
       if (json.session_root_note) lines.push(`- ⚠️ 会话根: ${json.session_root_note}`)
       const gi = json.git_ignore
       if (gi && gi.is_git) {
-        lines.push(`- git 排除: \`/.grape/\` 已写入 \`${gi.exclude_path}\`，且 \`git check-ignore --no-index\` 复核通过`)
+        lines.push(`- git 排除: \`${gi.rule || '/.grape/'}\` 已写入 \`${gi.exclude_path}\`，且 \`git check-ignore --no-index\` 复核通过`)
       } else if (gi) {
-        lines.push('- git 排除: 工作区非 git 仓库（无提交风险，跳过 exclude 写入）')
+        lines.push('- git 排除: 未探测到 git 工作树（判据：`git rev-parse --show-toplevel`）；若该目录位于某 git 仓内请人工确认排除')
       }
       lines.push('', '**⚠️ 提交前必须排除 .grape/**：不要把凭据文件加入 git（`git add -A` 前先 `git status` 确认 `.grape/` 不在待提交列表；仓内 `.gitignore` 不含该项，本工具靠 `.git/info/exclude` 兜底）。')
       lines.push('', '**push 用法（券在 push 前换，不缓存）**', '', '```bash')
