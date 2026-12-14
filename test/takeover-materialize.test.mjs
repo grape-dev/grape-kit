@@ -190,12 +190,14 @@ test('T6 平台下发的 bundle.env.GRAPE_AUTH_FILE 在工作区内时沿用该�
   } finally { drop(cwd) }
 })
 
-test('T5 非 git 工作区：跳过 exclude（无提交风险），token 仍正常落盘', async () => {
+test('T5 非 git 工作区：跳过 exclude 写入，token 仍正常落盘（不得宣称无提交风险）', async () => {
   const cwd = tmp()
   try {
     const r = await materializeTakeoverToken('tko_secret', cwd)
     assert.equal(r.status, 'ok')
     assert.equal(r.git_ignore.is_git, false)
+    assert.equal(r.git_ignore.excluded, false)
+    assert.doesNotMatch(JSON.stringify(r.git_ignore), /无提交风险/, '非 git 结果不得再宣称无提交风险')
     assert.ok(existsSync(join(cwd, TAKEOVER_TOKEN_FILENAME)))
   } finally { drop(cwd) }
 })

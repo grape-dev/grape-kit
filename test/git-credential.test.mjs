@@ -260,6 +260,8 @@ test('Critical：git 仓库内写入 .git/info/exclude 的 /.grape/，check-igno
       { apiModule: fakeApi({ __ws: ws }), now: () => NOW, platform: 'linux' },
     )
     assert.equal(j.git_ignore.excluded, true)
+    assert.equal(j.git_ignore.rule, '/.grape/', '仓根工作区规则必须根锚定')
+    assert.equal(j.git_ignore.exclude_path, join(ws, '.git', 'info', 'exclude'))
     const exclude = readFileSync(join(ws, '.git', 'info', 'exclude'), 'utf8')
     assert.match(exclude, /^\/\.grape\/$/m, 'exclude 必须含 /.grape/')
     const ignored = spawnSync('git', ['check-ignore', '--no-index', '-q', '.grape/git-askpass.sh'], { cwd: ws })
@@ -269,7 +271,7 @@ test('Critical：git 仓库内写入 .git/info/exclude 的 /.grape/，check-igno
   } finally { rmSync(ws, { recursive: true, force: true }) }
 })
 
-test('Critical：无法确认 .grape 被排除（伪 git 目录）时拒绝写盘', async () => {
+test('Critical：无法确认 .grape 被排除（伪 git 目录 / rev-parse 失败）时拒绝写盘', async () => {
   const ws = tmpWs()
   try {
     writeFileSync(join(ws, '.git'), 'not a real git dir')
