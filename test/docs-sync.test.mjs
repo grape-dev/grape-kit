@@ -436,3 +436,22 @@ test('Issue #54 CHANGELOG Unreleased 记录 pipeline 5 节点渲染与 review 40
   assert.match(body, /5 节点|5 个节点|场景节点链/, 'Unreleased 应记录 pipeline 5 节点/场景节点链')
   assert.match(body, /405|E_REVIEW_CHANNEL|review-pass/, 'Unreleased 应记录 review 405→403 归一')
 })
+
+/* ── Issue #68（PR #77 第 1 轮复审缺陷 4）：随包 skill 副本是引导面，abort 行必须带用户确认门。
+ * 两份副本 + tool-map 属同型残留：agent 照抄 SKILL.md 的「中途放弃」步骤就会直接 abort，
+ * 决策门只在工具 description 上补齐不足以堵住引导面。 */
+
+test('Issue #68 随包 skill 副本：takeover_abort 引导行标注需用户确认（两份 SKILL 副本 + tool-map）', () => {
+  for (const f of [
+    'skills/grape-remote/SKILL.md',
+    'integrations/atomcode/plugins/grape-kit/skills/grape-remote/SKILL.md',
+  ]) {
+    const line = read(f).split('\n').find((l) => l.includes('grape_takeover_abort(')) || ''
+    assert.ok(line, `${f} 应保留 takeover_abort 引导行`)
+    assert.match(line, /需用户确认/, `${f} 的 abort 引导行必须标注需用户确认（否则引导面绕过决策门）`)
+  }
+  const map = read('integrations/atomcode/plugins/grape-kit/skills/grape-remote/references/tool-map.md')
+  const row = map.split('\n').find((l) => l.startsWith('| grape_takeover_abort')) || ''
+  assert.ok(row, 'tool-map 应保留 grape_takeover_abort 行')
+  assert.match(row, /需用户确认/, 'tool-map 的 abort 行必须标注需用户确认')
+})

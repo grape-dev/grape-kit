@@ -143,20 +143,35 @@ test('决策层工具描述强制「需用户确认」', () => {
   }
 })
 
-test('grape_takeover_abort 三面决策门（description / schema / render）', () => {
+test('grape_takeover_abort 三面决策门（description / schema / render 三分支）', () => {
   const t = findTool('grape_takeover_abort')
   assert.ok(t, 'grape_takeover_abort 存在')
   assert.match(t.description, /用户决策层.*确认/, 'description 首句应前置决策门')
   const schemaJson = JSON.stringify(t.schema)
   assert.match(schemaJson, /吊销/, 'schema 应披露凭据吊销')
   assert.match(schemaJson, /不可逆/, 'schema 应披露重派不可逆')
-  for (const redispatched of [true, false]) {
-    const md = t.render({ redispatched, reason: 'x' })
-    assert.match(md, /确认/, `redispatched=${redispatched} 成功分支应带确认尾注`)
-  }
-  assert.match(t.render({ redispatched: true }), /接管已让渡回流水线/, '既有成功标题不回归')
+
+  // ① 重派成功（redispatched=true）：唯一允许声称「云端将重新执行该节点」的分支
+  const redispatched = t.render({ redispatched: true, reason: 'x' })
+  assert.match(redispatched, /当前节点已重新派发/, '既有成功标题不回归')
+  assert.match(redispatched, /确认/, '重派成功分支应带用户确认尾注')
+  assert.match(redispatched, /重派后云端引擎将重新执行该节点/, '重派成功分支尾注应说明云端将重新执行')
+  assert.doesNotMatch(redispatched, /重派失败/, '重派成功分支不得出现重派失败告警')
+
+  // ② 重派失败（平台 #2517 形态：redispatched=false + redispatch_error）：尾注不得与告警互相抵消
   const failed = t.render({ redispatched: false, redispatch_error: 'boom' })
   assert.match(failed, /重派失败——链未自动恢复/, '既有重派失败告警不回归')
+  assert.match(failed, /确认/, '重派失败分支应带用户确认尾注')
+  assert.match(failed, /未重派/, '重派失败分支尾注应写明未重派')
+  assert.match(failed, /手动重派/, '重派失败分支尾注应指向上文手动重派')
+  assert.doesNotMatch(failed, /重派后云端引擎将重新执行该节点/, '重派失败分支尾注不得声称云端会重跑（与告警矛盾）')
+
+  // ③ 响应无 redispatched 字段（redispatch=false 仅停止接管）：节点回队列，未重派
+  const noRedispatch = t.render({ redispatch: false, reason: 'x' })
+  assert.match(noRedispatch, /节点已回到队列（未重派）/, '既有未重派标题不回归')
+  assert.match(noRedispatch, /确认/, '未重派分支应带用户确认尾注')
+  assert.match(noRedispatch, /仅停止接管/, '未重派分支尾注应写明仅停止接管')
+  assert.doesNotMatch(noRedispatch, /云端引擎将重新执行/, '未重派分支尾注不得声称云端会重跑')
 })
 
 test('takeover 渲染：归一化日志 + 无任务提示', () => {
