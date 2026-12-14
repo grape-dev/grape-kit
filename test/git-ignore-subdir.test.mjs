@@ -231,6 +231,22 @@ test('P5 单源：两调用点无自有 .git 判据/check-ignore，统一委托 
   assert.match(skill, /from '\.\/git-ignore\.mjs'/, 'skill-materialize.mjs 必须从共享模块导入')
 })
 
+test('P7 strict 语义：伪 .git 时 token 拒绝落盘（MaterializeError 路径），脚本目录仅告警降级', async () => {
+  const cwd = tmp()
+  try {
+    writeFileSync(join(cwd, '.git'), 'not a real git dir')
+    const token = await materializeTakeoverToken(FAKE_TOKEN, cwd)
+    assert.equal(token.status, 'failed', 'strict=true 无法确认排除必须拒绝落盘 token')
+    assert.match(token.reason, /git|排除|rev-parse/i, token.reason)
+    assert.ok(!existsSync(join(cwd, TAKEOVER_TOKEN_FILENAME)), '拒绝时不得写出凭据文件')
+
+    const scripts = await materializeTakeoverScripts([{ filename: 'ok.sh', content: 'echo ok' }], cwd)
+    assert.equal(scripts.status, 'ok', '脚本目录不带凭据，strict=false 失败只降级为告警')
+    assert.equal(scripts.git_ignore?.excluded, false)
+    assert.match(String(scripts.git_ignore?.warning || ''), /git|排除|rev-parse/i, '降级必须留下可读告警')
+  } finally { drop(cwd) }
+})
+
 test('P6 linked worktree：.git 是文件时 exclude 路径仍由 git 解析，子目录规则可复核', async () => {
   const { root, parent } = makeParentSubdir()
   const wt = join(root, 'wt')
