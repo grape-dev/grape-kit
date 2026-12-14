@@ -66,15 +66,29 @@ export function formatEpoch(epoch) {
 }
 
 /**
- * 单行化（Issue #71）：远端 / 不可信来源的标题类字段一律走这里——
- * CR/LF 压成空格、折叠连续空白、超长截断补省略号。返回值恒为单行，
- * 因此拼进 `### ${title}` 不会额外产生 heading 行或列表项。
+ * 单行化（Issue #71，与 #69 并行落点的同一 helper 语义对齐）：远端 / 不可信来源的标题类字段一律走这里——
+ * 逐行剥掉行首块级标记（`#` 标题 / `>` 引用 / `- * +` 列表 / `[ ]` 任务项）、压平换行与连续空白、
+ * 超长截断补省略号。返回值恒为单行，拼进 `### ${title}` 不会额外产生 heading / 列表行。
  */
 export function sanitizeInline(value, max = 120) {
-  const s = String(value ?? '').replace(/[\r\n]+/g, ' ').replace(/\s+/g, ' ').trim()
+  const lines = String(value ?? '').replace(/\r\n?/g, '\n').split('\n')
+  const cleaned = lines.map((line) => {
+    let l = line.replace(/^\s+/, '')
+    let prev
+    do {
+      prev = l
+      l = l
+        .replace(/^#{1,6}\s*/, '')
+        .replace(/^>\s*/, '')
+        .replace(/^[-*+]\s+/, '')
+        .replace(/^\[[ xX]\]\s*/, '')
+        .replace(/^\s+/, '')
+    } while (l !== prev)
+    return l
+  }).join(' ').replace(/\s+/g, ' ').trim()
   const limit = Number.isFinite(max) && max > 0 ? Math.floor(max) : 0
-  if (!limit || s.length <= limit) return s
-  return `${s.slice(0, limit)}…`
+  if (!limit || cleaned.length <= limit) return cleaned
+  return `${cleaned.slice(0, limit)}…`
 }
 
 /** 围栏长度 = 内容里最长反引号串 + 1（最少 3）——原文自带的 ``` 无法击穿围栏 */
