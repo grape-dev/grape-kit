@@ -181,6 +181,7 @@ test('T4b 已跟踪 token 文件：fail-closed 拒绝落盘、不含 excluded:tr
     execFileSync('git', ['add', TAKEOVER_TOKEN_FILENAME], { cwd })
     const r = await materializeTakeoverToken('tko_new', cwd)
     assert.equal(r.status, 'failed')
+    assert.equal(r.git_ignore?.is_git, true, '已跟踪路径位于 git 工作区内，元数据不得误报 is_git:false')
     assert.notEqual(r.git_ignore?.excluded, true, '已跟踪路径不得返回 excluded:true 假象')
     assert.match(r.reason, /已跟踪/)
     assert.match(r.reason, /git rm --cached/)
@@ -201,6 +202,25 @@ test('T4c 子目录工作区（父仓 git 根）：token 落盘并按相对 topl
     assert.match(String(r.git_ignore.rule || ''), /\/sub\/\.grape-takeover-token$/)
     execFileSync('git', ['check-ignore', '-q', `sub/${TAKEOVER_TOKEN_FILENAME}`], { cwd: root })
   } finally { drop(root) }
+})
+
+test('T4d 符号链接工作区（逻辑路径经链接、工作树根为物理路径）：token 仍能按相对 toplevel 规则排除', async () => {
+  if (!POSIX) return
+  const real = tmp()
+  const linkParent = tmp()
+  const link = join(linkParent, 'link')
+  try {
+    const sub = join(real, 'sub')
+    mkdirSync(sub, { recursive: true })
+    execFileSync('git', ['init', '-q'], { cwd: real })
+    symlinkSync(real, link, 'dir')
+    const r = await materializeTakeoverToken('tko_link', join(link, 'sub'))
+    assert.equal(r.status, 'ok', r.reason)
+    assert.equal(r.git_ignore.is_git, true)
+    assert.equal(r.git_ignore.excluded, true)
+    assert.match(String(r.git_ignore.rule || ''), /\/sub\/\.grape-takeover-token$/)
+    execFileSync('git', ['check-ignore', '-q', `sub/${TAKEOVER_TOKEN_FILENAME}`], { cwd: real })
+  } finally { drop(real); drop(linkParent) }
 })
 
 test('T6 平台下发的 bundle.env.GRAPE_AUTH_FILE 在工作区内时沿用该路径（{{CWD}} 渲染），越界退回默认文件名', async () => {
