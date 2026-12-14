@@ -2867,14 +2867,20 @@ export const TOOLS = [
       if (json.required_auth) return R.renderRequiredAuth(json)
       if (json.detail) return `让渡失败：${typeof json.detail === 'string' ? json.detail : JSON.stringify(json.detail)}`
       const lines = ['### 接管已让渡回流水线', '']
+      // 尾注拆「公共句 + 分支句」：公共句（用户确认 / 终止与吊销不可逆）三支都成立；
+      // 分支句只写该分支的实际结果——重派成功才可声称云端将重跑，否则与上文/#2517 告警互相抵消
+      const gateNote = '_（执行前应已获用户确认；已执行：会话终止与凭据吊销不可逆'
+      let outcomeNote = '；本次仅停止接管、节点回队列未重派）_'
       if (json.redispatched === false) {
         // 平台 #2517 修复后顶层披露：重派失败必须可见，否则链静默断裂
         lines.push('- 接管会话已终止、凭据已吊销')
         lines.push('', '**⚠️ 重派失败——链未自动恢复！**', '')
         lines.push(`原因: ${json.redispatch_error || (json.redispatch && json.redispatch.error) || '未知'}`)
         lines.push('', '请稍后手动重派该节点事件（`POST /api/events/{seq}/redispatch`），或联系平台方。')
+        outcomeNote = '；未重派——该节点需按上文手动重派）_'
       } else if (json.redispatched === true || json.redispatch) {
         lines.push('- 当前节点已重新派发，云端引擎将接手继续')
+        outcomeNote = '；重派后云端引擎将重新执行该节点）_'
       } else {
         lines.push('- 节点已回到队列（未重派）')
       }
@@ -2882,7 +2888,7 @@ export const TOOLS = [
       if (Array.isArray(json.askpass_cleanup) && json.askpass_cleanup.length) {
         lines.push(`- askpass 已清理: ${json.askpass_cleanup.join('、')}`)
       }
-      lines.push('', '_（执行前应已获用户确认；已执行：会话终止与凭据吊销不可逆，重派后云端引擎将重新执行该节点）_')
+      lines.push('', gateNote + outcomeNote)
       return lines.join('\n')
     },
   },
