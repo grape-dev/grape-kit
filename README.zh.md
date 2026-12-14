@@ -271,7 +271,7 @@ npx -y @grape-dev/grape-kit uninstall --clean-global   # 同时清理 ~/.grape +
 > 帮 acme/demo 仓库的 #12 触发流水线，等到终态
 > #12 的 coding 在跑——抢到本机来干，链不断                       ← takeover_start
 > 干完了——上报平台，等我确认再正式交回                          ← progress + request-finish + finish（finish 需用户级凭据）
-> 这个节点干不了——还给云端重跑，链不断                          ← takeover_abort
+> 这个节点干不了——还给云端重跑，链不断（需用户确认）              ← takeover_abort
 ```
 
 ### 装完看能力地图（intro）

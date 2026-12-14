@@ -271,7 +271,7 @@ Then just talk to your agent:
 > Trigger the pipeline for issue #12 of acme/demo, then wait for a terminal state
 > #12's coding node is running — take it over on this machine, keep the chain   ← takeover_start
 > Done — report to the platform, wait for my confirmation before formal hand-back  ← progress + request-finish + finish (finish needs a user-level credential)
-> Can't finish this node — give it back to the cloud, keep the chain            ← takeover_abort
+> Can't finish this node — give it back to the cloud, keep the chain (needs your confirmation) ← takeover_abort
 ```
 
 ### Capability map after install (`intro`)
