@@ -823,3 +823,20 @@ test('#71 S3 knowledge_detail：正常条目可读性不劣化，空正文不造
   const bad = t.render('raw-string')
   assert.match(bad, /raw-string/, '异常形态仍走既有 JSON 兜底')
 })
+
+test('#71 QA-R1 knowledge_detail：正常/异常渲染都必须给出下一步动作', () => {
+  const t = findTool('grape_get_knowledge_detail')
+  const ok = t.render({ knowledge_id: 'kb-ok', title: '发布流程', content: '正文' })
+  assert.match(ok, /_下一步：/, '正常路径必须给下一步动作，不能只回显内容')
+  assert.match(ok, /grape_list_knowledge/, '下一步须指向可换条目的工具')
+  const bad = t.render('raw-string')
+  assert.match(bad, /_下一步：/, '异常兜底也必须带下一步，不能只回显 JSON')
+})
+
+test('#71 QA-R1 knowledge_detail：description 含「失败给下一步」（404→list_knowledge；403→凭据通道）', () => {
+  const t = findTool('grape_get_knowledge_detail')
+  assert.match(t.description, /404/, '需写明 404 失败场景')
+  assert.match(t.description, /grape_list_knowledge/, '404 下一步须指向 grape_list_knowledge 重取')
+  assert.match(t.description, /403/, '需写明 403 失败场景')
+  assert.match(t.description, /凭据|通道|WebUI/, '403 下一步须给凭据通道处理，不得换 token 重试')
+})
