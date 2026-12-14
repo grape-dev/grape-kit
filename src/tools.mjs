@@ -27,6 +27,7 @@ import { api, apiRequest, getBaseUrl, AGENT_TYPES, normalizeTriggerAgent, GrapeA
 import { materializeSkillAssets, materializeTakeoverScripts, materializeTakeoverToken, SKILL_ROOT_DIRNAME, SCRIPTS_DIRNAME, TAKEOVER_TOKEN_FILENAME } from './skill-materialize.mjs'
 import { ensureIgnored, GitIgnoreError } from './git-ignore.mjs'
 import { getServerCapabilities, normalizeSkills, evaluateTakeoverGate } from './capabilities.mjs'
+import { fenceRemote } from './sanitize.mjs'
 
 /** kit 安装根（发布包含 skills/，Node 版接管脚本随 skill 副本分发） */
 const KIT_ROOT = fileURLToPath(new URL('..', import.meta.url)).replace(/[\\/]+$/, '')
@@ -2335,7 +2336,9 @@ export const TOOLS = [
         const logLines = msgs.map(typeLine).filter(Boolean)
         lines.push(logLines.join('\n').slice(-8000))
       }
-      if (json.prompt) lines.push('', '**原始任务 Prompt（尾部）**', '', String(json.prompt).slice(-4000))
+      // Issue #70：Prompt 本体是最高可信形态的注入面——围栏内纯文本 + 来源标注，不再裸插值
+      const promptBlock = fenceRemote(json.prompt, { maxLen: 4000, subject: '原始任务 Prompt' })
+      if (promptBlock) lines.push('', '**原始任务 Prompt（尾部，远端内容）**', '', promptBlock)
       lines.push('', '_接管动作：先 grape_cancel_issue（需用户确认）→ 本机以以上上下文交互式继续。env_extra 已随上下文返回，接管会话需还原 REPO_FULL_NAME / ISSUE_NUMBER 等环境。_')
       return lines.join('\n')
     },
@@ -2500,7 +2503,9 @@ export const TOOLS = [
         lines.push('```')
       }
       const instr = b.instructions || {}
-      if (instr.prompt) lines.push('', '**接管任务 Prompt（尾部）**', '', String(instr.prompt).slice(-3000))
+      // Issue #70：接管任务 Prompt 同样围栏化（尾部 3000 字窗口不变）
+      const instrPromptBlock = fenceRemote(instr.prompt, { maxLen: 3000, subject: '接管任务 Prompt' })
+      if (instrPromptBlock) lines.push('', '**接管任务 Prompt（尾部，远端内容）**', '', instrPromptBlock)
       const warnings = Array.isArray(json.warnings) ? json.warnings : []
       // 分支/MR 冲突前置项：不依赖上游字段——无论有无 warnings 都先让接手者裁决远端状态
       lines.push('', '**分支/MR 前置检查**', '')
