@@ -695,7 +695,7 @@ export async function materializeTakeoverScripts(scripts, cwd) {
   try {
     gitIgnore = ensureLocalOnlyIgnored(baseDir, `${SCRIPTS_DIRNAME}/`, { strict: false })
   } catch (e) {
-    gitIgnore = { is_git: false, excluded: false, warning: toReason(e) }
+    gitIgnore = { is_git: false, excluded: false, warning: toReason(e), ...(e?.gitIgnore || {}) }
   }
   const files = []
   try {
@@ -729,7 +729,10 @@ function ensureLocalOnlyIgnored(baseDir, rel, { strict = true } = {}) {
     return result
   } catch (e) {
     if (!(e instanceof GitIgnoreError)) throw e
-    throw new MaterializeError(`无法确认 ${localRel} 已被 git 排除（${e.message}），拒绝落盘凭据`)
+    const err = new MaterializeError(`无法确认 ${localRel} 已被 git 排除（${e.message}），拒绝落盘凭据`)
+    // 保留排除门元数据（is_git / rule / exclude_path）：失败结果不得误报 is_git:false
+    if (e.gitIgnore) err.gitIgnore = e.gitIgnore
+    throw err
   }
 }
 
@@ -780,7 +783,7 @@ export async function materializeTakeoverToken(token, cwd, options = {}) {
       tokenRel = abs.slice(resolve(baseDir).length + 1).split(sep).join('/')
     }
   }
-  const fail = (reason) => ({ status: 'failed', path: '', mode: '', env: {}, git_ignore: { is_git: false, excluded: false }, reason })
+  const fail = (reason, gitMeta = {}) => ({ status: 'failed', path: '', mode: '', env: {}, git_ignore: { is_git: false, excluded: false, ...gitMeta }, reason })
   try {
     if (existsSync(baseDir) && !lstatOrNull(baseDir)?.isDirectory()) {
       return fail(`工作区 "${baseDir}" 已存在但不是目录，拒绝落盘凭据`)
@@ -795,7 +798,7 @@ export async function materializeTakeoverToken(token, cwd, options = {}) {
     try {
       gitIgnore = ensureLocalOnlyIgnored(baseDir, tokenRel)
     } catch (e) {
-      return fail(toReason(e))
+      return fail(toReason(e), e?.gitIgnore || {})
     }
     mkdirSync(baseDir, { recursive: true })
     mkdirSync(dirname(target), { recursive: true })

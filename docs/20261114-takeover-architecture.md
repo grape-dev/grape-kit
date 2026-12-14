@@ -155,7 +155,7 @@ sequenceDiagram
 | 接管脚本 | `bundle.assets.scripts`（数组 / 「路径→内容」映射 / 字符串数组） | `<cwd>/.grape-takeover-scripts/`（子目录保留） | 目录 0700、普通脚本 0600、exec 脚本 0700；正文写盘前把 `{{CWD}}` 替换为解析出的本地 workspace，残留占位符即 `failed`；路径逐段校验，反斜杠/盘符/绝对路径/上跳/符号链接一律拒绝 |
 | 接管凭据 | `bundle.env.GRAPE_SESSION_TOKEN`（本次接管签发的 tko_） | 默认 `<cwd>/.grape-takeover-token`；平台下发 `bundle.env.GRAPE_AUTH_FILE` 且解析后仍在工作区内时沿用该路径 | 0600、JSON `{token, base_url}` auth 文件；`GRAPE_AUTH_FILE` 回填到返回的 `bundle.env`，干净工作区可直接 `export GRAPE_AUTH_FILE=<path>` |
 
-- **git 排除**：token 与脚本目录都写入 `.git/info/exclude` 并 `git check-ignore --no-index` 复核，避免 `git add -A` 把凭据/脚本带进提交；token 无法确认排除即拒绝落盘，脚本目录失败降级为告警。非 git 工作区跳过。
+- **git 排除**：token 与脚本目录都写入 `.git/info/exclude`，再用真实 git 语义 `git check-ignore -q` 复核；写盘前以 `git ls-files --error-unmatch` 检测跟踪态——**已跟踪路径不受 ignore 规则保护，一律 fail-closed 拒绝并指引 `git rm --cached`**，避免 `git add -A` 把凭据/脚本带进提交；token 无法确认排除即拒绝落盘，脚本目录失败降级为告警。非 git 工作区跳过。
 - **失败语义**：三类物化各自独立，失败只置 `status:'failed'` + `reason` 并在渲染告警，不作废已建立的接管会话；渲染全程不回显 token 明文。脚本与 token 均无「写盘即成功」的默认结论——回读落点文件才算成功（AC1：洁净工作区能由 `.grape-takeover-env.ps1` 读到 `.grape-takeover-token`）。
 - **权限位口径**：平台 `mode` 单一口径解析——字符串 `"0600"`/`"755"` 按八进制；数字在 `0..0o777` 内视为已解析的权限掩码（`0o755`=493），超出该范围的八进制数字形态（如 `600`）按八进制权限位解释，`{mode:600}` 不会被判成可执行。
 
@@ -206,7 +206,7 @@ sequenceDiagram
 
 | 步骤 | 工具 | 行为 |
 |---|---|---|
-| ① 换券 | `grape_git_credential(session_id, owner, repo, workspace)` | `tko_` 换一次性本仓券 → 写 `<ws>/.grape/git-askpass.sh`（POSIX）/ `.cmd`（Windows），0600；脚本内嵌 `GRAPE_ASKPASS_EXPIRES`，运行前自检到期；写盘前把 `/.grape/` 写入 `.git/info/exclude` 并 `git check-ignore --no-index` 复核 |
+| ① 换券 | `grape_git_credential(session_id, owner, repo, workspace)` | `tko_` 换一次性本仓券 → 写 `<ws>/.grape/git-askpass.sh`（POSIX）/ `.cmd`（Windows），0600；脚本内嵌 `GRAPE_ASKPASS_EXPIRES`，运行前自检到期；写盘前把 `/.grape/` 写入 `.git/info/exclude`，用 `git ls-files --error-unmatch` 检测已跟踪（已跟踪即拒绝并指引 `git rm --cached`），再以 `git check-ignore -q` 复核 |
 | ② 推送 | 宿主机 `git` + `GIT_ASKPASS` | `export GIT_ASKPASS=<file>` / `GIT_TERMINAL_PROMPT=0` → `git push`；券在 push 前换、不缓存 |
 | ③ 建 PR | `grape_create_pull(owner, repo, title, head, base)` | 薄代理 `/api/git-repo/{o}/{r}/pulls`（只建 PR，不评审不合并）→ 返回编号/URL |
 | ④ 交回 | `grape_takeover_finish(agent_type=coding, branch, commit, pr_number)` | coding 缺项：request-finish 强 warning、正式 finish 拒绝（未声明 agent_type/无产物时按会话 agent_type 判定）；`allow_incomplete=true` 覆写并在 actions 留痕；校验通过的 branch/commit/PR 写入 artifacts；finish/abort 清理 askpass |
@@ -216,7 +216,7 @@ sequenceDiagram
 - **本仓**：`owner/repo` 必须与接管会话的 `repo_key` 绑定一致，不一致拒绝且不落盘；会话无仓库绑定时同样拒绝（无法证明本仓）。
 - **工作区**：`workspace` realpath 必须等于或位于会话工作区（`bundle.workspace.cwd_hint`）内；越界拒绝且不生成文件；`<ws>/.grape` 目录或 askpass 目标文件为符号链接时拒绝写入（不跟随写到工作区外）。
 - **过期**：换券响应无到期或已过期（`expires_in<=0` / 缺 `expires_at`）一律不写盘并提示重新换券；askpass 过期后 `exit 1` + stderr 含「重新换券」，**全仓无 native git / CLI 静默回退分支**。
-- **提交防泄漏**：git 仓库内写盘前把 `/.grape/` 写入 `.git/info/exclude` 并用 `git check-ignore --no-index` 复核，无法确认即拒绝写盘（600s 券不得被 `git add -A` 提交进远端历史）；仓内 `.gitignore` 同时包含 `.grape/`。**最小暴露**：0600；仅工作区内；返回值/渲染只给掩码口令；finish/abort 删除本次进程写出的文件（registry 记录，不凭 session_id 猜测路径）。
+- **提交防泄漏**：git 仓库内写盘前把 `/.grape/` 写入 `.git/info/exclude` 并用 `git check-ignore -q` 复核；检测到已跟踪（`git ls-files --error-unmatch`）即 fail-closed 拒绝写盘并指引 `git rm --cached`，无法确认即拒绝写盘（600s 券不得被 `git add -A` 提交进远端历史）；仓内 `.gitignore` 同时包含 `.grape/`。**最小暴露**：0600；仅工作区内；返回值/渲染只给掩码口令；finish/abort 删除本次进程写出的文件（registry 记录，不凭 session_id 猜测路径）。
 - **路径注入**：`owner/repo` 只允许 `[A-Za-z0-9._-]` 且拒绝 `.`/`..` 段，API 侧再做 URL 编码。
 
 **Out of Scope**：路径 1（服务端 LocalRun prepared 阶段注入凭据，需改 grape 仓且凭据进 bundle env）另行立项；用户级 `grape_` 换券、SSH key 托管、凭据跨 run 持久化均不提供。

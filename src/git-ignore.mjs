@@ -171,7 +171,18 @@ export function ensureIgnored(baseDir, rel, { strict = true, probe = '' } = {}) 
   }
   const dirRule = /\/\s*$/.test(relRaw)
   const fail = (message, detail = {}, isGit = false) => {
-    if (strict) throw new GitIgnoreError(message, detail)
+    if (strict) {
+      const err = new GitIgnoreError(message, detail)
+      // 失败也要带元数据：调用方（materialize / 换券）据此披露 is_git / rule / exclude_path，
+      // 不得把「位于 git 工作树内但无法确认排除」误报成非 git 工作区。
+      err.gitIgnore = {
+        is_git: isGit,
+        excluded: false,
+        ...(detail.rule ? { rule: detail.rule } : {}),
+        ...(detail.excludePath ? { exclude_path: detail.excludePath } : {}),
+      }
+      throw err
+    }
     return { is_git: isGit, excluded: false, warning: message, reason: message, ...detail }
   }
 

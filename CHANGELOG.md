@@ -18,6 +18,9 @@
 - **doctor「CHANGELOG 版本节」一致性检查（#61）**：`doctor`（裸模式与全部 `--target` 宿主）新增一行 `CHANGELOG 版本节`，比对 kit 自身 `CHANGELOG.md` 最新版本节与 `package.json` 的 `version`——一致 → `[ok]`；CHANGELOG 缺版本节或落后于包版本 → `[--]`（文案标明「发版前需补账」，不改变「没有 `[!!]` 即就绪」契约）；`package.json` 落后于 CHANGELOG → `[!!]`（账先于包纪律被破坏）。解析 / 比较 / 三态文案收敛在 `src/changelog-check.mjs` 纯函数（跳过 `## Unreleased` 与围栏代码块——按开围栏字符与长度闭合，长围栏内的短围栏不误判闭合；取文件首个版本节；semver 比较复用 `src/update-check.mjs` 的 `compareVersions` 单一实现，含 prerelease 与多位数，不引入依赖，不可解析按未知态 `[--]`）；CHANGELOG 文件缺失按无版本节 `[--]` 处理，旧安装包不崩溃。不发版：`package.json` version 未改。
 - **`grape_takeover_abort` 决策门补齐（#68）**：终态动作 `grape_takeover_abort`（终止接管 + 吊销 `tko_` + 默认重派当前节点）三面对齐 `grape_takeover_finish` 的「需用户确认」决策门——description 首句前置「⚠️ 用户决策层动作：确认要放弃本地接管、让渡回流水线后再调用」；schema 披露 `session_id` 调用即终止会话并吊销 `tko_`，`redispatch=true` 不可逆且可能重复执行该节点已做动作；render 尾注拆「公共句 + 分支句」：重派成功（`redispatched=true`）才说明「重派后云端引擎将重新执行该节点」，重派失败（#2517 `redispatched=false` + `redispatch_error`）说明未重派、按上文手动重派，响应无 `redispatched` 字段说明仅停止接管、节点回队列未重派（`required_auth` / `detail` 失败分支保持现状）；`grape_takeover_start` description 的 abort 引导句标注「需用户确认」。决策层断言表纳入 `grape_takeover_abort`（9→10 工具），并新增三面 gate 用例（render 三分支各一条断言）。随包 `skills/grape-remote` 副本（`skills/` 与 atomcode 集成副本、`references/tool-map.md`）的 abort 引导行同步标注需用户确认。README 双语流程行同步标注需用户确认。
 
+### Changed
+
+- **git 排除门收敛为单一实现 `ensureIgnored`（#67）**：token / 脚本 / askpass 三条落盘通道统一委托 `src/git-ignore.mjs`——按真实 git 语义判定工作树根、跟踪态与 `.git/info/exclude` 规则，任一环节无法确认即 fail-closed。判据按相对 toplevel 换算，子目录工作区与符号链接工作区（逻辑路径经链接、工作树根为物理路径）均能正确计算；目录 pathspec 补尾斜杠，避免不存在的目录漏判。失败返回补齐 `is_git` / `exclude_path` / `rule` 元数据，不再固定误报。
 
 ### Fixed
 
@@ -25,6 +28,9 @@
 - **review 决策通道 405→403（#54）**：`grape_review_pass` / `grape_review_reject` / `grape_confirm_done` 在用户级凭据下若服务端回 `405`，客户端按通道边界归一为 `403`、错误码 `E_REVIEW_CHANNEL`、`details.original_status=405`；hint 指向「由持有 `tk_` 会话的宿主执行，或 Grape WebUI 审核」——`tko_` 不可审核，与双语权限矩阵一致；`GrapeApiError` 新增可选 `details`（向后兼容），403 重包保留原始 `details`。
 - **review 权限矩阵（#54）**：双语 README 增 `tk_` / `tko_` / `grape_` 三种凭据对 review-pass/reject、confirm-done 与读取的权限矩阵。
 - **接管 Prompt 不再裸插值（#70）**：`grape_takeover_context`（原 `json.prompt` 尾部 4000 字）与 `grape_takeover_start`（`bundle.instructions.prompt` 尾部 3000 字）的远端任务 Prompt 由「取尾部直接拼进 Markdown」改为「来源标注 + `text` 围栏块」——Prompt 是注入面里最接近执行的一条（正文即给 agent 照做的任务指令），裸插值时其中的指令性语句会以独立行直达 agent。新增共享纯函数 `src/sanitize.mjs`（`REMOTE_NOTICE` + `fenceRemote`，供 #69/#71 同一实现复用）：保留原尾部窗口语义并对截断显式标注「尾部 N 字窗口，已截断」；剔除正文中以 ≥3 连续反引号起首的行（防内嵌 ``` 提前闭合围栏导致后续内容逃逸）并按剩余正文最长反引号串 +1（下限 3）自适应围栏长度；空/非字符串 Prompt 不产出空围栏块。渲染标题改为 `原始任务 Prompt（尾部，远端内容）` / `接管任务 Prompt（尾部，远端内容）`，**不改变**任何工具名、入参 schema 与决策门。单测 660→674（净增 14；rebase 至 ff3777a 基线后全量实测）。
+- **已跟踪凭据路径 fail-closed（#67）**：`.grape/`、`.grape-takeover-token` 已被 git 跟踪时，ignore 规则不保护已跟踪文件；落盘前用 `git ls-files --error-unmatch` 显式检测，已跟踪即拒绝写入并指引 `git rm --cached`，不再出现「写入成功但可被 `git add -A` 提交」的假安全。`ls-files` 以 exit 1（未跟踪）与 exit≥2（索引损坏/权限等）分流，后者带 stderr fail-closed。
+- **符号链接工作区误拒（#67）**：工作区为符号链接时，逻辑路径与 git 解析出的物理工作树根直接 `relative()` 会算成 `../../…` 而误判越界；现在两侧 `realpathSync` 后再换算，恢复按 baseDir 相对路径成功的行为。
+- **凭据渲染的 git 排除规则不再硬编码 `/.grape/`（#67）**：`grape_git_credential` render 改用实际落盘规则（`git_ignore.rule`），与子目录工作区落盘路径一致；同时清理两处重构后遗留的无用 `import`。
 
 ## 0.5.3 (2026-12-09)
 
