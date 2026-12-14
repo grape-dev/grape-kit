@@ -1,6 +1,13 @@
 /**
  * Issue #66 · git 工作树探测 + 工作区本地产物排除（单一实现）。
- * Issue #67 · 已跟踪路径不得被 ignore 规则「假阳性」放行（去 `--no-index` + `ls-files` 跟踪检测）。
+ * Issue #67 · 已跟踪路径不得被 ignore 规则「假阳性」放行（`ls-files` 跟踪检测 + 真实语义复核）。
+ *
+ * 目标：确保待落盘路径不会被 `git add -A` 带入提交。判据按真实 git 语义执行，
+ * 任一环节无法确认即 **fail-closed**（`strict` 抛错拒写，非 strict 返回 `excluded:false` 告警）：
+ *   1. `git rev-parse --show-toplevel` 判定工作树根（子目录工作区返回父仓根）；
+ *   2. `git ls-files --error-unmatch -- <rel>` 显式检测跟踪态：**ignore 规则不保护已跟踪文件**，
+ *      已跟踪即拒绝并给出 `git rm --cached` 迁移指引；
+ *   3. 写入 `.git/info/exclude`，再用真实 git 语义 `git check-ignore -q <rel>` 复核（已跟踪文件不受 ignore 保护）。
  *
  * `src/tools.mjs` 的 `ensureGrapeIgnored` 与 `src/skill-materialize.mjs` 的
  * `ensureLocalOnlyIgnored` 只保留错误类型 / `strict` 语义适配，判据、规则锚定、
@@ -13,10 +20,9 @@
  *   为解析基准**：在子目录直接求值会得到 `../.git/info/exclude`，换基准即写错文件。
  * - 规则必须按仓根锚定：`'/' + posix.relative(toplevel, join(baseDir, rel))`。仅换判据而沿用
  *   相对 baseDir 的 `/.grape/` 会匹配不到 `<父仓>/<子目录>/.grape/`，仍是零排除（假修复）。
- * - **ignore 规则不保护已跟踪文件**：`check-ignore --no-index` 只做规则匹配、不看 index，
- *   已跟踪凭据路径会返回「已排除」假象。先用 `git ls-files --error-unmatch` 检测跟踪态，
- *   已跟踪即 fail-closed 并给出 `git rm --cached` 指引；复核一律走真实语义 `check-ignore`
- *   （不带 `--no-index`），退出 0 才置 `excluded:true`。
+ * - **ignore 规则不保护已跟踪文件**：只看规则匹配、不看 index 的复核会把已跟踪凭据路径
+ *   判成「已排除」（假阳性）。先用 `git ls-files --error-unmatch` 检测跟踪态，已跟踪即 fail-closed
+ *   并给出 `git rm --cached` 指引；复核一律走真实 git 语义（看 index），退出 0 才置 `excluded:true`。
  * - 符号链接工作区：base 是逻辑链接路径、toplevel 是物理路径，两侧 realpath 后再求相对路径，
  *   否则会算出 `../../link/...` 而误判越界。
  */
@@ -209,7 +215,7 @@ export function ensureIgnored(baseDir, rel, { strict = true, probe = '' } = {}) 
     return fail(`复核目标 ${probeRel || probe} 不在仓库 ${top} 内`, { rule, excludePath, toplevel: top }, true)
   }
 
-  // ① 跟踪态前置检测：ignore 规则不保护已跟踪文件（`--no-index` 复核会给出假阳性）
+  // ① 跟踪态前置检测：ignore 规则不保护已跟踪文件（只看规则匹配的复核会给出假阳性）
   const trackedTargets = probeRel === targetRel ? [targetRel] : [targetRel, probeRel]
   for (const p of trackedTargets) {
     const st = probeTracked(top, p)
@@ -237,7 +243,7 @@ export function ensureIgnored(baseDir, rel, { strict = true, probe = '' } = {}) 
     }
   }
 
-  // ③ 真实 git 语义复核（无 `--no-index`）；目录 pathspec 补尾斜杠，不存在的目录不带斜杠会漏判
+  // ③ 真实 git 语义复核；目录 pathspec 补尾斜杠，不存在的目录不带斜杠会漏判
   const checkPath = dirRule && probeRel === targetRel ? `${probeRel}/` : probeRel
   try {
     gitQuiet(top, ['check-ignore', '-q', '--', checkPath])
