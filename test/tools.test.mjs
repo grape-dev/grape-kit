@@ -135,11 +135,28 @@ test('决策层工具描述强制「需用户确认」', () => {
   for (const name of [
     'grape_cancel_issue', 'grape_resume_issue', 'grape_start_issue', 'grape_host_repo', 'grape_apply_scene', 'grape_create_project',
     'grape_kit_upgrade', 'grape_kit_install', 'grape_kit_uninstall',
+    'grape_takeover_abort',
   ]) {
     const t = findTool(name)
     assert.ok(t, `${name} 存在`)
     assert.match(t.description, /用户决策层.*确认|必须向用户确认|未选择不得执行/, `${name} 描述缺确认纪律`)
   }
+})
+
+test('grape_takeover_abort 三面决策门（description / schema / render）', () => {
+  const t = findTool('grape_takeover_abort')
+  assert.ok(t, 'grape_takeover_abort 存在')
+  assert.match(t.description, /用户决策层.*确认/, 'description 首句应前置决策门')
+  const schemaJson = JSON.stringify(t.schema)
+  assert.match(schemaJson, /吊销/, 'schema 应披露凭据吊销')
+  assert.match(schemaJson, /不可逆/, 'schema 应披露重派不可逆')
+  for (const redispatched of [true, false]) {
+    const md = t.render({ redispatched, reason: 'x' })
+    assert.match(md, /确认/, `redispatched=${redispatched} 成功分支应带确认尾注`)
+  }
+  assert.match(t.render({ redispatched: true }), /接管已让渡回流水线/, '既有成功标题不回归')
+  const failed = t.render({ redispatched: false, redispatch_error: 'boom' })
+  assert.match(failed, /重派失败——链未自动恢复/, '既有重派失败告警不回归')
 })
 
 test('takeover 渲染：归一化日志 + 无任务提示', () => {
