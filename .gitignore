@@ -6,3 +6,4 @@ node_modules/
 
 # grape 接管凭据工作目录（Issue #31：git askpass 等，切勿提交）
 .grape/
+*.tgz
