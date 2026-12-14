@@ -715,9 +715,10 @@ export async function materializeTakeoverScripts(scripts, cwd) {
 }
 
 /**
- * 把工作区本地产物（凭据文件 / 脚本目录）按仓根锚定写入 git exclude 并 `check-ignore` 复核，
+ * 把工作区本地产物（凭据文件 / 脚本目录）按仓根锚定写入 git exclude 并用真实语义 `check-ignore` 复核，
  * 不得被 `git add -A` 带进提交（与 #31 的 askpass 同一安全口径）。非 git 工作区跳过。
- * 判据/规则锚定/exclude 定位/复核统一委托 `src/git-ignore.mjs`（与 tools.mjs 单源）。
+ * 判据/规则锚定/已跟踪检测/exclude 定位/复核统一委托 `src/git-ignore.mjs`（与 tools.mjs 单源）：
+ * 已跟踪路径（ignore 规则不保护）→ fail-closed，提示 `git rm --cached`。
  * `strict`：凭据写盘必须能确认排除（失败即抛 MaterializeError）；脚本目录不带凭据，失败降级为告警。
  */
 function ensureLocalOnlyIgnored(baseDir, rel, { strict = true } = {}) {

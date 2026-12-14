@@ -404,7 +404,8 @@ function askpassCmd({ username, password, expiresAt }) {
 const CMD_UNSAFE_RE = /["%&^|<>()!`]/
 
 /**
- * git 工作树内把按仓根锚定的 `.grape/` 规则写进 git exclude 路径，并用 `git check-ignore --no-index` 复核。
+ * git 工作树内把按仓根锚定的 `.grape/` 规则写进 git exclude 路径，并用真实语义 `git check-ignore` 复核
+ * （Issue #67：不用 `--no-index`，且先做 `ls-files` 跟踪态检测——已跟踪即 fail-closed）。
  * 非 git 工作区跳过写入（不据此宣称无提交风险）；是 git 工作树但无法确认已排除 → 拒绝写盘
  * （600s 券不得进远端历史）。判据/规则锚定/exclude 定位/复核统一委托 `src/git-ignore.mjs`。
  */
@@ -415,9 +416,12 @@ function ensureGrapeIgnored(ws) {
   } catch (e) {
     if (!(e instanceof GitIgnoreError)) throw e
     const rule = e.rule || '/.grape/'
+    const hint = e.tracked
+      ? `${e.message}。请先把 .grape/ 移出版本控制（\`git rm --cached .grape/\` 或对应文件）并提交后重新换券；本次未写入任何凭据文件。`
+      : `写入 .git/info/exclude 的 ${rule} 规则后 ${e.message}。请先修复工作区 git exclude（可手动添加 ${rule}）后重新换券；本次未写入任何凭据文件。`
     throw new GrapeApiError('拒绝写入 askpass：无法确认 .grape/ 已被 git 排除（600s 券可能被提交进远端历史）', {
       status: 400,
-      hint: `写入 .git/info/exclude 的 ${rule} 规则后 ${e.message}。请先修复工作区 git exclude（可手动添加 ${rule}）后重新换券；本次未写入任何凭据文件。`,
+      hint,
     })
   }
 }
@@ -2869,7 +2873,7 @@ export const TOOLS = [
       '在工作区写 `.grape/git-askpass.sh`（POSIX）/ `.cmd`（Windows），POSIX 权限 0700（可执行、仅属主）、Windows 目录 ACL；脚本内嵌到期 epoch，' +
       '过期后非零退出并在 stderr 提示「重新换券」，**不存在**静默回退本机 git / CLI 凭据的分支。' +
       '⚠️ 先校验：owner/repo 必须与接管会话绑定的仓库一致（非本仓拒绝）；workspace 越界边界取决于会话 `cwd_hint` 是否在本机存在——本机存在时 workspace 必须在其中（越界拒绝且不落盘），本机不存在（本地接管）时显式 workspace 即会话根、无额外越界边界，返回体 `session_root_note` 会明确披露该降级；此场景请只传本机可信工作区。' +
-      '⚠️ 提交防泄漏：.grape 目录或 askpass 目标文件为 symlink 时拒绝写入（不越界写）；git 工作树内写盘前把按仓根锚定的 `/.grape/` 规则写入 `git rev-parse --git-path info/exclude` 指向的 exclude 文件并 `git check-ignore --no-index` 复核，无法确认即拒绝（600s 券不得进远端历史）。' +
+'⚠️ 提交防泄漏：.grape 目录或 askpass 目标文件为 symlink 时拒绝写入（不越界写）；git 工作树内写盘前先检测 `.grape/` 是否已被 git 跟踪（已跟踪即拒绝，需 `git rm --cached`），把按仓根锚定的 `/.grape/` 规则写入 `git rev-parse --git-path info/exclude` 指向的 exclude 文件并用 `git check-ignore` 真实语义（不带 `--no-index`）复核，无法确认即拒绝（600s 券不得进远端历史）。' +
       '⚠️ 凭据短时（600s）：push 前重新换券、不缓存；返回只含掩码口令，不回显明文。' +
       'cleanup=true 只删除本工具写出的 askpass 文件（幂等），不换券。',
     schema: {
@@ -3033,7 +3037,7 @@ export const TOOLS = [
       if (json.session_root_note) lines.push(`- ⚠️ 会话根: ${json.session_root_note}`)
       const gi = json.git_ignore
       if (gi && gi.is_git) {
-        lines.push(`- git 排除: \`${gi.rule || '/.grape/'}\` 已写入 \`${gi.exclude_path}\`，且 \`git check-ignore --no-index\` 复核通过`)
+        lines.push(`- git 排除: \`${gi.rule || '/.grape/'}\` 已写入 \`${gi.exclude_path}\`，且 \`git check-ignore\` 真实语义复核通过（非 \`--no-index\`）`)
       } else if (gi) {
         lines.push('- git 排除: 未探测到 git 工作树（判据：`git rev-parse --show-toplevel`）；若该目录位于某 git 仓内请人工确认排除')
       }
