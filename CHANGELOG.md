@@ -38,6 +38,7 @@
 ### Fixed
 
 - **403 通道归类按端点纠偏（#57 第 9 轮复审）**：`INSTRUCTIONS` 不再把 `confirm-done` 列入「tk_ 专属端点」——该端点 `x-token-scope=user_only`，与会话级 `tk_` 方向相反；403 边界由四类改为五类，单列 `user_only` 一类并给出下一步（换用户级 `grape_` / Web JWT，或设 `GRAPE_CLI_MODE=USER`，或走 WebUI 确认完成）。`grape_confirm_done` 的 403 hint 从审核端点 `reviewPost` 的 tk_ 方向拆出（新增 `CONFIRM_DONE_USER_ONLY_HINT`），不再把用户推向错误凭据。新增 2 个用例（`server` INSTRUCTIONS 归类、`tools` confirm_done 403 hint），单测 613→615。
+- **POSIX `GIT_ASKPASS` 可执行位（#31，!64）**：`grape_git_credential` 写出的 `.grape/git-askpass.sh` 由 0600 改为 0700（仅属主可执行）——0600 下 git 无法执行 askpass，干净机器换券后 push 直接失败；工具描述与渲染同步为 0700，Windows 仍按目录 ACL 口径。本节 summary 已点名该修复，此条目补齐 Fixed 归类。
 
 ## 0.5.3-next.1 (2026-12-02)
 
