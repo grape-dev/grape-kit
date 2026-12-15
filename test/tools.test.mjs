@@ -88,6 +88,47 @@ test('render: 非预期结构回退 JSON 不抛错', () => {
   assert.doesNotThrow(() => R.fallbackJson(undefined))
 })
 
+test('render: pipeline 按完整场景链补齐 5 节点 + 业务态页脚 + 节点态/业务态解释（Issue #54）', () => {
+  const pipe = R.renderPipeline({
+    issue: { number: 54 },
+    issue_stage: 'qa',
+    issue_task_status: 'pending_review',
+    review_status: 'pending_review',
+    segments: [
+      { seq: 1, agent: 'vod', status: 'completed' },
+      { seq: 2, agent: 'issue', status: 'completed' },
+      { seq: 3, agent: 'coding-mattpocock', status: 'completed' },
+      { seq: 4, agent: 'qa', status: 'completed' },
+    ],
+    scene_nodes: [
+      { tag: 'vod' }, { tag: 'issue' }, { tag: 'coding' }, { tag: 'qa' }, { tag: 'sre' },
+    ],
+  })
+  assert.match(pipe, /│ .*sre\s+\[WAIT\]/, '未执行节点 sre 必须显示 [WAIT]，不能被跳过')
+  assert.match(pipe, /4\/5 节点完成/, '进度分母为完整场景链长度，消除 4/4 vs 4/5 两套口径')
+  assert.match(pipe, /阶段 issue_stage=qa/, '页脚展示 issue_stage')
+  assert.match(pipe, /issue_task_status=pending_review/, '页脚展示 issue_task_status')
+  assert.match(pipe, /审核态 review_status=pending_review/, '页脚展示 review_status')
+  assert.match(pipe, /节点态 vs 业务态/, '节点态与业务态不一致时给解释句')
+  assert.match(pipe, /审核闸门/, '解释句说明是审核闸门等待决策')
+  assert.match(pipe, /不是节点漏跑/, '解释句明确不是节点漏跑')
+  assert.doesNotMatch(pipe, /undefined/, '业务态缺失字段不应渲染出 undefined')
+
+  const extra = R.renderPipeline({
+    nodes: [{ tag: 'sre', status: 'completed' }],
+    sre_result: { deploy: 'ok', region: 'cn-north' },
+  })
+  assert.match(extra, /sre_result=/, 'sre_result 存在时页脚压缩展示')
+  assert.match(extra, /cn-north/, '对象用紧凑 JSON 单行输出')
+
+  const unknownAgent = R.renderPipeline({
+    segments: [{ seq: 2, agent: 'reviewer', status: 'running' }],
+    scene_nodes: [{ tag: 'coding' }],
+  })
+  assert.match(unknownAgent, /reviewer/, '场景外 agent 追加链尾，不静默丢节点')
+  assert.match(unknownAgent, /非场景节点/, '场景外 agent 标注来源')
+})
+
 test('决策层工具描述强制「需用户确认」', () => {
   // Issue #27 的三个写工具（upgrade/install/uninstall）同属用户决策层，必须纳入同一张断言表，
   // 否则「新增写工具」只需绕开这张表就能省掉确认纪律（QA SJ8）。
@@ -281,6 +322,62 @@ test('review.decide 回执按 changed/status/reason 渲染，未命中给下一�
   assert.match(md, /grape_get_pipeline_info|核对|重试/, '未命中应给下一步')
 })
 
+test('pipeline native 补齐场景节点链并渲染 5 节点（Issue #54）', async () => {
+  const calls = []
+  const ok = (o) => new Response(JSON.stringify(o), { status: 200, headers: { 'content-type': 'application/json' } })
+  await withFakeFetch(async (url, opts) => {
+    const u = String(url)
+    calls.push({ url: u, method: opts.method })
+    if (u.endsWith('/api/issues/acme/demo/54/pipeline')) {
+      return ok({
+        issue: { number: 54 },
+        issue_stage: 'qa', issue_task_status: 'pending_review', review_status: 'pending_review',
+        segments: [
+          { seq: 1, agent: 'vod', status: 'completed' },
+          { seq: 2, agent: 'issue', status: 'completed' },
+          { seq: 3, agent: 'coding', status: 'completed' },
+          { seq: 4, agent: 'qa', status: 'completed' },
+        ],
+      })
+    }
+    if (u.endsWith('/api/issues/acme/demo/54')) return ok({ issue_number: 54, issue_id: 9, scene_id: 'scene-54' })
+    if (u.endsWith('/api/scenes/scene-54')) return ok({ id: 'scene-54', nodes: [{ tag: 'vod' }, { tag: 'issue' }, { tag: 'coding' }, { tag: 'qa' }, { tag: 'sre' }] })
+    return ok({})
+  }, async () => {
+    const tool = findTool('grape_get_pipeline_info')
+    const p = await tool.native({ owner: 'acme', repo: 'demo', number: 54 })
+    assert.equal(p.scene_nodes?.length, 5, 'native 应挂上完整 5 节点场景链')
+    assert.ok(calls.some((c) => c.url.endsWith('/api/scenes/scene-54')), '应按 scene_id 取场景节点')
+    const md = tool.render(p)
+    assert.match(md, /sre\s+\[WAIT\]/, '未执行节点 sre 显示 [WAIT]')
+    assert.match(md, /4\/5 节点完成/, '进度按 5 节点计数')
+    assert.match(md, /review_status=pending_review/, '渲染 review_status')
+    assert.match(md, /节点态 vs 业务态/, '给出解释句')
+  })
+})
+
+test('pipeline native 场景链取失败降级为事件流并显式提示，不抛错（Issue #54）', async () => {
+  const ok = (o) => new Response(JSON.stringify(o), { status: 200, headers: { 'content-type': 'application/json' } })
+  await withFakeFetch(async (url) => {
+    const u = String(url)
+    if (u.endsWith('/api/issues/acme/demo/55/pipeline')) {
+      return ok({ issue: { number: 55 }, segments: [{ seq: 1, agent: 'vod', status: 'completed' }, { seq: 2, agent: 'issue', status: 'running' }] })
+    }
+    if (u.endsWith('/api/issues/acme/demo/55')) return ok({ issue_number: 55, issue_id: 10, scene_id: 'scene-55' })
+    if (u.endsWith('/api/scenes/scene-55')) return new Response(JSON.stringify({ detail: 'boom' }), { status: 500, headers: { 'content-type': 'application/json' } })
+    return ok({})
+  }, async () => {
+    const tool = findTool('grape_get_pipeline_info')
+    let p
+    await assert.doesNotReject(async () => { p = await tool.native({ owner: 'acme', repo: 'demo', number: 55 }) }, '取链失败不得抛错')
+    assert.ok(p.scene_nodes_error, '应附 scene_nodes_error 供渲染降级')
+    assert.ok(!p.scene_nodes || p.scene_nodes.length === 0, '失败时不伪造场景链')
+    const md = tool.render(p)
+    assert.match(md, /vod/, '降级仍渲染事件流节点')
+    assert.match(md, /场景节点链获取失败/, '显式提示降级原因')
+  })
+})
+
 test('审核工具 403 抛出带修复动作的通道提示', async () => {
   const calls = []
   await withFakeFetch(
@@ -325,6 +422,51 @@ test('confirm_done 403 归因 user_only 通道，不复用审核端点的 tk_ �
       )
     },
   )
+})
+
+
+test('用户级凭据审核 405 归一为 403（E_REVIEW_CHANNEL，保留 original_status，hint 给 tk_ 会话/WebUI）', async () => {
+  const ok = (o) => new Response(JSON.stringify(o), { status: 200, headers: { 'content-type': 'application/json' } })
+  await withFakeFetch(async (url, opts) => {
+    const u = String(url)
+    if (u.endsWith('/api/issues/a/b/1') && opts.method === 'GET') return ok({ issue_number: 1, issue_id: 88 })
+    return new Response(JSON.stringify({ detail: 'method not allowed' }), { status: 405, headers: { 'content-type': 'application/json' } })
+  }, async () => {
+    const { GrapeApiError } = await import('../src/api.mjs')
+    const calls = {
+      'grape_review_pass': { owner: 'a', repo: 'b', number: 1, comment: 'x' },
+      'grape_review_reject': { owner: 'a', repo: 'b', number: 1, comment: 'x' },
+      'grape_confirm_done': { owner: 'a', repo: 'b', number: 1, confirmation: '完成' },
+    }
+    for (const [name, args] of Object.entries(calls)) {
+      await assert.rejects(
+        findTool(name).native(args),
+        (e) => e instanceof GrapeApiError
+          && e.status === 403
+          && e.code === 'E_REVIEW_CHANNEL'
+          && e.details?.original_status === 405
+          && /tk_|会话级/.test(e.hint)
+          && /WebUI/i.test(e.hint)
+          && !/takeover/i.test(e.hint),
+        `${name} 应把 405 归一为 403 并保留原始状态码`,
+      )
+    }
+  })
+})
+
+test('审核 403 通道提示给出 tk_ 会话与 WebUI 两条路径，不再推荐 tko_ takeover', async () => {
+  const ok = (o) => new Response(JSON.stringify(o), { status: 200, headers: { 'content-type': 'application/json' } })
+  await withFakeFetch(async (url, opts) => {
+    const u = String(url)
+    if (u.endsWith('/api/issues/a/b/1') && opts.method === 'GET') return ok({ issue_number: 1, issue_id: 88 })
+    return new Response(JSON.stringify({ detail: 'forbidden' }), { status: 403, headers: { 'content-type': 'application/json' } })
+  }, async () => {
+    await assert.rejects(
+      findTool('grape_review_pass').native({ owner: 'a', repo: 'b', number: 1, comment: '放行' }),
+      (e) => e.status === 403 && /tk_|会话级/.test(e.hint) && /WebUI/i.test(e.hint) && !/takeover/i.test(e.hint),
+      '403 hint 应同时给出 tk_ 会话与 WebUI，且不推荐 tko_',
+    )
+  })
 })
 
 test('审核/确认完成直读 issue detail 解析 issue_id，不受列表默认 per_page=20 分页影响', async () => {

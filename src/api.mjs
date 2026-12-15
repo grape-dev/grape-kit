@@ -14,12 +14,13 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 
 export class GrapeApiError extends Error {
-  constructor(message, { status = 0, hint = '', code = '' } = {}) {
+  constructor(message, { status = 0, hint = '', code = '', details = {} } = {}) {
     super(message)
     this.name = 'GrapeApiError'
     this.status = status
     this.hint = hint
     this.code = code
+    this.details = details
   }
 }
 

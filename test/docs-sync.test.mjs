@@ -408,3 +408,31 @@ test('Issue #53 README 双语：403→required_auth 与 401→token_expired 分�
   assert.match(zh, /重开接管|续期/, '中文版应给 tko_ 的下一步（重开接管/续期）')
   assert.match(zh, /API ?Key/i, '中文版应给用户级凭据的下一步（重置 API Key）')
 })
+
+/* ── Issue #54：review 决策通道的用户级错误码归一为 403，三种凭据的权限矩阵必须双语同步 ── */
+test('Issue #54 README 双语 review 权限矩阵覆盖 tk_/tko_/grape_ × review-pass', () => {
+  const cases = [
+    ['README.md', 'Review credential matrix (Issue #54)', /tk_.*host|WebUI/i],
+    ['README.zh.md', 'Review 凭据权限矩阵（Issue #54）', /tk_ 会话|WebUI/],
+  ]
+  for (const [name, title, alt] of cases) {
+    const sec = sectionOf(read(name), title)
+    assert.ok(sec, `${name} 应有「${title}」小节`)
+    assert.match(sec, /\`tk_\`/, `${name} 矩阵应列出 tk_ 会话凭据`)
+    assert.match(sec, /\`tko_\`/, `${name} 矩阵应列出 tko_ 接管凭据`)
+    assert.match(sec, /\`grape_\`/, `${name} 矩阵应列出 grape_ 用户 API Key`)
+    assert.match(sec, /review-pass/, `${name} 矩阵应说明 review-pass 权限`)
+    assert.match(sec, alt, `${name} 矩阵应给出 takeover/WebUI 替代通道`)
+  }
+})
+
+test('Issue #54 CHANGELOG Unreleased 记录 pipeline 5 节点渲染与 review 405→403', () => {
+  const md = read('CHANGELOG.md')
+  const at = md.search(/^## Unreleased$/m)
+  assert.ok(at >= 0, 'CHANGELOG.md 必须有 Unreleased 段')
+  const next = md.slice(at + 1).search(/^## /m)
+  const body = next === -1 ? md.slice(at) : md.slice(at, at + 1 + next)
+  assert.match(body, /#54/, 'Unreleased 应记录 #54')
+  assert.match(body, /5 节点|5 个节点|场景节点链/, 'Unreleased 应记录 pipeline 5 节点/场景节点链')
+  assert.match(body, /405|E_REVIEW_CHANNEL|review-pass/, 'Unreleased 应记录 review 405→403 归一')
+})

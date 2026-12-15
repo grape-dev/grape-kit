@@ -982,7 +982,7 @@ async function ensureNextNodeDispatched(json, args = {}, apiMod = api) {
  * 审核 = x-token-scope=session/tk_ 专属；confirm-done = x-token-scope=user_only。
  * 共用一个 hint 会把用户推向错误凭据方向（QA 第 9 轮）。
  */
-const REVIEW_TK_ONLY_HINT = '审核端点仅放行会话级 tk_ token；用户级 grape_ Key 会被 403 拒绝（属凭据通道边界，不是权限缺失）。请改用 Grape WebUI 审核，或由持有 tk_ 会话的宿主执行。'
+const REVIEW_TK_ONLY_HINT = '审核端点仅放行会话级 tk_ token；用户级 grape_ Key 与 tko_ 接管凭据均会被 403 拒绝（属凭据通道边界，不是权限缺失）。请由持有 tk_ 会话的宿主执行，或在 Grape WebUI 审核。'
 const CONFIRM_DONE_USER_ONLY_HINT = 'confirm-done 端点 x-token-scope=user_only：仅放行用户级 grape_ / Web JWT，会话级 tk_ 会被 403 拒绝（属凭据通道边界，不是权限缺失）。请改用用户级 grape_ 凭据（或 GRAPE_CLI_MODE=USER）后重试，或用 Grape WebUI 确认完成。'
 
 async function reviewPost(path, body, hint = REVIEW_TK_ONLY_HINT) {
@@ -990,7 +990,17 @@ async function reviewPost(path, body, hint = REVIEW_TK_ONLY_HINT) {
     return await apiRequest('POST', path, { body })
   } catch (e) {
     if (e instanceof GrapeApiError && e.status === 403) {
-      throw new GrapeApiError(e.message, { status: 403, code: e.code, hint })
+      throw new GrapeApiError(e.message, { status: 403, code: e.code, hint, details: e.details })
+    }
+    // 老服务端可能以 405（方法不允许）回应用户级通道：按通道边界归一为 403，
+    // 保留原始状态码，避免被误读成「路径/方法写错」而反复改路径。
+    if (e instanceof GrapeApiError && e.status === 405) {
+      throw new GrapeApiError(`${e.message}（HTTP 405 → 归一为 403：审核通道不接受该凭据通道）`, {
+        status: 403,
+        code: 'E_REVIEW_CHANNEL',
+        hint,
+        details: { original_status: 405 },
+      })
     }
     throw e
   }
@@ -1415,6 +1425,59 @@ function skillMaterializeNextStep(reason) {
   return '按失败原因修正技能包（命名/路径/正文），由平台重新下发后再接管；安全校验类失败（上跳/绝对路径/符号链接）不落任何文件。'
 }
 
+/* ── Issue #54：pipeline 响应只含 segments 时，客户端补齐完整场景节点链 ── */
+const SCENE_CHAIN_TTL_MS = 300_000
+const SCENE_CHAIN_FAIL_TTL_MS = 60_000
+const sceneChainCache = new Map()
+
+/** 测试/排障用：清空场景链进程内缓存。 */
+export function resetSceneChainCache() { sceneChainCache.clear() }
+
+/**
+ * 场景链补齐：pipeline 已下发 nodes 时直接采用；否则从 issue detail 取 scene_id，
+ * 再取场景节点链挂到 scene_nodes。任一步失败只附 scene_nodes_error，不抛错——渲染层降级为事件流。
+ * 进程内按 scene_id 缓存（成功 300s，失败 60s），避免每次查询都多打两次 HTTP。
+ */
+async function attachSceneNodes(p, args, apiMod = api) {
+  if (!p || typeof p !== 'object') return p
+  const direct = p.nodes ?? p.pipeline?.nodes
+  if (Array.isArray(direct) && direct.length) return p
+  const sess = p.session || {}
+  let sceneId = String(p.scene_id ?? p.scene?.id ?? p.scene?.scene_id ?? sess.scene_id ?? '').trim()
+  let detailError = ''
+  if (!sceneId) {
+    try {
+      const det = await apiMod.issueDetail(args.owner, args.repo, args.number)
+      sceneId = String(det?.scene_id ?? det?.scene?.id ?? det?.scene?.scene_id ?? '').trim()
+    } catch (e) {
+      detailError = String(e?.message || e)
+    }
+  }
+  if (!sceneId) {
+    p.scene_nodes_error = detailError ? `issue detail 取 scene_id 失败：${detailError.slice(0, 160)}` : 'issue detail 缺 scene_id'
+    return p
+  }
+  const now = Date.now()
+  const cached = sceneChainCache.get(sceneId)
+  if (cached && now - cached.fetchedAt < cached.ttl) {
+    if (cached.nodes) p.scene_nodes = cached.nodes
+    else p.scene_nodes_error = cached.error
+    return p
+  }
+  // 复用 resolveSceneChain 的取链口径（含 scenesDetail 调用与失败分类），
+  // 不再另写一套 nodes 解析；apiMod 可注入，测试/替代实现不绕过依赖注入。
+  const scene = await resolveSceneChain({ ...p, scene_id: sceneId }, args, apiMod)
+  if (scene.chain.length) {
+    const nodes = scene.chain.map((tag) => ({ tag }))
+    p.scene_nodes = nodes
+    sceneChainCache.set(sceneId, { fetchedAt: now, ttl: SCENE_CHAIN_TTL_MS, nodes })
+  } else {
+    p.scene_nodes_error = scene.source === 'scene_failed' ? '场景接口取链失败' : '场景未返回节点链'
+    sceneChainCache.set(sceneId, { fetchedAt: now, ttl: SCENE_CHAIN_FAIL_TTL_MS, error: p.scene_nodes_error })
+  }
+  return p
+}
+
 export const TOOLS = [
   {
     name: 'grape_trigger_pipeline',
@@ -1532,10 +1595,13 @@ export const TOOLS = [
   },
   {
     name: 'grape_get_pipeline_info',
-    description: '查看 issue 的流水线节点状态（vod→issue→coding→qa→sre 各节点进度）。',
+    description: '查看单个 issue 的流水线节点状态与业务态（vod→issue→coding→qa→sre）。何时用：判断 issue 卡在哪个节点、是否等审核闸门、节点态与业务态是否一致；何时别用：仓库级场景蓝图用 grape_get_pipeline_roadmap，事件原文用 grape_get_issue_events。端点：GET issue pipeline 取节点/事件段，缺节点链时经 issue detail 取 scene_id 再读场景节点补齐，未派发节点显示 [WAIT]；页脚回读 issue_stage / issue_task_status / review_status / sre_result。场景链取不到时降级为事件流并显式提示，不抛错。',
     schema: { type: 'object', properties: OWNER_REPO_NUM, required: ['owner', 'repo', 'number'] },
     buildArgs(a) { return ['issues', 'pipeline', '--owner', a.owner, '--repo', a.repo, '--number', String(a.number)] },
-    async native(a) { return api.issuePipeline(a.owner, a.repo, a.number) },
+    async native(a) {
+      const p = await api.issuePipeline(a.owner, a.repo, a.number)
+      return attachSceneNodes(p, a)
+    },
     render: R.renderPipeline,
   },
   {
@@ -1814,7 +1880,7 @@ export const TOOLS = [
       '审核通过（服务端能力 review.decide）：issue 处于 pending_review、你已核对审核点时用；不要用它确认需求完成——done 只能由人工 grape_confirm_done，传 done 会被 400。'
       + '端点：先按 owner/repo/number 解析内部 issue_id，再 POST /api/issues/{issue_id}/review-pass，请求体 target/evidence/pr_number（target 仅 processing）。'
       + '回读判据：响应 changed/status/reason——changed=false 时按 reason（如 not_pending_review）先用 grape_get_pipeline_info 核对状态，再决定是否重试。'
-      + '通道：仅放行会话级 tk_ token，用户级 grape_ Key 会 403（改用 WebUI 或持有 tk_ 会话的宿主）。旧入参 comment 作为 evidence 别名保留。',
+      + '通道：仅放行会话级 tk_ token；用户级 grape_ Key 与 tko_ 接管凭据均不可用——由持有 tk_ 会话的宿主执行，或在 Grape WebUI 审核。旧入参 comment 作为 evidence 别名保留。',
     schema: {
       type: 'object',
       properties: {
@@ -1846,7 +1912,7 @@ export const TOOLS = [
       '审核打回（服务端能力 review.decide）：issue 处于 pending_review、你判定未通过时用。⚠️ 用户决策层动作：打回前必须先向用户确认。'
       + '端点：先解析内部 issue_id，再 POST /api/issues/{issue_id}/review-reject，请求体 target/reason（target=processing 打回整改，或 awaiting_input 转澄清；reason 必填）。'
       + '回读判据：响应 changed/status/reason——changed=false 时按 reason 先用 grape_get_pipeline_info 核对状态。'
-      + '通道：仅放行会话级 tk_ token，用户级 grape_ Key 会 403。旧入参 comment 作为 reason 别名保留。',
+      + '通道：仅放行会话级 tk_ token；用户级 grape_ Key 与 tko_ 接管凭据均不可用——由持有 tk_ 会话的宿主执行，或在 Grape WebUI 审核。旧入参 comment 作为 reason 别名保留。',
     schema: {
       type: 'object',
       properties: {
