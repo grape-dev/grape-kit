@@ -112,6 +112,117 @@ export function resolveCredentials(env = process.env) {
   return { token: '', baseUrl, source: '', sourceKind: '' }
 }
 
+/* ── Issue #53：显式凭据选择（按端点分流会话级 tko_ / 用户级 grape_） ──
+ *
+ * 三层鉴权（docs/20261114-takeover-architecture.md §鉴权）：`tko_` 仅 repo_session
+ * （progress / request-finish），`grape_` 是全工具面的用户级凭据（status / abort / finish）。
+ * 端点身份错配在服务端必 403；客户端必须**显式**选择身份并按 required_auth 报错，
+ * 不得静默改用另一身份（否则 finish 会以 tko_ 反复 403，用户误以为权限缺失）。
+ */
+export const AUTH_USER = 'user'
+export const AUTH_SESSION = 'session'
+/** 只读工具专用：用户级优先、缺失时退到会话级（两者都是只读，跨身份无写副作用） */
+export const AUTH_ANY = 'any'
+
+const SESSION_TOKEN_PREFIXES = ['tko_', 'tk_']
+
+/** token 身份分类：tko_/tk_ = 会话级；其余（grape_ / JWT）= 用户级；空 = none */
+export function credentialClass(token) {
+  const t = String(token ?? '').trim()
+  if (!t) return 'none'
+  return SESSION_TOKEN_PREFIXES.some((p) => t.startsWith(p)) ? 'session' : 'user'
+}
+
+/**
+ * 会话级凭据：`GRAPE_SESSION_TOKEN`（接管签发的 tko_ / worker 的 tk_）；
+ * 其次文件通道里的会话级 token（takeover_start 落盘的 `.grape-takeover-token`
+ * 经 `GRAPE_AUTH_FILE` 指向时可被子进程继承）。用户级 token 一律不当会话凭据。
+ */
+export function resolveSessionCredentials(env = process.env) {
+  const baseUrl = getBaseUrl(env)
+  const direct = String(env.GRAPE_SESSION_TOKEN ?? '').trim()
+  if (direct && credentialClass(direct) === 'session') {
+    return { token: direct, baseUrl, source: 'env:GRAPE_SESSION_TOKEN', sourceKind: 'session' }
+  }
+  const { authFile, cfg } = readFileConfig(env)
+  const fileToken = String(cfg?.token ?? '').trim()
+  if (fileToken && credentialClass(fileToken) === 'session') {
+    return { token: fileToken, baseUrl, source: `file:${authFile}`, sourceKind: 'session' }
+  }
+  return { token: '', baseUrl, source: '', sourceKind: '' }
+}
+
+/**
+ * 用户级凭据：沿用既有优先级链（runtime > env > file），但**拒绝会话级 token**——
+ * `GRAPE_API_TOKEN` 里塞了 tk_/tko_ 时不是「可用用户凭据」，而是身份错配（交给 required_auth 报错）。
+ */
+export function resolveUserCredentials(env = process.env) {
+  const r = resolveCredentials(env)
+  if (!r.token) return r
+  if (credentialClass(r.token) === 'session') {
+    return { token: '', baseUrl: r.baseUrl, source: '', sourceKind: '' }
+  }
+  return r
+}
+
+/** 只读 PR 端点：接管窗口内的会话级例外，交回后 tko_ 吊销需换通道 */
+const READONLY_PULL_PATH = /(?:^|\/)pulls(?:\/|$)/
+
+/** required_auth 的行动指引（按身份分别给：会话级去拿 tko_，用户级去配 grape_） */
+function requiredAuthHint(auth, path) {
+  const p = String(path || '').trim()
+  const takeoverWrite = /\/takeover\/sessions\/[^/]+\/(?:progress|request-finish)$|(?:^|\/)(?:progress|request-finish)$/.test(p)
+  if (auth === AUTH_SESSION) {
+    if (READONLY_PULL_PATH.test(p)) {
+      return `${p} 只接受接管会话内的 tko_（或 worker 的 tk_），用户级 grape_ 会 403 属预期角色分工。`
+        + '仅在接管窗口可用：finish/abort 后 tko_ 已吊销，事后核对 PR 请改用 `grape git-repo pulls`（列表/详情/files）或 WebUI，不要重开接管只为读 PR。'
+    }
+    if (takeoverWrite) {
+      return `${p} 只接受接管凭据 tko_（会话级 repo_session）。请在接管会话内调用（env.GRAPE_SESSION_TOKEN=tko_…；`
+        + `或让 GRAPE_AUTH_FILE 指向 takeover_start 落盘的 .grape-takeover-token），或用 grape_takeover_start 重开接管取得新 tko_。`
+        + `不会自动改用用户级 grape_（那是 finish 身份）；tko_ 也不得用于 finish。`
+    }
+    return `${p} 需要会话级凭据（tko_ 接管凭据 / tk_ worker 凭据；或让 GRAPE_AUTH_FILE 指向 takeover_start 落盘的 .grape-takeover-token）。`
+      + '用户级 grape_ 调该端点会 403，属预期角色分工；不要换 token 重试，也不要拿 finish/abort 的用户级身份替代。'
+  }
+  if (auth === AUTH_USER) {
+    return `${p} 需要用户级凭据（grape_ API Key 或 Web JWT）。请在有 GRAPE_API_TOKEN / GRAPE_AUTH_FILE / ~/.grape/config.json 的会话执行。`
+      + '不会自动改用 tko_（tko_ 调 finish 必 403，属角色分工而非权限缺失）。标准路径：request-finish → 用户确认 → 用户级会话 finish。'
+  }
+  return `该只读端点 ${p} 需要会话级 tko_（env.GRAPE_SESSION_TOKEN）或用户级 grape_（GRAPE_API_TOKEN / GRAPE_AUTH_FILE / ~/.grape/config.json）；当前两者都未提供。`
+}
+
+/** 缺少/错配身份时的统一错误（message 前缀 required_auth 供渲染与脚本判别） */
+function missingAuthError(auth, path) {
+  const need = auth === AUTH_SESSION
+    ? '会话级接管凭据 tko_（env.GRAPE_SESSION_TOKEN）'
+    : auth === AUTH_USER
+      ? '用户级凭据 grape_（GRAPE_API_TOKEN / GRAPE_AUTH_FILE / ~/.grape/config.json）'
+      : '可用凭据（会话级 tko_ 或用户级 grape_）'
+  return new GrapeApiError(`required_auth: ${path} 需要${need}，当前身份不满足；不会静默改用另一身份重试`, {
+    status: 401,
+    code: 'required_auth',
+    hint: requiredAuthHint(auth, path),
+  })
+}
+
+/**
+ * 显式身份下服务端 401（凭据本身无效/过期）的行动指引——与 required_auth（身份错配/403）分开：
+ * 过期 tko_ 应续期或重开接管，用户级凭据应重置 API Key，不能拼成「不要换 token」+「重置 API Key」。
+ */
+function tokenExpiredHint(auth, path, baseUrl) {
+  const p = String(path || '').trim()
+  if (auth === AUTH_SESSION) {
+    return `${p} 的会话凭据无效或已过期（401）：tko_ 过期用 grape_takeover_start 重开接管取新 tko_（或按平台规则续期），`
+      + 'tk_ 过期请重新认领/重开节点会话；不要改用用户级身份替代（finish/abort 属于另一角色）。'
+  }
+  if (auth === AUTH_USER) {
+    return `${p} 的用户级凭据无效或已过期（401）：` + hintFor(401, { baseUrl })
+  }
+  return `${p} 的可用凭据均无效或已过期（401）：接管会话请用 grape_takeover_start 重开接管续期 tko_；`
+    + hintFor(401, { baseUrl })
+}
+
 /**
  * 错误行动指引（按实际 baseUrl 生成，自部署实例不再被指向生产域名）。
  * @param {number} status
@@ -127,9 +238,17 @@ export function hintFor(status, ctx = {}) {
       + '更新后需重启宿主会话（已运行的进程读不到新 env，Windows setx 同理）。'
   }
   if (status === 403) {
+    if (/\/git-credential\b/.test(String(ctx.path || ''))) {
+      return 'git-credential 只接受会话级凭据（tk_ / tko_）：用户级 grape_ / JWT 调用必 403，属预期边界。'
+        + '请在接管会话（tko_）或 worker 会话（tk_）内用 grape_git_credential 换一次性本仓凭据，不要更换 token 绕行。'
+    }
     if (/\/finish\b|request-finish/.test(String(ctx.path || ''))) {
       return 'finish 是用户的授权点：需用户级凭据（grape_），接管凭据 tko_ 仅 repo_session、不推进流水线，调用必被 403 拒绝——这是角色分工，不是权限缺失，不要重试。'
         + '标准路径：request-finish（agent）→ 用户在对话中授权 → 由持有用户级 token 的会话执行 finish。'
+    }
+    if (/\/skills\/by-id\/.+\/download\b/.test(String(ctx.path || ''))) {
+      return '技能下载端点 scope=user_only：会话级凭据（tko_ / tk_）调用必 403，属预期边界——'
+        + '在配置了用户级 grape_ 凭据（GRAPE_API_TOKEN / ~/.grape/config.json）的环境重试，或请服务端把该技能转 inline/zip_url 下发。'
     }
     return '可能是 session_only 端点（外部用户 token 不可用，属预期边界）或权限不足'
   }
@@ -143,14 +262,25 @@ export function hintFor(status, ctx = {}) {
 
 /**
  * 调 grape HTTP API。
+ * `opts.binary`（Issue #39）：技能下载端点等二进制通道——响应不是合法 JSON 时原样回 Buffer，
+ * 交由调用方按字节处理（zip 解压）；JSON 响应（如 OBS 短签 `{url, expires_in}`）行为不变。
  * @param {string} method
  * @param {string} path 以 /api 开头
- * @param {{query?: object, body?: object, timeoutMs?: number, env?: object}} [opts]
+ * @param {{query?: object, body?: object, timeoutMs?: number, env?: object, binary?: boolean}} [opts]
  */
 export async function apiRequest(method, path, opts = {}) {
   const env = opts.env || process.env
-  const { token, baseUrl } = resolveCredentials(env)
+  // opts.auth 显式指定身份（Issue #53）；不传时保持既有优先级链（向后兼容）
+  let cred
+  if (opts.auth === AUTH_SESSION) cred = resolveSessionCredentials(env)
+  else if (opts.auth === AUTH_USER) cred = resolveUserCredentials(env)
+  else if (opts.auth === AUTH_ANY) {
+    cred = resolveCredentials(env)
+    if (!cred.token) cred = resolveSessionCredentials(env)
+  } else cred = resolveCredentials(env)
+  const { token, baseUrl } = cred
   if (!token) {
+    if (opts.auth) throw missingAuthError(opts.auth, path)
     throw new GrapeApiError('Missing token: 请设置 GRAPE_API_TOKEN，或写入 ~/.grape/config.json {"token":"grape_xxx","base_url":"..."}', { status: 401 })
   }
   const url = new URL(baseUrl.replace(/\/$/, '') + path)
@@ -166,6 +296,7 @@ export async function apiRequest(method, path, opts = {}) {
       headers: {
         Authorization: `Bearer ${token}`,
         'Content-Type': 'application/json',
+        ...(opts.headers || {}),
       },
       body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
       signal: ctrl.signal,
@@ -178,19 +309,39 @@ export async function apiRequest(method, path, opts = {}) {
   } finally {
     clearTimeout(t)
   }
-  const text = await resp.text()
+  // binary 通道只读一次 body：先取字节再从中解文本，避免 text()/arrayBuffer() 二次消费同一流
+  const raw = opts.binary ? Buffer.from(await resp.arrayBuffer()) : null
+  const text = raw ? raw.toString('utf8') : await resp.text()
   let json
   try { json = text ? JSON.parse(text) : null } catch { json = undefined }
   if (!resp.ok) {
     // 平台 takeover 错误体：{ok:false, code, message}（route 层 _err），code 才是可判别的排障键
     const code = json && typeof json.code === 'string' ? json.code : ''
     const detail = json && (json.detail?.message || json.detail || json.message || json.code) ? String(json.detail?.message ?? json.detail ?? json.message ?? json.code).slice(0, 300) : text.slice(0, 300)
+    if (opts.auth && resp.status === 403) {
+      // 显式身份下的 403 = 身份/能力边界（不是可重试的临时故障），统一 required_auth 出口
+      const extra = hintFor(403, { path, detail, baseUrl, code })
+      throw new GrapeApiError(`required_auth: grape API 403: ${detail}`, {
+        status: 403,
+        code: 'required_auth',
+        hint: [requiredAuthHint(opts.auth, path), extra].filter(Boolean).join(' '),
+      })
+    }
+    if (opts.auth && resp.status === 401) {
+      // 401 = 该身份凭据本身无效/过期：独立 token_expired，给续期/重置指引（不是身份错配）
+      throw new GrapeApiError(`token_expired: grape API 401: ${detail}`, {
+        status: 401,
+        code: 'token_expired',
+        hint: tokenExpiredHint(opts.auth, path, baseUrl),
+      })
+    }
     throw new GrapeApiError(`grape API ${resp.status}: ${detail}`, {
       status: resp.status,
       code,
       hint: hintFor(resp.status, { path, detail, baseUrl, code }),
     })
   }
+  if (opts.binary && json === undefined && raw) return raw
   return json
 }
 
@@ -243,7 +394,46 @@ export async function apiUpload(path, formData, opts = {}) {
   return json
 }
 
-/* ── 端点封装：与 tools.mjs 的 31 个工具一一对应 ─────────────── */
+/**
+ * 客户端能力名常量：CLIENT_CAPABILITIES 与 capabilities 门禁共用同一份字面量，
+ * 避免声明与实际判据两处漂移。
+ */
+export const CAP_SKILLS_MULTI = 'skills.multi'
+export const CAP_REVIEW_DECIDE = 'review.decide'
+
+/**
+ * 客户端能力声明（Issue #32）：随握手请求上报，供新服务端在 session 建立时
+ * 拦截未声明支持的旧客户端。当前 kit 已支持多技能渲染/判据（skills.multi）
+ * 与审核决定语义（review.decide），两者一并声明。
+ */
+export const CLIENT_CAPABILITIES = { [CAP_SKILLS_MULTI]: true, [CAP_REVIEW_DECIDE]: true }
+
+/** 握手上报头单源：CLIENT_CAPABILITIES → `k=v,k=v`，新增能力不会与手写字符串漂移。 */
+function clientCapabilitiesHeader() {
+  return Object.entries(CLIENT_CAPABILITIES).map(([k, v]) => `${k}=${v}`).join(',')
+}
+
+/**
+ * `GET /api/health` 握手（Issue #32）：5s 超时；404（旧服务端尚未提供）与网络不可达
+ * 返回 `{ reachable:false }` 而非抛错，交由 capabilities 层归一化为 unknown。
+ * 401 等其余错误照常上抛，由 capabilities 层统一兜底为 unknown。
+ */
+export async function health(opts = {}) {
+  try {
+    return await apiRequest('GET', '/api/health', {
+      timeoutMs: opts.timeoutMs ?? 5000,
+      env: opts.env,
+      headers: { 'X-Grape-Client-Capabilities': clientCapabilitiesHeader() },
+    })
+  } catch (e) {
+    if (e instanceof GrapeApiError && (e.status === 404 || e.status === 0)) {
+      return { reachable: false, status: e.status, error: e.message }
+    }
+    throw e
+  }
+}
+
+/* ── 端点封装：与 tools.mjs 的工具面一一对应 ─────────────── */
 
 /** A2A 节点枚举：与平台 pipelines.json 的 agent tag 对齐 */
 export const AGENT_TYPES = ['vod', 'issue', 'coding', 'qa', 'sre']
@@ -265,9 +455,21 @@ export function normalizeTriggerAgent(agent) {
 }
 
 export const api = {
+  // 握手 / 能力发现（Issue #32）
+  health: (opts) => health(opts),
+
   // 流水线
   triggerPipeline: async (owner, repo, issueNumber, context = '', agent) => {
     const a = normalizeTriggerAgent(agent)
+    return apiRequest('POST', '/api/a2a', { body: { agent: a, payload: { repository: `${owner}/${repo}`, account: owner, issue_number: Number(issueNumber), ...(context ? { context } : {}) } } })
+  },
+  /**
+   * 按自定义场景链派发下一节点（#30）：场景节点 tag 可不在内置 AGENT_TYPES 内（如 review），
+   * 此时不能走 normalizeTriggerAgent 的枚举校验。仅在目标已在场景链内时由 tools 调用。
+   */
+  dispatchPipeline: async (owner, repo, issueNumber, context = '', agent) => {
+    const a = String(agent ?? '').trim()
+    if (!a) throw new GrapeApiError('派发节点为空：无法确定 A2A 目标', { status: 400 })
     return apiRequest('POST', '/api/a2a', { body: { agent: a, payload: { repository: `${owner}/${repo}`, account: owner, issue_number: Number(issueNumber), ...(context ? { context } : {}) } } })
   },
   taskStatus: (seq) => apiRequest('GET', `/api/events/detail/${seq}`),
@@ -277,8 +479,10 @@ export const api = {
   // issues
   listIssues: (owner, repo, status) => apiRequest('GET', `/api/issues/${owner}/${repo}`, { query: status ? { status } : {} }),
   myIssues: (status) => apiRequest('GET', '/api/issues/mine', { query: status ? { status } : {} }),
-  issueDetail: (owner, repo, number) => apiRequest('GET', `/api/issues/${owner}/${repo}/${number}`),
-  issueEvents: (owner, repo, number) => apiRequest('GET', `/api/issues/${owner}/${repo}/${number}/events`),
+  issueDetail: (owner, repo, number, opts = {}) =>
+    apiRequest('GET', `/api/issues/${owner}/${repo}/${number}`, { auth: opts.auth, env: opts.env }),
+  issueEvents: (owner, repo, number, opts = {}) =>
+    apiRequest('GET', `/api/issues/${owner}/${repo}/${number}/events`, { auth: opts.auth, env: opts.env }),
   createIssue: (owner, repo, title, description) =>
     apiRequest('POST', `/api/issues/${owner}/${repo}`, { body: { title, ...(description ? { description } : {}) } }),
   cancelIssue: (issueId) => apiRequest('POST', `/api/issues/${issueId}/cancel`),
@@ -316,6 +520,8 @@ export const api = {
   setSceneRecommendFallback: (owner, repo, fallbackScene, rules = []) =>
     apiRequest('PUT', `/api/repos/${owner}/${repo}/scene-recommend-config`,
       { body: { fallback_scene: fallbackScene, rules } }),
+  /** 场景详情：节点链的权威来源（每节点带 next），客户端兜底派发据此推导下一节点 */
+  scenesDetail: (sceneId) => apiRequest('GET', `/api/scenes/${encodeURIComponent(String(sceneId ?? '').trim())}`),
 
   // 仓库 / 搜索 / 仪表盘
   managedRepos: () => apiRequest('GET', '/api/repos/managed'),
@@ -330,6 +536,22 @@ export const api = {
   skillsList: () => apiRequest('GET', '/api/skills'),
   skillsSearch: (q) => apiRequest('GET', '/api/skills/search', { query: { q } }),
   skillDetail: (skillId) => apiRequest('GET', `/api/skills/by-id/${skillId}`),
+  /**
+   * 技能包下载（Issue #39 引用形态解析的唯一契约端点）。该端点 scope=user_only：会话级凭据
+   * （tko_/tk_）调用必 403——需用户级 grape_ 凭据环境，或由服务端把技能转 inline/zip_url 下发。
+   * 响应两类：OBS 形态回 `{url, expires_in}` 短签 URL（拉 zip 的第二步不带凭据，直接 GET 该 URL）；
+   * 其余形态直出 zip 二进制——apiRequest 的 binary 通道把非 JSON 响应原样回传 Buffer，
+   * 由 `zipSourceOf` 的二进制分支承接。`timeoutMs` 与 zip 拉取共用同一旋钮（缺省 15s，
+   * 引用解析全程有上界，不再吃 apiRequest 的 30s 默认）。
+   * `repo` 只对 repo scope 技能有意义（官方 / 个人技能留空）。
+   */
+  skillDownload: (skillId, repo, env, timeoutMs) =>
+    apiRequest('GET', `/api/skills/by-id/${encodeURIComponent(String(skillId ?? '').trim())}/download`, {
+      query: repo ? { repo: String(repo) } : {},
+      env,
+      timeoutMs,
+      binary: true,
+    }),
   /**
    * 上传技能 ZIP。scope=user 个人技能；scope=repo 需 repo + agent_type（必填）。
    * 服务端校验失败返回 detail.errors 列表（apiUpload 会保留全部错误）。
@@ -370,23 +592,42 @@ export const api = {
   workerCredentialCreate: (name, scope = 'user', repoKey = '') =>
     apiRequest('POST', '/api/settings/runtime-credentials', { body: { name, scope, ...(repoKey ? { repo_key: repoKey } : {}) } }),
 
+  // git 写回（Issue #31）：一次性本仓凭据 + PR 薄代理（tk_/tko_ 会话级通道；用户级 grape_ 403 属预期）
+  gitCredential: (owner, repo, opts = {}) =>
+    apiRequest('GET', `/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/git-credential`, { auth: AUTH_SESSION, env: opts.env }),
+  createPull: (owner, repo, payload) =>
+    apiRequest('POST', `/api/git-repo/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pulls`, { body: payload }),
+
+  // 只读 PR / diff 查询（Issue #53）：平台 pulls 读取端点 scope=session（tk_/tko_），用户级 grape_ 403 属预期
+  listPulls: (owner, repo, { state = '', page = '', per_page = '', env } = {}) =>
+    apiRequest('GET', `/api/git-repo/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pulls`, {
+      query: { ...(state ? { state } : {}), ...(page ? { page } : {}), ...(per_page ? { per_page } : {}) },
+      auth: AUTH_SESSION,
+      env,
+    }),
+  getPull: (owner, repo, number, { env } = {}) =>
+    apiRequest('GET', `/api/git-repo/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pulls/${encodeURIComponent(String(number ?? '').trim())}`, { auth: AUTH_SESSION, env }),
+  // 该端点一次性返回全部改动文件、不提供分页参数，故不透传 page/per_page。
+  pullFiles: (owner, repo, number, { env } = {}) =>
+    apiRequest('GET', `/api/git-repo/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pulls/${encodeURIComponent(String(number ?? '').trim())}/files`, { auth: AUTH_SESSION, env }),
+
   // 端云协同 · takeover 会话（weekly-11+，PR #1268 一等接管资源）
   takeoverStart: (owner, repo, issueNumber, agentType) =>
     apiRequest('POST', '/api/takeover/sessions', { body: { owner, repo, issue_number: String(issueNumber), ...(agentType ? { agent_type: agentType } : {}), platform: 'grape-kit', ...hostInfo() } }),
-  takeoverList: (owner, repo, issueNumber, activeOnly = true) =>
-    apiRequest('GET', '/api/takeover/sessions', { query: { repo_key: `gitcode:${owner}/${repo}`, ...(issueNumber ? { issue_number: String(issueNumber) } : {}), ...(activeOnly ? {} : { all: 1 }) } }),
-  takeoverGet: (sessionId, renew = false) =>
-    apiRequest('GET', `/api/takeover/sessions/${sessionId}`, { query: renew ? { renew: 1 } : {} }),
-  takeoverAttach: (sessionId, clientSession) =>
-    apiRequest('POST', `/api/takeover/sessions/${sessionId}/attach`, { body: { client_session: clientSession || '' } }),
-  takeoverProgress: (sessionId, messages, summary = '') =>
-    apiRequest('POST', `/api/takeover/sessions/${sessionId}/progress`, { body: { messages: messages || [], ...(summary ? { summary } : {}) } }),
-  takeoverRequestFinish: (sessionId, payload) =>
-    apiRequest('POST', `/api/takeover/sessions/${sessionId}/request-finish`, { body: payload || {} }),
-  takeoverFinish: (sessionId, payload) =>
-    apiRequest('POST', `/api/takeover/sessions/${sessionId}/finish`, { body: payload || {} }),
-  takeoverAbort: (sessionId, redispatch = true, reason = '') =>
-    apiRequest('POST', `/api/takeover/sessions/${sessionId}/abort`, { body: { redispatch, ...(reason ? { reason } : {}) } }),
+  takeoverList: (owner, repo, issueNumber, activeOnly = true, opts = {}) =>
+    apiRequest('GET', '/api/takeover/sessions', { query: { repo_key: `gitcode:${owner}/${repo}`, ...(issueNumber ? { issue_number: String(issueNumber) } : {}), ...(activeOnly ? {} : { all: 1 }) }, auth: opts.auth ?? AUTH_USER, env: opts.env }),
+  takeoverGet: (sessionId, renew = false, opts = {}) =>
+    apiRequest('GET', `/api/takeover/sessions/${sessionId}`, { query: renew ? { renew: 1 } : {}, auth: opts.auth ?? AUTH_USER, env: opts.env }),
+  takeoverAttach: (sessionId, clientSession, opts = {}) =>
+    apiRequest('POST', `/api/takeover/sessions/${sessionId}/attach`, { body: { client_session: clientSession || '' }, auth: AUTH_SESSION, env: opts.env }),
+  takeoverProgress: (sessionId, messages, summary = '', opts = {}) =>
+    apiRequest('POST', `/api/takeover/sessions/${sessionId}/progress`, { body: { messages: messages || [], ...(summary ? { summary } : {}) }, auth: AUTH_SESSION, env: opts.env }),
+  takeoverRequestFinish: (sessionId, payload, opts = {}) =>
+    apiRequest('POST', `/api/takeover/sessions/${sessionId}/request-finish`, { body: payload || {}, auth: AUTH_SESSION, env: opts.env }),
+  takeoverFinish: (sessionId, payload, opts = {}) =>
+    apiRequest('POST', `/api/takeover/sessions/${sessionId}/finish`, { body: payload || {}, auth: AUTH_USER, env: opts.env }),
+  takeoverAbort: (sessionId, redispatch = true, reason = '', opts = {}) =>
+    apiRequest('POST', `/api/takeover/sessions/${sessionId}/abort`, { body: { redispatch, ...(reason ? { reason } : {}) }, auth: AUTH_USER, env: opts.env }),
 }
 
 /** 终态集合（与 cli.mjs 一致） */

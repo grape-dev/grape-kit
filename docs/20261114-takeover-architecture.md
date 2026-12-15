@@ -12,7 +12,7 @@
 flowchart TB
     subgraph EDGE["端侧（本地机器）"]
         AG["宿主 Agent（opencode / hermes / codex / codearts…）"]
-        KIT["grape-kit v0.3.2（MCP stdio）<br/>36 工具面：takeover ×6"]
+        KIT["grape-kit（MCP stdio）<br/>55 工具面（其中 takeover ×6 / git 写回 ×2 / 只读 PR·QA ×4 + 节点换技能 ×1）"]
         WS["本地工作区<br/>clone · 编辑 · 测试 · push 分支"]
         AG -->|"MCP tools/list · tools/call"| KIT
         KIT -->|"grape_takeover_start / progress /<br/>finish / abort / status"| GW
@@ -101,30 +101,78 @@ sequenceDiagram
 
 因此：接管期间的 tko_ 凭据不能自行推进流水线；finish 必须由持有用户级凭据的会话（用户自己的 agent / 平台）执行。kit 侧在 `hintFor(403)` 对该路径给出上述语义提示，避免用户被带向「申请更多权限」。
 
-### 3.2 交回后的下一节点派发（Issue #19）
+### 3.2 交回后的下一节点派发（Issue #19 / #30）
 
 平台 `finish` 返回 `next_agent=qa` 但 `handoff_seq=0`（#62 实测：事件终态 completed、qa 无事件、`stall_state=grace`）时，链会静默停住。kit 侧 `grape_takeover_finish` 对交回结果做三态收口，保证「链不断」不只是一句描述。
 
-**判据唯一**：派发指针是 `next_seq`（指向平台已写入的下一节点派发事件）。`handoff_seq` 是平台侧交回/handoff 事件序号，只作披露、**不作为「已派发」证据**——`handoff_seq>0` 而 `next_seq=0` 按「交回已写、派发未证实」兜底补发并留 ⚠️ 告警。
+**判据唯一（#30 对齐平台真实返回）**：下一节点已派发 = `handoff.seq>0` **或** `handoff.reason=already_dispatched`。平台 finish 不回填 `next_seq`（实测恒 0），故 `next_seq` 降级为辅助展示信号、不单独构成已派发证据。双判据缺失时以本轮 `handoff_seq`（交回/handoff 事件序号）为**事件下界**回读 issue 事件，只认 `seq >= 下界` 且 `status != failed` 的下一节点 `a2a_event`——历史轮次与失败事件不得当成本轮已派发；无满足条件的事件才补发，补发结果必须带回事件 `seq`，否则落待派发。旧字段 `handoff_seq` 语义为「交回事件序号」、与结构化 `handoff.seq` 不同源，**仅见 `handoff_seq` 时先回读核实，不直接判已派发**。
 
 | 交回结果 | kit 行为 | 渲染 |
 |---|---|---|
-| `next_seq` > 0 | 平台已派发，**不重复派发** | `已由平台派发（next_seq=N）` |
-| `next_seq=0` 且 `next_agent=qa`（或当前节点 `coding` 推导 coding→qa），无阻塞 | **兜底补发**一次 A2A（复用 trigger 同源 `/api/a2a`），回填 `next_seq` | `已自动派发（seq=N）` |
-| `next_seq=0` 且目标不在 coding→qa 范围（vod/issue/qa 等节点） | 不改其它节点派发行为（Spec Out of Scope），只如实披露 | `兜底范围仅 coding→qa` |
-| `remote_may_still_run` 等警告码、`skipped_dispatches>0`、缺 owner/repo/issue_number 标识、补发失败 | 不瞎派：`dispatch.status=pending` + `pending_dispatch{agent,owner,repo,issue_number,reason}` 随交回结果返回。**标记不走 task_messages**——finish 在服务端同步关会话，事后向已结束会话写 progress 必 409 not_active（mgmt 路由实测）；标记由**会话记录派生**：`grape_takeover_status` 对已结束会话仍可查，`finished + next_agent + 派发指针 next_seq=0` 即派发未证实（仅 `handoff_seq>0` 不作已派发证据，降级为「交回已写、派发未证实」并提示先核实事件），渲染给出目标/原因/补发指引 | 显式告警 + `grape_trigger_pipeline(agent=…)` 补发指引（补发前先 `grape_get_issue_events` 核实，防兜底已成功时重复派发） |
+| `handoff.seq>0` 或 `handoff.reason=already_dispatched`（无论 `next_seq` 取值） | 平台已派发，**不重复派发、不告警** | `已派发（handoff.seq=N / reason）` |
+| 仅 `handoff_seq>0`（无结构化证据） | 以 `handoff_seq` 为下界回读本轮事件：命中本轮 `a2a_event` 判已派发；仅历史/`failed` 事件则补发 | `已派发（事件 seq=N）` / `已自动派发（seq=N）` |
+| 双判据缺失 + 事件回读无本轮下一节点 `a2a_event`，无阻塞 | **兜底补发**一次 A2A（复用 trigger 同源 `/api/a2a`），目标按**场景链 `next`** 推导（场景接口 `scenes detail` 的节点 `next`，自定义链 coding→review→sre 同样生效） | `已自动派发（seq=N）` |
+| 场景链不可用 / 当前节点不在链内（无法按 `next` 推导） | **不猜默认链**，落待派发待人工核实 | `无法按场景链推导（未派发）` |
+| 下一节点为部署/发布类（`sre`/`deploy`） | **保留用户确认门**，不自动派发 | `部署类需用户确认后派发` |
+| `remote_may_still_run` 等警告码、`skipped_dispatches>0`、缺 owner/repo/issue_number 标识、事件回读失败/截断、补发失败 | 不瞎派：`dispatch.status=pending` + `pending_dispatch{agent,owner,repo,issue_number,reason}` 随交回结果返回。**标记不走 task_messages**——finish 在服务端同步关会话，事后向已结束会话写 progress 必 409 not_active（mgmt 路由实测）；标记由**会话记录派生**：`grape_takeover_status` 对已结束会话仍可查，`finished + next_agent + 未见 handoff.seq/already_dispatched` 即派发未证实，渲染给出目标/原因/补发指引 | 显式告警 + `grape_trigger_pipeline(agent=…)` 补发指引（补发前先 `grape_get_issue_events` 核实，防兜底已成功时重复派发） |
 
 **交回成功度前置（未成功不派发）**：上表的兜底只在交回**本身成功**之后才有意义。平台返回 `ok=false`（可达面：`200 + ok:false`，以及 `401` 经 CLI 回退包装成 `ok:false`）或 `changed=false`（未真正落账）时，kit **不派发**下一节点——否则下一节点会接手一个未交回的任务，属「部分成功当全部成功」的同一类错；此时落 `dispatch.status=pending`、渲染「交回未成功」、标题写「交回未完成」，不再输出「链不断／无需手动 trigger」。
 
-**「未给」与「不认识」是两件事**：平台 `next_agent` 为空或缺省 → 按场景链 coding→qa 兜底（正常路径）；平台给了**白名单外**节点名（实测 `reviewer`）→ kit 不把平台决定顶掉改写成 qa，原样上报「未知节点」并落 `pending` 待人工裁决。`next_step` 的散文不算「给了节点名」，仍按场景链兜底。
+**「未给」与「不认识」是两件事**：平台 `next_agent` 为空或缺省 → 按场景链 `next` 兜底（链来自交回结果/会话携带的节点链，缺省取场景接口 `scenes detail` 的节点 `next`；响应未带链且场景接口不可用时**不猜默认链**、落 `pending`）；平台给了**场景链之外**节点名（实测 `reviewer`）→ kit 不把平台决定顶掉改写，原样上报「未知节点」并落 `pending` 待人工裁决。`next_step` 的散文不算「给了节点名」，仍按场景链兜底。
 
 **补发未证实不判成功**：兜底 A2A 响应缺事件 `seq`（200 形态 `{}`）时 `dispatch.status=pending`（`cause=dispatch_unconfirmed`），转人工查事件核实——不渲染 `seq=0`、不宣称「已自动派发」。
 
-**派发目标口径**：`issue_number` 才是单号；平台 `/tasks` 的 `issue.id`（#19 实测 `18808`）是内部主键，**不能**当 `issue_number` 兜底，否则派发会打到错误 issue。会话未带仓库标识时用 `owner`/`repo`/`issue_number` 入参补齐；平台未给下一节点且不在兜底范围（如 qa 交回、非 coding 节点）返回 `no_next_node` 或 `out_of_scope`，属正常收尾。**会话未带 `agent_type` 时同样按 `out_of_scope` 处理**：无当前节点标识就无法确认兜底范围（coding→qa），宁可不派、由渲染如实披露，不静默。`out_of_scope` 渲染另提示「平台若未派发则该节点会停在当前节点」，不给「无需 trigger」的错觉。
+**派发目标口径**：`issue_number` 才是单号；平台 `/tasks` 的 `issue.id`（#19 实测 `18808`）是内部主键，**不能**当 `issue_number` 兜底，否则派发会打到错误 issue。会话未带仓库标识时用 `owner`/`repo`/`issue_number` 入参补齐；场景链尾（节点 `next=done`）返回 `no_next_node`，属正常收尾；部署类节点（`sre`）不自动派发，保留用户确认门。场景链推导不再依赖当前节点白名单：`vod→issue`、`qa→sre` 等链上节点均可按 `next` 推导。
 
 **待派发的阻塞判据**：只认警告**稳定码**（`remote_may_still_run` / `branch_conflict` / `merge_conflict`，取 `code:` 前缀精确匹配）。不匹配散文子串——「branch_sync: 远端无冲突」含「冲突」二字但不阻塞；平台 warnings 是稳定 code 列表，按码匹配不漏不误伤。
 
-**验收口径修正**：兜底路径只回填 `next_seq`，`handoff_seq` 由平台写入、本工具不写——AC 中「`handoff_seq`/`next_seq` 非 0」按「派发指针 `next_seq` 非 0」读取。`next_step` 仅整串 agent 名（如 `qa`）命中，散文（如「qa：请复查 PR #10」）不解析，由场景链 coding→qa 兜底。
+**验收口径修正**：兜底路径只写事件、不回填会话记录的 `next_seq`；`handoff.seq` 由平台写入、本工具不写。`next_step` 仅整串 agent 名（如 `qa`）命中，散文（如「qa：请复查 PR #10」）不解析，由场景链 `next` 兜底。
+
+### 3.3 技能物化（Issue #28）
+
+接管 prompt 声称「技能已物化，直接读 SKILL.md」，而此前 `grape_takeover_start` 对 `bundle.assets.skill` 零引用——目录实际不存在（接管链路首个断点）。现由 `src/skill-materialize.mjs` 承接：
+
+| 态 | 输入 | 行为 |
+|----|------|------|
+| inline | `assets.skill.files`（数组或「路径→内容」映射） | 逐条目落盘到 `<cwd>/.grape-takeover-skills/<skill>/` |
+| zip | `assets.skill.zip_url` | 零依赖解压（`zlib.inflateRawSync` + 最小 ZIP 解析，仅 store/deflate），剥离 `<skill>/` 顶层前缀 |
+| reference（#39） | `files` 条目只持 `__obs_key__` / `obs_key` / `object_key` / `ref`，无 content/text/data/body | 先按资产内短签 URL（`zip_url`/`download_url`，或引用键本身是 http(s)）拉 zip；否则按 `skill_id`（`skillId` / 资产内 `id` 兜底）调契约端点 `GET /api/skills/by-id/{id}/download`——OBS 形态返回 `{url, expires_in}` 短签 URL、其余形态直出 zip 二进制（`apiRequest` binary 通道回 Buffer），两分支复用同一 ZIP 解压物化。**两路都解析不出即 `failed` +「引用形态技能需服务端转 inline/zip_url 下发」，盘上零副作用**——不再用 `?? ''` 兜底落 0 字节文件。端点 `scope=user_only`：接管凭据（tko_/tk_）必 403，需用户级 `grape_` 凭据环境（渲染失败行会按此分派下一步）；端点调用与 zip 拉取共用 15s 超时旋钮（最坏 ~30s 有上界） |
+| legacy | 无 `assets.skill`（旧平台） | 不落盘，渲染显式提示「本次未物化技能」 |
+
+- **时机**：物化在 `native()` 后置执行，结果挂 `json.skillMaterialization`；`render()` 保持同步纯函数，只读该字段（`test/takeover-hardening.test.mjs` 的同步直调 seam 不受影响）。
+- **env 口径（#39 QA）**：物化环境 = `bundle.env` 与 `process.env` 合并，`process.env` 非空值优先——宿主的 `GRAPE_API_TOKEN` / `GRAPE_BASE_URL` 不被平台注入的会话环境遮蔽，自部署实例的技能下载请求不会打到默认生产域；`bundle.env` 的平台侧键（`GRAPE_BOUND_SKILL` 等）仍可见。
+- **目录口径**：`cwd = bundle.workspace.cwd_hint || process.cwd()`，与接管脚本 `{{CWD}}` 同源。
+- **失败语义**：会话已建立即保留——物化失败不外抛、不回滚，`status:'failed'` + reason 进渲染 warning；仅当目标目录由本次调用新建时才清理半成品。渲染失败行按类别分派下一步（#39 QA）：401/403 凭据 → 用户级 `grape_` 凭据环境或让服务端转 inline/zip_url；引用形态/缺正文/无可解析标识 → 平台下发格式问题，找平台改下发；超时/网络/HTTP 4xx-5xx → 重开接管取新短签；其余 → 修正技能包重新下发。不再给笼统「可重试」。
+- **空文件禁令（#39）**：正文判定单一口径（`hasBody`）——`null`/`undefined`/**显式空串**一律视为无正文：条目无正文且非引用键 → 直接 `failed`（「既无内容也无引用键，拒绝物化成空文件」），`content:''` 不得遮蔽 `text` 等后续字段的非空取值。**混合形态整包语义（#39 越界回填）**：资产混入引用条目时整包走引用解析、inline 条目按占位对待——两路解析不出即整包 `failed`，不落半份技能（半份技能 = 静默误导；基线行为是落半份 inline 内容）。引用键白名单 `__obs_key__` / `obs_key` / `object_key` / `ref`——`ref` 按通用引用字段兼容处理，平台下发不应将 `ref` 用于其它语义（无正文 + `ref` 的条目会被判成引用形态）。`source` 字段（`inline`/`zip`/`reference`）让渲染行标注来源，成功条数取实际落盘文件数。
+- **安全**：技能名白名单 `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`（拒 `.`/`..`/`.skills`/分隔符与盘符，不归一化）；条目拒 `..`、绝对路径、反斜杠盘符、`.skills` 段（大小写/尾点归一后比较）；逐级 `lstat` 拒符号链接（含 zip `S_IFLNK` 条目）；落盘前缀校验；恒不写 `.skills/`；zip 解压 inflate 前按 `usize` 预检 + `maxOutputLength` 兜底（64MB 封顶），解压后校验长度与 CRC-32。
+
+### 3.4 接管产物物化（scripts / token，Issue #53）
+
+`grape_takeover_start` 除技能包外，还把接管包里的另外两类产物真实写进本地工作区（`src/skill-materialize.mjs`）：
+
+| 产物 | 来源 | 落点 | 权限 / 行为 |
+|---|---|---|---|
+| 接管脚本 | `bundle.assets.scripts`（数组 / 「路径→内容」映射 / 字符串数组） | `<cwd>/.grape-takeover-scripts/`（子目录保留） | 目录 0700、普通脚本 0600、exec 脚本 0700；正文写盘前把 `{{CWD}}` 替换为解析出的本地 workspace，残留占位符即 `failed`；路径逐段校验，反斜杠/盘符/绝对路径/上跳/符号链接一律拒绝 |
+| 接管凭据 | `bundle.env.GRAPE_SESSION_TOKEN`（本次接管签发的 tko_） | 默认 `<cwd>/.grape-takeover-token`；平台下发 `bundle.env.GRAPE_AUTH_FILE` 且解析后仍在工作区内时沿用该路径 | 0600、JSON `{token, base_url}` auth 文件；`GRAPE_AUTH_FILE` 回填到返回的 `bundle.env`，干净工作区可直接 `export GRAPE_AUTH_FILE=<path>` |
+
+- **git 排除**：token 与脚本目录都写入 `.git/info/exclude` 并 `git check-ignore --no-index` 复核，避免 `git add -A` 把凭据/脚本带进提交；token 无法确认排除即拒绝落盘，脚本目录失败降级为告警。非 git 工作区跳过。
+- **失败语义**：三类物化各自独立，失败只置 `status:'failed'` + `reason` 并在渲染告警，不作废已建立的接管会话；渲染全程不回显 token 明文。脚本与 token 均无「写盘即成功」的默认结论——回读落点文件才算成功（AC1：洁净工作区能由 `.grape-takeover-env.ps1` 读到 `.grape-takeover-token`）。
+- **权限位口径**：平台 `mode` 单一口径解析——字符串 `"0600"`/`"755"` 按八进制；数字在 `0..0o777` 内视为已解析的权限掩码（`0o755`=493），超出该范围的八进制数字形态（如 `600`）按八进制权限位解释，`{mode:600}` 不会被判成可执行。
+
+### 3.5 按端点分流凭据（Issue #53）
+
+接管端点能力不同，凭据不能「一套 token 打通」；kit 在 `src/api.mjs` 以 `AUTH_SESSION` / `AUTH_USER` / `AUTH_ANY` 显式选择：
+
+| 端点 | 身份 | 可用凭据 | 边界 |
+|---|---|---|---|
+| `progress` / `request-finish` | `AUTH_SESSION` | tko_（`GRAPE_SESSION_TOKEN`，或 `GRAPE_AUTH_FILE` 指向落盘 token）/ tk_ | 用户级 grape_ 调用 403，属角色分工 |
+| `status` / `abort` / `finish` | `AUTH_USER` | grape_ API Key / Web JWT | tko_ 调用 finish 必 403（能力边界，不是权限缺失） |
+| `git-credential` / PR 只读（`pulls` 列表/详情/files） | `AUTH_SESSION` | tk_ / tko_ | 用户级 grape_ 403；**仅在接管窗口可用**——finish/abort 后 tko_ 吊销，事后核对 PR 改用 `grape git-repo pulls` 或 WebUI |
+| 只读事件/issue 读取（QA 结论派生等） | `AUTH_ANY` | 用户级优先，缺失退会话级 | 均为 GET，无写副作用 |
+
+- **401 与 403 分开**：显式身份下 403 归 `required_auth`（身份/能力边界，不重试、不换 token）；401 归 `token_expired`——tko_ 过期重开接管/续期，用户级凭据过期重置 API Key，不把两种互斥建议拼在一起。
+- **不回退**：身份不符或缺少该身份时直接输出 `required_auth`（说明需要哪类凭据 + 下一步），不会静默改用另一身份重试。
+
 
 ## 4. 验证矩阵（全部真机）
 
@@ -142,11 +190,38 @@ sequenceDiagram
 ## 5. 遗留与边界
 
 - **内置 Node 接管脚本**：`skills/grape-remote/scripts/takeover/{report,request-finish,finish}.mjs` 随 `skills/` 目录分发（Node ≥20，Windows/Linux 通用）；token 只从环境变量读取，不进入 argv/历史。
-- **tko_ 不含 git 凭据注入**：接管期间的回推依赖宿主已有用户级凭据（`grape git` 注入 / 自有 PAT / SSH key）；洁净机器需用户先配置。kit 在 `grape_takeover_start` 返回体显式披露该边界（0.3.8）。
+- **技能物化（#28）**：`<cwd>/.grape-takeover-skills/<skill>/` 是物化产物目录，随工作区存在；`.skills/` 恒不写（worker 会 rmtree）。Windows 路径口径由 `resolve` + `path.sep` 前缀校验覆盖，条目含 `\` 一律拒绝。
+- **tko_ 不含 git 凭据注入**：`tko_` 本身不是 git 凭据；洁净机器改用 `grape_git_credential` 以 tko_ 换一次性本仓券（600s）后 push（见 §5.1），已配置 `grape git` / PAT / SSH 的宿主仍可直接使用。kit 在 `grape_takeover_start` 返回体显式披露该边界（0.3.8）。
 - **生产未部署**：weekly-11（含 #1268 + !1425）未上 www.grapedev.cn——takeover 工具面在生产 404 属预期，grape-kit 已按 404 回退老路径并提示
 - **!1425 待合入**：修复在分支，PR 审核后随 weekly-11 发版列车走（与 #2238/2.4.0 同列）
 - npm v0.3.2 发布待 granular token（用户操作）
 - 外部 agent 的 API key 经宿主 config 注入（env 通道，不落盘、不外显）
+
+
+### 5.1 git 写回链路（Issue #31）
+
+**问题**：#15 / #24 暴露的写回断点——干净机器（无 PAT / SSH / grape CLI）被接管后能改代码、不能 push。
+
+**方案（路径 2，仓内闭环）**：服务端 `GET /repos/{owner}/{repo}/git-credential` 已可用（600s、仅本仓、接受 tko_）。
+
+| 步骤 | 工具 | 行为 |
+|---|---|---|
+| ① 换券 | `grape_git_credential(session_id, owner, repo, workspace)` | `tko_` 换一次性本仓券 → 写 `<ws>/.grape/git-askpass.sh`（POSIX）/ `.cmd`（Windows），0600；脚本内嵌 `GRAPE_ASKPASS_EXPIRES`，运行前自检到期；写盘前把 `/.grape/` 写入 `.git/info/exclude` 并 `git check-ignore --no-index` 复核 |
+| ② 推送 | 宿主机 `git` + `GIT_ASKPASS` | `export GIT_ASKPASS=<file>` / `GIT_TERMINAL_PROMPT=0` → `git push`；券在 push 前换、不缓存 |
+| ③ 建 PR | `grape_create_pull(owner, repo, title, head, base)` | 薄代理 `/api/git-repo/{o}/{r}/pulls`（只建 PR，不评审不合并）→ 返回编号/URL |
+| ④ 交回 | `grape_takeover_finish(agent_type=coding, branch, commit, pr_number)` | coding 缺项：request-finish 强 warning、正式 finish 拒绝（未声明 agent_type/无产物时按会话 agent_type 判定）；`allow_incomplete=true` 覆写并在 actions 留痕；校验通过的 branch/commit/PR 写入 artifacts；finish/abort 清理 askpass |
+
+**安全边界（硬性）**：
+
+- **本仓**：`owner/repo` 必须与接管会话的 `repo_key` 绑定一致，不一致拒绝且不落盘；会话无仓库绑定时同样拒绝（无法证明本仓）。
+- **工作区**：`workspace` realpath 必须等于或位于会话工作区（`bundle.workspace.cwd_hint`）内；越界拒绝且不生成文件；`<ws>/.grape` 目录或 askpass 目标文件为符号链接时拒绝写入（不跟随写到工作区外）。
+- **过期**：换券响应无到期或已过期（`expires_in<=0` / 缺 `expires_at`）一律不写盘并提示重新换券；askpass 过期后 `exit 1` + stderr 含「重新换券」，**全仓无 native git / CLI 静默回退分支**。
+- **提交防泄漏**：git 仓库内写盘前把 `/.grape/` 写入 `.git/info/exclude` 并用 `git check-ignore --no-index` 复核，无法确认即拒绝写盘（600s 券不得被 `git add -A` 提交进远端历史）；仓内 `.gitignore` 同时包含 `.grape/`。**最小暴露**：0600；仅工作区内；返回值/渲染只给掩码口令；finish/abort 删除本次进程写出的文件（registry 记录，不凭 session_id 猜测路径）。
+- **路径注入**：`owner/repo` 只允许 `[A-Za-z0-9._-]` 且拒绝 `.`/`..` 段，API 侧再做 URL 编码。
+
+**Out of Scope**：路径 1（服务端 LocalRun prepared 阶段注入凭据，需改 grape 仓且凭据进 bundle env）另行立项；用户级 `grape_` 换券、SSH key 托管、凭据跨 run 持久化均不提供。
+
+**验收**：干净容器全链只用换的券（PR head sha == 本地 commit）；券过期脚本非零退出且提示重新换券；非本仓/越界拒绝且无文件；askpass 0600 且 finish 后清理；coding 缺 branch/commit/PR 时 finish 拒绝、补齐通过；`npm test` 全绿（292 例）。
 
 ## 6. 分叉裁决 playbook（takeover 前置）
 

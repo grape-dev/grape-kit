@@ -19,8 +19,10 @@ import { join, dirname, resolve, basename } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { spawnSync } from 'node:child_process'
 import { checkUpdateStatus, formatUpdateNotice } from './src/update-check.mjs'
-import { resolveCredentials, getBaseUrl, grapeHome, readAuthChannel, npxCacheRoot } from './src/api.mjs'
+import { resolveCredentials, getBaseUrl, grapeHome, readAuthChannel, npxCacheRoot, apiRequest, hintFor } from './src/api.mjs'
 import { classifyRegQuery, REG_QUERY } from './src/registry.mjs'
+import { CREDENTIAL_ENV_KEYS, BACKUP_NAMESPACE, scanRcResidues, cleanCredentialChannels } from './src/credential-channels.mjs'
+import { changelogVersionCheck } from './src/changelog-check.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const DEFAULT_SCRIPT = resolve(HERE, 'grape-kit-mcp.mjs')
@@ -33,6 +35,24 @@ const configPath = () => join(grapeHome(), 'config.json')
 
 /** npx 免全局安装的启动参数（workbuddy / codearts / officeace 共用，与 opencode 的本地脚本模式并列） */
 const NPX_ARGS = ['-y', '-p', '@grape-dev/grape-kit', 'grape-kit-mcp']
+
+/**
+ * 清理/扫描链路的平台判定，**可注入**（`GRAPE_KIT_PLATFORM`）。
+ *
+ * 为什么需要注入：win32 双通道（注册表 + Git Bash rc）正是本 Issue 的修复面，而 CI/审阅环境是
+ * Linux——旧实现把 rc 扫描包在 `if (process.platform !== 'win32')` 里时，Linux 上跑测试永远绿，
+ * 把该门禁还原回扫描侧也全绿（PR #36 QA 复审判断项 1 实测）。注入后非 win32 宿主可端到端复跑
+ * win32 口径：注册表分支被走到（reg 不可用会如实点名）、rc 分支同时生效，任一侧被门禁挡住即红。
+ *
+ * 作用域仅限清理/扫描判定（scanResidues 的注册表查询、cleanCredentialChannels 的通道选择、
+ * --dry-run 预览文案）；路径分隔、权限位、install 提示等其它平台相关行为不随之改变。
+ * 正常使用无需设置该变量。
+ */
+const cliPlatform = () => {
+  const injected = String(process.env.GRAPE_KIT_PLATFORM || '').trim()
+  return injected || process.platform
+}
+
 /** 备份时间戳精确到秒：分钟精度会让同一分钟内的多次写入互相覆盖 */
 const stamp = () => {
   const d = new Date()
@@ -41,7 +61,7 @@ const stamp = () => {
 }
 /** 备份路径；同名备份已存在时追加 -2/-3… 去重，绝不覆盖既有备份 */
 function backupPathFor(file) {
-  const base = `${file}.bak-grapemcp-${stamp()}`
+  const base = `${file}.${BACKUP_NAMESPACE}${stamp()}`
   if (!existsSync(base)) return base
   for (let n = 2; ; n++) {
     const p = `${base}-${n}`
@@ -78,7 +98,7 @@ function credentialSourceCheck() {
       : c.sourceKind === 'env' ? '环境变量 GRAPE_API_TOKEN'
         : c.sourceKind === 'file' ? `文件 ${String(c.source).slice('file:'.length)}`
           : ''
-  return ['当前生效凭据来源', c.token ? `ok（${label}；base_url=${c.baseUrl}，不回显 token）` : '未配置（FAIL）：看上一行修复动作']
+  return ['当前生效凭据来源', c.token ? `ok（${label}；base_url=${c.baseUrl}，不回显 token）` : '未配置（需先配置凭据）：看上一行修复动作']
 }
 /**
  * base_url 展示：值取自 getBaseUrl()（唯一事实源），此处只「补一份来源标签」——env / 文件通道 / 默认。
@@ -136,12 +156,13 @@ const envChecks = () => {
   const fileToken = f.exists && !f.parseError && f.cfg && f.cfg.token
   let tokenLine
   // QA 复审（合入后基线）可疑项：runtime 档已命中时 env/file 未命中不是失败——
-  // 否则同一屏「[!!] 未设置（FAIL）」与「[ok] 一次性命中」并存，与「没有 [!!] 即就绪」自相矛盾
+  // 否则同一屏「[!!] 未设置」与「[ok] 一次性命中」并存，与「没有 [!!] 即就绪」自相矛盾。
+  // Issue #38：无凭据档不再写 (FAIL)——它只是缺配置，按三态约定渲染成 [!!] 并给修复动作即可。
   if (c.token && c.sourceKind === 'runtime') tokenLine = 'note（未设置：runtime 档 GRAPE_API_TOKEN_ONCE 已命中，当前生效，不影响使用）'
   else if (process.env.GRAPE_API_TOKEN) tokenLine = 'ok（已设置，不回显）'
   else if (fileToken) tokenLine = `ok（文件通道 ${f.authFile}）`
-  else if (f.exists && f.parseError) tokenLine = `未设置（FAIL）：${f.authFile} 解析失败（内容不回显）`
-  else tokenLine = '未设置（FAIL）：打开 https://www.grapedev.cn/app/#account/profile 生成用户级 API Key（自部署实例用「你的地址/app/#account/profile」），用环境变量或 ~/.grape/config.json 提供'
+  else if (f.exists && f.parseError) tokenLine = `未设置（需修复配置）：${f.authFile} 解析失败（内容不回显）`
+  else tokenLine = '未设置（需配置凭据）：打开 https://www.grapedev.cn/app/#account/profile 生成用户级 API Key（自部署实例用「你的地址/app/#account/profile」），用环境变量或 ~/.grape/config.json 提供'
   return [
     (() => { const { base, source } = baseUrlInfo(); return ['GRAPE_BASE_URL', `ok（${base}；来源=${source}）`] })(),
     ['GRAPE_API_TOKEN', tokenLine],
@@ -176,23 +197,89 @@ function printInstallGuide() {
   }
   console.log(`\n${capabilityMenu()}\n`)
 }
-const baseChecks = () => [nodeCheck(), ...envChecks()]
+/** CHANGELOG 版本节检查（Issue #61）：读本包 package.json 的 version 与 CHANGELOG.md 最新版本节，
+ *  判定收敛在 src/changelog-check.mjs（纯函数）；这里只做两处只读 I/O，不联网、不改状态。
+ *  CHANGELOG 缺失按「无版本节」warn 处理——旧安装包不带 CHANGELOG.md 时 doctor 不得崩溃。 */
+function changelogCheck() {
+  let pkgVersion = ''
+  try { pkgVersion = JSON.parse(readFileSync(join(HERE, 'package.json'), 'utf8')).version || '' } catch { /* 包损坏由「版本更新」行暴露 */ }
+  // GRAPE_KIT_CHANGELOG_FILE 仅供测试注入缺失文件路径（验证真实 I/O 失败路径），生产默认读包内 CHANGELOG.md
+  const changelogFile = String(process.env.GRAPE_KIT_CHANGELOG_FILE || '').trim() || join(HERE, 'CHANGELOG.md')
+  let text = null
+  try { text = readFileSync(changelogFile, 'utf8') } catch { /* 缺失按无版本节处理 */ }
+  return changelogVersionCheck({ pkgVersion, changelogText: text }).line
+}
+/** 裸 doctor 与全部宿主共用的基础序列（CHANGELOG 版本节放末尾，不影响既有行的位置与语义） */
+const baseChecks = () => [nodeCheck(), ...envChecks(), ['CHANGELOG 版本节', changelogCheck()]]
 /** 单宿主详情与裸 doctor 汇总共用的检查序列（CLI 位于 node 之后），避免位置切片耦合 */
-const baseChecksWithCli = () => [nodeCheck(), cliCheck(), ...envChecks()]
+const baseChecksWithCli = () => [nodeCheck(), cliCheck(), ...envChecks(), ['CHANGELOG 版本节', changelogCheck()]]
+/** 契约连通性探针：返回值必须自带三态前缀（printChecks 按前缀渲染，裸字符串一律 [!!]）。
+ *  可达且 2xx → `ok（contract <状态码>）`；不可达/超时 → `note（网络不可达…）`（非失败结论，
+ *  避免把网络故障误报成必须修复的故障）；其余状态码原样保留 → [!!]（契约端点真故障）。
+ *  Issue #52：成功路径曾返回裸 `contract 200`，被渲染成 [!!]，破坏「没有 [!!] 即就绪」的约定。 */
 function connectivityCheck(baseUrl) {
   const r = spawnSync(process.execPath, ['-e',
     `fetch(process.argv[1] + '/static/openapi.json').then(r => console.log('contract ' + r.status)).catch(() => console.log('contract unreachable'))`,
     baseUrl], { encoding: 'utf8', timeout: 20_000 })
-  return String(r.stdout).trim() || '探测失败'
+  const out = String(r.stdout).trim()
+  const hit = /^contract (\d+)$/.exec(out)
+  if (hit && Number(hit[1]) >= 200 && Number(hit[1]) < 300) return `ok（contract ${hit[1]}）`
+  if (!hit) return 'note（网络不可达/超时，非凭据结论；请确认服务端已启动且地址可达）'
+  return out
 }
-/** 检查项渲染三态：ok 前缀 → [ok]（通过）；note 前缀 → [--]（信息行，如优先级视图的
- *  未命中/被覆盖档——非失败、无修复动作，混进 [!!] 或 [ok] 都会误导「全部 [ok] 即就绪」的约定）；
- *  其余 → [!!]（失败，必须给出修复动作）。 */
+/** 检查项渲染三态：ok 前缀 → [ok]（通过）；note / warn 前缀 → [--]（信息行，如优先级视图的
+ *  未命中/被覆盖档、CHANGELOG 待补账——非失败、无即修故障，混进 [!!] 或 [ok] 都会误导
+ *  「全部 [ok] 即就绪」的约定）；其余 → [!!]（失败，必须给出修复动作）。 */
 function printChecks(checks) {
   for (const [k, v] of checks) {
     const s = String(v)
-    const mark = s.startsWith('ok') ? '[ok]' : s.startsWith('note') ? '[--]' : '[!!]'
+    const mark = s.startsWith('ok') ? '[ok]' : s.startsWith('note') || s.startsWith('warn') ? '[--]' : '[!!]'
     console.log(`  ${mark} ${k}: ${v}`)
+  }
+}
+
+/** 当前生效档位标签：由 resolveCredentials 的 sourceKind 派生（与 credentialSourceCheck 同源，
+ *  不做 source 字符串反推，不回显 token）。 */
+function credentialTier(sourceKind, source) {
+  if (sourceKind === 'runtime') return '① runtime GRAPE_API_TOKEN_ONCE'
+  if (sourceKind === 'env') return '② env GRAPE_API_TOKEN'
+  if (sourceKind === 'file') return `③ file ${String(source).slice('file:'.length)}`
+  return '（未知档位）'
+}
+
+/**
+ * `--probe` 凭据有效性探针（全宿主单源）：用 resolveCredentials 解析出的**实际生效** token
+ * 真调 GET /api/auth/me，把「doctor 全绿但调用 401」变成「明确 FAIL + 一步修复」。
+ *
+ * 何时用：仅 doctor 加 `--probe` 时调用；无 token 直接返回 []（不发请求，保持既有
+ * 「未设置（需配置凭据）」行为），不带 `--probe` 的 doctor 零网络行为不变。
+ * 判定边界：只有 401 判失败（[!!]，附 hintFor(401) 恢复指引 + 当前档位）；网络不可达/超时（status=0）
+ * 与其它状态码一律 note（[--]，非凭据结论）——否则网络故障会被二次误报成凭据故障。
+ * 输出纪律：token 明文永不回显，只给档位标签与 file 档的 authFile 路径。
+ */
+async function authProbeChecks() {
+  const c = resolveCredentials(process.env)
+  if (!c.token) return []
+  const label = '凭据有效性（GET /api/auth/me）'
+  const tier = credentialTier(c.sourceKind, c.source)
+  try {
+    const me = await apiRequest('GET', '/api/auth/me', { timeoutMs: 8000 })
+    const user = (me && typeof me.user === 'object' && me.user) || {}
+    const name = [user.name, user.username, me?.name, me?.username, me?.email]
+      .map((v) => (typeof v === 'string' ? v.trim() : ''))
+      .find(Boolean) || '（未返回用户名）'
+    return [[label, `ok（token 有效，用户：${name}；当前档位 ${tier}，不回显 token）`]]
+  } catch (e) {
+    if (e.status === 401) {
+      // hint 由 apiRequest 按实际 baseUrl 生成（自部署实例不会被指向生产域名）；兜底同源 hintFor
+      const hint = e.hint || hintFor(401, { baseUrl: c.baseUrl })
+      const envWins = c.sourceKind === 'env'
+        ? '；env 值覆盖 file 档：优先清理 GRAPE_API_TOKEN（或 `auth init` 覆写全部通道）'
+        : ''
+      return [[label, `401 鉴权失败：${hint}；当前生效档位 ${tier}${envWins}`]]
+    }
+    if (e.status === 0) return [[label, 'note（未完成：网络不可达/超时，非凭据结论；见「契约连通性」）']]
+    return [[label, `note（未完成：服务端 ${e.status}，非凭据结论）`]]
   }
 }
 
@@ -324,13 +411,16 @@ function detectWorkbuddy() {
 /** workbuddy 卸载预览（--dry-run）：与 uninstallWorkbuddy 同一路径/判定，只列不删 */
 function planUninstallWorkbuddy() { return planUninstallSteps(inspectUninstallWorkbuddy(), WORKBUDDY_COPY) }
 
-function doctorWorkbuddy(probe) {
+async function doctorWorkbuddy(probe) {
   const p = workbuddyPaths()
   const checks = baseChecks()
   const found = detectWorkbuddy()
   checks.push(entryCheck('workbuddy mcpServers.grape-kit', found, 'npx -y @grape-dev/grape-kit install --target workbuddy'))
   checks.push(['workbuddy skill 副本', existsSync(join(p.skillsDir, 'grape-remote', 'SKILL.md')) ? 'ok' : '未安装'])
-  if (probe) checks.push(['契约连通性', connectivityCheck(getBaseUrl())])
+  if (probe) {
+    checks.push(['契约连通性', connectivityCheck(getBaseUrl())])
+    checks.push(...(await authProbeChecks()))
+  }
   printChecks(checks)
 }
 
@@ -432,11 +522,14 @@ function detectCodearts() {
 /** codearts 卸载预览（--dry-run）：与 uninstallCodearts 同一路径/判定，只列不删 */
 function planUninstallCodearts() { return planUninstallSteps(inspectUninstallCodearts(), CODEARTS_COPY) }
 
-function doctorCodearts(probe) {
+async function doctorCodearts(probe) {
   const checks = baseChecks()
   const found = detectCodearts()
   checks.push(entryCheck('codearts mcp.grape-kit', found, 'npx -y @grape-dev/grape-kit install --target codearts'))
-  if (probe) checks.push(['契约连通性', connectivityCheck(getBaseUrl())])
+  if (probe) {
+    checks.push(['契约连通性', connectivityCheck(getBaseUrl())])
+    checks.push(...(await authProbeChecks()))
+  }
   printChecks(checks)
 }
 
@@ -518,12 +611,15 @@ function detectOfficeace() {
 /** officeace 卸载预览（--dry-run）：与 uninstallOfficeace 同一路径/判定，只列不删 */
 function planUninstallOfficeace() { return planUninstallSteps(inspectUninstallOfficeace(), OFFICEACE_COPY) }
 
-function doctorOfficeace(probe) {
+async function doctorOfficeace(probe) {
   const checks = baseChecks()
   const found = detectOfficeace()
   checks.push(entryCheck('officeace mcpServers.grape-kit', found, 'npx -y @grape-dev/grape-kit install --target officeace'))
   if (found.ok) checks.push(['officeace 导入状态', '需在客户端「扩展 → 连接器」中确认已连接（清单存在 ≠ 已导入）'])
-  if (probe) checks.push(['契约连通性', connectivityCheck(getBaseUrl())])
+  if (probe) {
+    checks.push(['契约连通性', connectivityCheck(getBaseUrl())])
+    checks.push(...(await authProbeChecks()))
+  }
   printChecks(checks)
 }
 
@@ -532,7 +628,7 @@ function doctorOfficeace(probe) {
 /**
  * dsh 装配位置：`$DSH_HOME || ~/.dsh`，MCP 客户端以 Cordis patch 行挂在 web profile。
  * `GRAPE_DSH_PATCH` 覆盖 patch 文件路径（实机 profile 差异 / 用例隔离，对齐 GRAPE_CODEARTS_CONFIG）。
- * 口径：dsh 走 MCP 最小路径（43 工具零改动复用），原生 Cordis 插件形态由 grape-dsh 承载，二者并存。
+ * 口径：dsh 走 MCP 最小路径（54 工具零改动复用），原生 Cordis 插件形态由 grape-dsh 承载，二者并存。
  */
 function dshPaths() {
   const dshHome = String(process.env.DSH_HOME || '').trim() || join(homedir(), '.dsh')
@@ -688,7 +784,7 @@ function writeDshPatch(patchPath, nextText, originalText, mode) {
 function removeInstalledOnlyDshPatch(patchPath) {
   rmSync(patchPath, { force: true })
   const dir = dirname(patchPath)
-  const prefix = `${basename(patchPath)}.bak-grapemcp-`
+  const prefix = `${basename(patchPath)}.${BACKUP_NAMESPACE}`
   for (const f of readdirSync(dir)) {
     if (!f.startsWith(prefix)) continue
     try {
@@ -787,7 +883,7 @@ function planUninstallDsh() {
   return lines
 }
 
-function doctorDsh(probe) {
+async function doctorDsh(probe) {
   const p = dshPaths()
   const checks = baseChecks()
   const found = detectDsh()
@@ -798,7 +894,10 @@ function doctorDsh(probe) {
   checks.push([`${DSH_CLIENT_PKG} 依赖`, dshClientInstalled(dirname(p.patch))
     ? 'ok（dsh web profile 已声明/已安装）'
     : `未安装（npx @deepseek-ai/dsh plugin --profile web add ${DSH_CLIENT_PKG}）`])
-  if (probe) checks.push(['契约连通性', connectivityCheck(getBaseUrl())])
+  if (probe) {
+    checks.push(['契约连通性', connectivityCheck(getBaseUrl())])
+    checks.push(...(await authProbeChecks()))
+  }
   printChecks(checks)
 }
 
@@ -1014,11 +1113,14 @@ function detectCodex() {
   }
 }
 
-function doctorCodex(probe) {
+async function doctorCodex(probe) {
   const checks = baseChecks()
   const found = detectCodex()
   checks.push(entryCheck('codex mcp_servers.grape-kit', found, 'npx -y @grape-dev/grape-kit install --target codex'))
-  if (probe) checks.push(['契约连通性', connectivityCheck(getBaseUrl())])
+  if (probe) {
+    checks.push(['契约连通性', connectivityCheck(getBaseUrl())])
+    checks.push(...(await authProbeChecks()))
+  }
   printChecks(checks)
 }
 
@@ -1068,11 +1170,14 @@ function uninstallOpenclaw() { applyUninstallSteps(inspectUninstallOpenclaw(), O
 function planUninstallOpenclaw() { return planUninstallSteps(inspectUninstallOpenclaw(), OPENCLAW_COPY) }
 function detectOpenclaw() { return detectJsonContainer(openclawPaths().config, openclawContainer) }
 
-function doctorOpenclaw(probe) {
+async function doctorOpenclaw(probe) {
   const checks = baseChecks()
   const found = detectOpenclaw()
   checks.push(entryCheck('openclaw mcp.servers.grape-kit', found, 'npx -y @grape-dev/grape-kit install --target openclaw'))
-  if (probe) checks.push(['契约连通性', connectivityCheck(getBaseUrl())])
+  if (probe) {
+    checks.push(['契约连通性', connectivityCheck(getBaseUrl())])
+    checks.push(...(await authProbeChecks()))
+  }
   printChecks(checks)
 }
 
@@ -1335,13 +1440,16 @@ function detectHermes() {
   if (!existsSync(p.config)) return { ok: false, path: p.config }
   try { return { ok: hermesHasEntry(readFileSync(p.config, 'utf8')), path: p.config } } catch (e) { return { ok: false, path: p.config, error: e.message } }
 }
-function doctorHermes(probe) {
+async function doctorHermes(probe) {
   const p = hermesPaths()
   const checks = baseChecks()
   const found = detectHermes()
   checks.push(entryCheck('hermes mcp_servers.grape-kit', found, 'npx -y @grape-dev/grape-kit install --target hermes'))
   checks.push(['hermes skill 副本', existsSync(join(p.skillsDir, 'grape-remote', 'SKILL.md')) ? 'ok' : '未安装'])
-  if (probe) checks.push(['契约连通性', connectivityCheck(getBaseUrl())])
+  if (probe) {
+    checks.push(['契约连通性', connectivityCheck(getBaseUrl())])
+    checks.push(...(await authProbeChecks()))
+  }
   printChecks(checks)
 }
 
@@ -1376,11 +1484,14 @@ function inspectUninstallAtomcode() { return inspectJsonContainerUninstall(atomc
 function uninstallAtomcode() { applyUninstallSteps(inspectUninstallAtomcode(), ATOMCODE_COPY) }
 function planUninstallAtomcode() { return planUninstallSteps(inspectUninstallAtomcode(), ATOMCODE_COPY) }
 function detectAtomcode() { return detectJsonContainer(atomcodePaths().config, atomcodeContainer) }
-function doctorAtomcode(probe) {
+async function doctorAtomcode(probe) {
   const checks = baseChecks()
   const found = detectAtomcode()
   checks.push(entryCheck('atomcode mcpServers.grape-kit', found, 'npx -y @grape-dev/grape-kit install --target atomcode'))
-  if (probe) checks.push(['契约连通性', connectivityCheck(getBaseUrl())])
+  if (probe) {
+    checks.push(['契约连通性', connectivityCheck(getBaseUrl())])
+    checks.push(...(await authProbeChecks()))
+  }
   printChecks(checks)
 }
 
@@ -1438,13 +1549,16 @@ function detectTrae() {
   if (p.userLevel) return { ok: false, path: p.config }
   return detectJsonContainer(p.config, traeContainer)
 }
-function doctorTrae(probe) {
+async function doctorTrae(probe) {
   const p = traePaths()
   const checks = baseChecks()
   const found = detectTrae()
   checks.push(entryCheck('trae mcpServers.grape-kit', found, 'npx -y @grape-dev/grape-kit install --target trae'))
   if (p.userLevel) checks.push(['trae 项目级位置', '当前目录与 $HOME 相同：请在目标项目目录执行 --target trae（不做用户级）'])
-  if (probe) checks.push(['契约连通性', connectivityCheck(getBaseUrl())])
+  if (probe) {
+    checks.push(['契约连通性', connectivityCheck(getBaseUrl())])
+    checks.push(...(await authProbeChecks()))
+  }
   printChecks(checks)
 }
 
@@ -1912,6 +2026,7 @@ Promise.all([
 ]).then(l => console.log(l.join(' | ')))
 `, baseUrl], { encoding: 'utf8', timeout: 20_000 })
     checks.push(['服务端能力探测', String(ok.stdout).trim() || '探测失败'])
+    checks.push(...(await authProbeChecks()))
   }
   // check_update：复用 src/update-check.mjs（24h 缓存 + 5s 有界超时，失败静默，不阻塞其它检查）
   const pkgVersion = JSON.parse(readFileSync(join(HERE, 'package.json'), 'utf8')).version
@@ -1960,7 +2075,10 @@ async function doctorAll(probe) {
     const found = host.detect()
     checks.push(entryCheck(`${name} 条目`, found, `npx -y @grape-dev/grape-kit install --target ${name}`))
   }
-  if (probe) checks.push(['契约连通性', connectivityCheck(getBaseUrl())])
+  if (probe) {
+    checks.push(['契约连通性', connectivityCheck(getBaseUrl())])
+    checks.push(...(await authProbeChecks()))
+  }
   // check_update：汇总模式同样提示版本（24h 缓存 + 5s 有界超时，失败静默）
   const pkgVersion = JSON.parse(readFileSync(join(HERE, 'package.json'), 'utf8')).version
   let updateStatus = { state: 'unavailable' }
@@ -2135,32 +2253,7 @@ async function resolveTargetAuto() {
 
 /* ---------- 凭据写入单入口 / 全局清理（Issue #20） ---------- */
 
-const CREDENTIAL_ENV_KEYS = ['GRAPE_API_TOKEN', 'GRAPE_BASE_URL']
-/** 凭据导出行三种形态（QA#PR13 判断项 3：旧实现只认 `export`，`declare -x`、`.bash_profile`
- *  与 fish 的 `set -x` 全都不清不掩，「未发现导出行（跳过）」等于谎报）： */
-const POSIX_CREDENTIAL_LINE_RE = /^\s*(?:export|declare\s+-x)\s+(GRAPE_API_TOKEN|GRAPE_BASE_URL)\s*=/
-const FISH_CREDENTIAL_LINE_RE = /^\s*set\s+(?:-x|-gx|--export)\s+(GRAPE_API_TOKEN|GRAPE_BASE_URL)(?:\s|$)/
-/** 扫描目标：POSIX 常见 rc（含仅登录 shell 读的 .bash_profile）+ fish 配置；kind 决定行形态 */
-const rcTargets = () => [
-  { path: join(homedir(), '.zshrc'), kind: 'posix' },
-  { path: join(homedir(), '.bashrc'), kind: 'posix' },
-  { path: join(homedir(), '.bash_profile'), kind: 'posix' },
-  { path: join(homedir(), '.profile'), kind: 'posix' },
-  { path: join(homedir(), '.config', 'fish', 'config.fish'), kind: 'fish' },
-]
-
-/** 该行是否导出凭据：命中返回变量名，否则 null（扫描、清理、掩码共用同一判据） */
-function credentialLineKey(line, kind) {
-  const m = (kind === 'fish' ? FISH_CREDENTIAL_LINE_RE : POSIX_CREDENTIAL_LINE_RE).exec(line)
-  return m ? m[1] : null
-}
-
-/** rc 文件的 .bak-grapemcp-* 备份清单（本工具备份命名空间，与 rc 同目录同名前缀） */
-function rcBackupPathsOf(rcPath) {
-  const dir = dirname(rcPath)
-  const prefix = `${basename(rcPath)}.bak-grapemcp-`
-  try { return readdirSync(dir).filter((f) => f.startsWith(prefix)).map((f) => join(dir, f)) } catch { return [] }
-}
+/* rc 凭据行判据 / 扫描 / 清理实现见 src/credential-channels.mjs——单一实现两平台共用，CLI 不再本地分叉（Issue #38） */
 
 /**
  * 残留扫描单一 collector：默认 uninstall 的残留提示与 --clean-global 的三路清理
@@ -2190,26 +2283,18 @@ function scanResidues() {
     // 不查注册表会让默认 uninstall 在 Windows 假零残留。reg query 仅 win32 执行（实机回归覆盖）。
     // QA#PR13 判断项 4：非零退出必须区分「确实不存在」与「查不了」——拒绝访问/reg 缺失时
     // 静默当成不存在就是假零残留，与 CHANGELOG「不再吞错」相反，故登记 regErrors 供提示点名人工核对。
-    if (process.platform === 'win32') {
+    if (cliPlatform() === 'win32') {
       const verdict = classifyRegQuery(spawnSync('reg', ['query', 'HKCU\\Environment', '/v', k], { encoding: 'utf8' }))
       if (verdict.state === REG_QUERY.PRESENT) out.envKeys.push(k)
       else if (verdict.state === REG_QUERY.ERROR) out.regErrors.push({ key: k, detail: verdict.detail })
     }
   }
-  if (process.platform !== 'win32') {
-    for (const { path: rc, kind } of rcTargets()) {
-      if (!existsSync(rc)) continue
-      let lines
-      try { lines = readFileSync(rc, 'utf8').split('\n') } catch { continue }
-      const hits = lines.filter((line) => credentialLineKey(line, kind)).length
-      if (hits) out.rcHits.push({ path: rc, kind, hits })
-      for (const b of rcBackupPathsOf(rc)) {
-        try {
-          if (readFileSync(b, 'utf8').split('\n').some((line) => credentialLineKey(line, kind))) out.rcCredentialBackups.push(b)
-        } catch { /* 忽略 */ }
-      }
-    }
-  }
+  // Issue #38：rc 扫描不再有平台门禁——注册表判定仍仅 win32（上方分支），rc 则是两平台并列的
+  // 凭据通道（win32 下 rcTargets() 基于 USERPROFILE，与 Git Bash 读取位置一致）。扫描实现单列在
+  // src/credential-channels.mjs，与清理/备份掩码同源。
+  const rc = scanRcResidues()
+  out.rcHits = rc.rcHits
+  out.rcCredentialBackups = rc.rcCredentialBackups
   const npxRoot = npxCacheRoot()
   if (existsSync(npxRoot)) {
     try {
@@ -2307,50 +2392,14 @@ async function authInit() {
   console.log('优先级：GRAPE_API_TOKEN_ONCE（runtime）> GRAPE_API_TOKEN（env）> GRAPE_AUTH_FILE / GRAPE_HOME/config.json（file）')
 }
 
-/** 删除用户级环境变量：POSIX 精确删 rc 中的 export 行，Windows 用 reg delete。
- *  备份取「原文但凭据行掩码」（QA 判断项：备份=剔除凭据后的全文与清理结果逐字节相同，无回滚价值）：
- *  非凭据行原样保留可回滚，凭据行以注释掩码标注位置（名称保留、值与等号不出现——
- *  含凭据的备份等于换个文件名把 token 留盘）；旧版本留下的含凭据 .bak-grapemcp-* 备份一并删除。 */
+/**
+ * 删除用户级环境变量：rc 文件（POSIX 与 Git Bash 同源）与 Windows 注册表是两条并列通道，
+ * 统一由 src/credential-channels.mjs 的 cleanCredentialChannels 处理——win32 删完 `reg delete`
+ * 不再提前 return，继续走与非 win32 同一份 rc 清理器（Issue #38 主修复）。
+ * 扫描只读 scanResidues() 这一份结果（与残留提示、--dry-run 同源），备份实现由本文件注入。
+ */
 function cleanEnvVars() {
-  if (process.platform === 'win32') {
-    // QA 判断项：win32 不得自行 reg query，必须读 scanResidues() 单一扫描结果（与残留提示同源）。
-    // 扫描已包含「process.env 命中」与「HKCU\Environment 注册表命中」；删除失败必须可见，不吞错。
-    const s = scanResidues()
-    for (const name of CREDENTIAL_ENV_KEYS) {
-      const unreadable = s.regErrors.find((e) => e.key === name)
-      // 查询失败 ≠ 不存在：不得报「未发现（跳过）」蒙混过去（QA#PR13 判断项 4）
-      if (unreadable && !s.envKeys.includes(name)) {
-        console.warn(`  无法确认用户环境变量 ${name} 是否存在（${unreadable.detail}），请人工核对 HKCU\\Environment`)
-        continue
-      }
-      if (!s.envKeys.includes(name)) { console.log(`  未发现用户环境变量: ${name}（跳过）`); continue }
-      const d = spawnSync('reg', ['delete', 'HKCU\\Environment', '/v', name, '/f'], { encoding: 'utf8' })
-      if (d.status === 0) console.log(`  已删除用户环境变量: ${name}`)
-      else console.warn(`  删除用户环境变量 ${name} 失败（reg exit=${d.status}，可能仅存在于当前会话环境），请人工处理`)
-    }
-    console.log('  提示：已运行中的宿主会话读不到删除结果，需重启宿主/终端后生效。')
-    return
-  }
-  const s = scanResidues()
-  let changed = false
-  for (const hit of s.rcHits) {
-    const lines = readFileSync(hit.path, 'utf8').split('\n')
-    const kept = lines.filter((line) => !credentialLineKey(line, hit.kind))
-    const masked = lines.map((line) => {
-      const key = credentialLineKey(line, hit.kind)
-      return key ? `# [grape-kit --clean-global 已移除凭据行] ${key}` : line
-    })
-    const backup = backupOf(hit.path, masked.join('\n'))
-    writeFileSync(hit.path, kept.join('\n'))
-    console.log(`  已从 ${hit.path} 删除 ${hit.hits} 行 GRAPE_* 导出（备份保留非凭据原文+凭据行掩码: ${backup}）`)
-    changed = true
-  }
-  for (const b of s.rcCredentialBackups) {
-    rmSync(b, { force: true })
-    console.log(`  已删除含凭据的旧备份: ${b}`)
-    changed = true
-  }
-  if (!changed) console.log('  未在 shell 配置文件发现 GRAPE_API_TOKEN/GRAPE_BASE_URL 导出行（跳过）')
+  cleanCredentialChannels({ scan: scanResidues, backupOf, platform: cliPlatform() })
 }
 
 /** 清理本包 npx 缓存：仅认 node_modules/@grape-dev/grape-kit 实体（scanResidues 白名单，
@@ -2525,7 +2574,7 @@ function cleanGlobalPlan() {
     any = true
   }
   if (s.envKeys.length) {
-    console.log(`  环境变量 ${s.envKeys.join('/')}：${process.platform === 'win32' ? 'reg delete 用户级注册表项' : '删除 rc 中的导出行'}（已运行会话需重启后生效）`)
+    console.log(`  环境变量 ${s.envKeys.join('/')}：${cliPlatform() === 'win32' ? 'reg delete 用户级注册表项' : '删除 rc 中的导出行'}（已运行会话需重启后生效）`)
     any = true
   }
   for (const e of s.regErrors) {
@@ -2576,6 +2625,10 @@ function printResidualHint() {
 
 /* ---------- main ---------- */
 
+// 本文件是 CLI 入口（package.json bin.grape-kit），脚本主体即 main：不做「入口 vs import.meta.url」
+// 比较守卫——POSIX 安装后真正被执行的是 node_modules/.bin/grape-kit 符号链接，Node 的
+// process.argv[1] 保留链接路径而 import.meta.url 已是 realpath，守卫为假会整块跳过 main，
+// 静默 exit=0 无输出（PR #36 QA P0）。需要单测的清理逻辑放在 src/credential-channels.mjs。
 if (cmd === '--version' || cmd === 'version' || cmd === '-v') {
   console.log(JSON.parse(readFileSync(join(HERE, 'package.json'), 'utf8')).version)
   process.exit(0)
@@ -2613,7 +2666,7 @@ if (cmd === 'intro') {
   }
   // doctor 未显式指定 --target 时汇总全部宿主；install/uninstall 仍默认 opencode
   if (cmd === 'doctor' && !process.argv.slice(2).some((a) => a === '--target' || a.startsWith('--target='))) {
-    doctorAll(!!arg('probe'))
+    await doctorAll(!!arg('probe'))
   } else if (cleanGlobalWanted && !targetExplicit) {
     // QA 复审 P1（#20）：`uninstall --clean-global` 是 README 与残留提示推荐的主命令，
     // 全局清理不得被宿主解析短路——无宿主痕迹时 resolveTargetAuto() 会 exit 1，清理从未执行。

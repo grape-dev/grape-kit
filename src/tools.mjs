@@ -1,10 +1,11 @@
 /**
- * 精选工具面 —— 契约 v2.1.0 中人工筛选的 13 个工具（scope 硬门禁先行）。
+ * 精选工具面 —— 随服务端最新契约刷新，人工筛选的 54 个工具（scope 硬门禁先行）。
  *
  * 纳入原则（对齐设计文档 §11 + grape-dsh CLI-CAPABILITY-BOUNDARY / DESIGN-A-MCP）：
  * - 只触发、只观察、可推进（start/resume/cancel 属用户决策层，工具描述里强制「需用户确认」）；
  * - 不暴露 A2A 节点间交接（trigger 是唯一入口，节点流转由服务端 pipelines.json 驱动）；
- * - session_only 命令（git-repo 等 28 个）不纳入 —— 外部 grape_ token 必 403；
+ * - session_only 命令（git-repo 等 28 个）默认不纳入 —— 外部 grape_ token 必 403；
+*   例外：只读 GET 的 git-repo（list/get pulls、pull files）按会话级 tko_/tk_ 纳入，不暴露写/合 PR；
  * - 高危动作（terminate / remove / delete）不纳管，兜底走 `grape` CLI 原生命令。
  *
  * 每个工具：{ name, description, schema, buildArgs, render }
@@ -13,16 +14,117 @@
  */
 import * as R from './render.mjs'
 import * as lifecycleModule from './lifecycle.mjs'
-import { hostname } from 'node:os'
-import { existsSync, readFileSync, statSync } from 'node:fs'
-import { basename, resolve as resolvePath } from 'node:path'
+import { hostname, tmpdir } from 'node:os'
+import {
+  existsSync, mkdirSync, mkdtempSync, writeFileSync, chmodSync, rmSync, rmdirSync,
+  readdirSync, readFileSync, lstatSync, realpathSync, statSync,
+} from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { basename, join, resolve, dirname, isAbsolute, resolve as resolvePath } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { zipDirectory } from './zip.mjs'
-import { api, apiRequest, getBaseUrl, AGENT_TYPES, normalizeTriggerAgent, GrapeApiError } from './api.mjs'
+import { api, apiRequest, getBaseUrl, AGENT_TYPES, normalizeTriggerAgent, GrapeApiError, AUTH_SESSION, AUTH_USER, AUTH_ANY } from './api.mjs'
+import { materializeSkillAssets, materializeTakeoverScripts, materializeTakeoverToken, SKILL_ROOT_DIRNAME, SCRIPTS_DIRNAME, TAKEOVER_TOKEN_FILENAME } from './skill-materialize.mjs'
+import { getServerCapabilities, normalizeSkills, evaluateTakeoverGate } from './capabilities.mjs'
 
 /** kit 安装根（发布包含 skills/，Node 版接管脚本随 skill 副本分发） */
 const KIT_ROOT = fileURLToPath(new URL('..', import.meta.url)).replace(/[\\/]+$/, '')
 const fillCwd = (text, cwd) => String(text ?? '').replaceAll('{{CWD}}', cwd)
+
+/* ── Issue #37：本地接管 workspace 解析（入参 > cwd_hint > 当前目录） ── */
+
+const WIN_ABS_RE = /^[A-Za-z]:[\\/]/
+
+/** 文件系统根（POSIX `/`、Windows `C:\` / `C:/`）：归一化时不得剥掉根分隔符 */
+const PATH_ROOT_RE = /^(?:[A-Za-z]:[\\/]|[\\/])$/
+
+/** 路径比较用归一（统一分隔符、去尾分隔符；不做 fs 解析，云端 Windows 路径也安全） */
+const normPathForCompare = (p) => {
+  const raw = String(p ?? '').trim()
+  const s = raw.replace(/[\\/]+/g, '/')
+  if (PATH_ROOT_RE.test(raw)) return s
+  return s.replace(/\/+$/, '')
+}
+
+/** 单一越界判定（按分隔符边界；/a/bc 不算 /a/b 内）—— 字符串级与 fs 级共用同一套归一 */
+function isPathInside(root, target) {
+  const r = normPathForCompare(root)
+  const t = normPathForCompare(target)
+  if (!r || !t) return false
+  return t === r || t.startsWith(r + '/')
+}
+
+/**
+ * 路径归一：相对路径按基目录解析；绝对路径（含 Windows 盘符）原样保留。
+ * 云端 cwd_hint 常是别的机器上的绝对路径，重解析会改写语义，因此只剥尾分隔符；
+ * 文件系统根（`/`、`C:\`）原样保留，避免 `C:\` 被剥成 `C:`（那样 join 会生成相对路径）。
+ */
+function normalizeWorkspacePath(p, base) {
+  const s = String(p ?? '').trim()
+  if (!s) return ''
+  const out = (isAbsolute(s) || WIN_ABS_RE.test(s)) ? s : resolvePath(base || process.cwd(), s)
+  if (PATH_ROOT_RE.test(out)) return out
+  return out.replace(/[\\/]+$/, '') || out
+}
+
+/**
+ * 本地接管工作区解析（纯优先级，不探测路径存在性）：
+ * `args.workspace` > `bundle.workspace.cwd_hint` > `cwd`（缺省 process.cwd()）。
+ * 三者不一致时由调用方（render/native）显式披露，不静默替换。
+ */
+export function resolveLocalWorkspace({ workspace, bundle, cwd } = {}) {
+  const base = normalizeWorkspacePath(cwd) || normalizeWorkspacePath(process.cwd())
+  const explicit = normalizeWorkspacePath(workspace, base)
+  if (explicit) return explicit
+  const hint = normalizeWorkspacePath((bundle?.workspace || {}).cwd_hint, base)
+  if (hint) return hint
+  return base
+}
+
+/**
+ * 把平台下发的 `GRAPE_AUTH_FILE` 本地化到本机可写工作区（Issue #37）。
+ * 规则（按序，只在能确定云端视角路径时才改写）：
+ * 1. `{{CWD}}` 占位符 → 以本地 workspace 填充；
+ * 2. 位于 `cwd_hint` 根内 → 前缀替换为本地 workspace（含平台默认 `<hint>/.grape-takeover-token`）；
+ * 3. 其余路径（自定义绝对路径 / 相对路径）原样保留：绝对路径提示「本机可能不可读」，
+ *    相对路径不改写（避免丢失子目录或误改用户路径，Issue #37 QA）。
+ * @returns {{path: string, rewritten: boolean, note: string}}
+ */
+export function localizeAuthFile(authFile, { workspace, cwdHint } = {}) {
+  const raw = String(authFile ?? '').trim()
+  if (!raw) return { path: '', rewritten: false, note: '' }
+  const local = normalizeWorkspacePath(workspace)
+  if (!local) return { path: raw, rewritten: false, note: '' }
+  if (raw.includes('{{CWD}}')) return { path: fillCwd(raw, local), rewritten: true, note: '' }
+  const hint = normalizeWorkspacePath(cwdHint)
+  if (hint && isPathInside(hint, raw)) {
+    const rest = normPathForCompare(raw).slice(normPathForCompare(hint).length + 1)
+    const path = rest ? join(local, rest) : local
+    return { path, rewritten: true, note: `凭据文件路径已按本地工作区重写：${raw} → ${path}` }
+  }
+  if ((isAbsolute(raw) || WIN_ABS_RE.test(raw)) && !isPathInside(local, raw)) {
+    return { path: raw, rewritten: false, note: `凭据文件仍是绝对路径（${raw}），本机可能不可读；source 前先确认文件存在，或把 token 放到本地工作区后重新接管。` }
+  }
+  return { path: raw, rewritten: false, note: '' }
+}
+
+/** skill 详情直出上限（UTF-8 字节 = 64KB）；超过则落盘 + 预览，绝不静默截断（Issue #29） */
+const SKILL_DETAIL_INLINE_LIMIT = 64 * 1024
+/** 落盘场景透出的预览字数（Issue #29） */
+const SKILL_DETAIL_PREVIEW_CHARS = 2000
+
+/**
+ * 超阈值正文落盘（Issue #29）：写入 os.tmpdir() 下的独立目录（mkdtemp 0700，防并发冲突），返回文件路径。
+ * 逐字节原样写入（不做任何二次加工，与 API 返回的 content 字符串一致）；文件保留不删除，供调用方按路径读取全文。
+ */
+function dumpSkillDetail(name, body) {
+  const dir = mkdtempSync(join(tmpdir(), 'grape-kit-skill-'))
+  const safe = String(name || 'skill').replace(/[^\w.-]+/g, '_').slice(0, 60) || 'skill'
+  const path = join(dir, `${safe}-${Date.now()}.md`)
+  writeFileSync(path, body, 'utf8')
+  return path
+}
+
 /** 服务端渲染脚本（未来 host_os 字段）兼容：字符串 / 数组 / 对象三种形态，统一替换 {{CWD}} */
 function renderBundleScripts(scripts, cwd) {
   if (!scripts) return null
@@ -48,9 +150,339 @@ function renderBundleScripts(scripts, cwd) {
   return out.length ? out : null
 }
 
+/**
+ * 物化环境合并（Issue #39 QA 复审）：`bundle.env` 是平台注入的接管会话环境，若整体替代
+ * `process.env`，宿主的 `GRAPE_API_TOKEN` / `GRAPE_BASE_URL` 将不可见——下载端点凭据回落
+ * 文件通道、baseUrl 回落默认生产域，自部署实例会把技能下载请求打到生产。合并规则：
+ * `process.env` 非空值**优先**（用户级凭据与真实实例地址所在层），`bundle.env` 补平台侧键
+ * （如 `GRAPE_BOUND_SKILL`）；键冲突时以用户环境为准。
+ */
+function mergeBundleEnv(bundleEnv) {
+  const merged = { ...(bundleEnv && typeof bundleEnv === 'object' ? bundleEnv : {}) }
+  for (const [k, v] of Object.entries(process.env)) {
+    if (typeof v === 'string' && v !== '') merged[k] = v
+  }
+  return merged
+}
+
+/**
+ * Issue #28：接管会话建立后，把平台下发的 `bundle.assets.skill` 物化到本地工作区
+ * `<cwd>/.grape-takeover-skills/<skill>/`（cwd 与接管脚本 `{{CWD}}` 同源：Issue #37 起为
+ * `args.workspace > bundle.workspace.cwd_hint > process.cwd()` 解析出的**本地**路径）。
+ *
+ * 语义：物化失败 **不作废已建立的接管会话** —— 结果作为普通字段挂在返回体上，
+ * 由 render 显式告警（legacy / failed）；这里只兜底“任何异常都不许外抛”。
+ * 调用方显式传入 workspace 且与 cwd_hint 不一致时，返回体带 `workspace_effective` / `workspace_note`，
+ * 供 render 披露「云端路径在本机不存在、已改用本地路径」，不静默替换。
+ */
+async function attachTakeoverArtifacts(json, { workspace, repo } = {}) {
+  if (!json || typeof json !== 'object') return json
+  const bundle = json.bundle || {}
+  const explicit = String(workspace ?? '').trim()
+  const cwd = resolveLocalWorkspace({ workspace: explicit, bundle })
+  const hint = String((bundle.workspace || {}).cwd_hint ?? '').trim()
+  if (explicit) {
+    json.workspace_effective = cwd
+    if (hint && normPathForCompare(hint) !== normPathForCompare(cwd)) {
+      json.workspace_note = `云端工作区路径在本机不存在（${hint}），已改用 ${cwd}（入参 workspace 优先）`
+    }
+  }
+  if (json.detail) return json
+  const failShape = (e) => ({
+    status: 'failed',
+    skill: '',
+    path: '',
+    fileCount: 0,
+    hasReferences: false,
+    source: '',
+    reason: e && e.message ? e.message : String(e),
+  })
+  try {
+    // Issue #39：repo 上下文只喂引用形态的下载端点（repo scope 技能过滤；官方/个人技能自动忽略）；
+    // env 走 mergeBundleEnv——bundle.env 不得遮蔽用户级凭据/baseUrl（QA 复审）
+    json.skillMaterialization = await materializeSkillAssets(bundle.assets?.skill, cwd, { env: mergeBundleEnv(bundle.env), repo })
+  } catch (e) {
+    json.skillMaterialization = failShape(e)
+  }
+  // Issue #53：脚本与接管凭据同样落盘；各自失败只告警，不作废已建立会话。
+  // 凭据只认本次接管 bundle.env.GRAPE_SESSION_TOKEN（绝不把宿主自身 token 写进工作区）。
+  try {
+    json.scriptsMaterialization = await materializeTakeoverScripts(bundle.assets?.scripts ?? bundle.scripts, cwd)
+  } catch (e) {
+    json.scriptsMaterialization = { status: 'failed', dir: '', files: [], fileCount: 0, reason: e && e.message ? e.message : String(e) }
+  }
+  try {
+    json.tokenMaterialization = await materializeTakeoverToken((bundle.env || {}).GRAPE_SESSION_TOKEN, cwd, {
+      baseUrl: getBaseUrl(),
+      authFile: (bundle.env || {}).GRAPE_AUTH_FILE,
+    })
+  } catch (e) {
+    json.tokenMaterialization = {
+      status: 'failed', path: '', mode: '', env: {}, git_ignore: { is_git: false, excluded: false },
+      reason: e && e.message ? e.message : String(e),
+    }
+  }
+  if (json.tokenMaterialization.status === 'ok') {
+    // GRAPE_AUTH_FILE 显式回填到返回的 bundle.env：渲染可见，子进程可继承
+    json.bundle = { ...bundle, env: { ...(bundle.env || {}), ...json.tokenMaterialization.env } }
+  }
+  return json
+}
+
 const str = (desc) => ({ type: 'string', description: desc })
 const num = (desc) => ({ type: 'number', description: desc })
 const bool = (desc) => ({ type: 'boolean', description: desc })
+
+
+/* ── Issue #31：git 写回（tko_ 换一次性本仓券 → GIT_ASKPASS → push → PR） ── */
+
+const ASKPASS_DIR = '.grape'
+const ASKPASS_POSIX = 'git-askpass.sh'
+const ASKPASS_WIN = 'git-askpass.cmd'
+const REPO_SEG_RE = /^[A-Za-z0-9._-]+$/
+const CODING_EVIDENCE_LABELS = { branch: 'branch', commit: 'commit sha', pr: 'PR 编号/链接' }
+
+/**
+ * 本进程内写出的 askpass（session_id → 绝对路径）：finish/abort 只清理自己写过的文件，
+ * 不凭 session_id 猜测/遍历其它工作区的同名文件（防止误删）。
+ */
+const ASKPASS_REGISTRY = new Map()
+
+const safeRealpath = (p) => {
+  try { return realpathSync(p) } catch { return resolve(String(p ?? '')) }
+}
+
+/** 本机越界判定：先 realpath（解析符号链接）再走与字符串级同一套 `isPathInside` 归一 */
+function insideRoot(root, target) {
+  return isPathInside(safeRealpath(root), safeRealpath(target))
+}
+
+/**
+ * 换券会话根（本机视角）与越界边界，Issue #37 QA 整改后的单一入口。
+ * - 会话 `cwd_hint` 在本机存在 → 它就是可信会话根（boundary='hint'），workspace 必须在其内；
+ * - `cwd_hint` 本机不存在（本地接管）→ 显式 workspace 即会话根（boundary='workspace'），
+ *   **没有云端目录可作越界边界**，降级为“仅校验 workspace 是目录”，并在 note 明确披露；
+ * - 两者都缺 → `fallback`（deps.workspaceRoot / process.cwd()）兜底。
+ * @returns {{root: string, boundary: 'hint'|'workspace'|'fallback', note: string}}
+ */
+function resolveCredentialSessionRoot({ workspace, hint, fallback } = {}) {
+  const hintPath = normalizeWorkspacePath(hint)
+  const wsPath = normalizeWorkspacePath(workspace)
+  if (hintPath && existsSync(hintPath)) {
+    return { root: safeRealpath(hintPath), boundary: 'hint', note: '' }
+  }
+  if (wsPath) {
+    // 允许路径尚不存在（接管会递归创建），但已存在时必须是目录——防止把 askpass 写进同名文件
+    if (existsSync(wsPath) && !statSync(wsPath).isDirectory()) {
+      throw new GrapeApiError(`拒绝换券：workspace（${wsPath}）已存在但不是目录`, {
+        status: 400,
+        hint: 'workspace 必须是目录（或尚不存在的路径）；本次未写入任何文件。',
+      })
+    }
+    const root = safeRealpath(wsPath)
+    const degraded = '此场景没有云端工作区可作越界边界（仅校验 workspace 是目录），请只传本机可信工作区。'
+    return {
+      root,
+      boundary: 'workspace',
+      note: hintPath
+        ? `云端 cwd_hint（${hintPath}）在本机不存在，已用显式 workspace（${root}）作会话根；${degraded}`
+        : `无 cwd_hint，已用显式 workspace（${root}）作会话根；${degraded}`,
+    }
+  }
+  const fb = normalizeWorkspacePath(fallback) || safeRealpath(process.cwd())
+  return { root: safeRealpath(fb), boundary: 'fallback', note: '' }
+}
+
+const isDotSeg = (v) => {
+  const s = String(v ?? '')
+  return s === '.' || s === '..'
+}
+
+function assertRepoSeg(owner, repo) {
+  const bad = (v) => !REPO_SEG_RE.test(String(v ?? '')) || isDotSeg(v)
+  if (bad(owner) || bad(repo)) {
+    throw new GrapeApiError(`非法仓库标识：${owner}/${repo}`, {
+      status: 400,
+      hint: 'owner/repo 只允许字母数字与 ._-，且不得为 . / ..（拒绝路径注入）；非本仓请求一律拒绝且不落盘。',
+    })
+  }
+}
+
+/** 接管会话的仓库绑定：repo_key（gitcode:o/r）> repo_full_name/repository > owner+repo */
+function sessionRepoOf(session) {
+  const s = session?.session || session || {}
+  const rk = String(s.repo_key ?? s.repoKey ?? '').trim()
+  if (rk.includes('/')) {
+    const [o, r] = rk.split(':').pop().split('/')
+    if (o && r) return { owner: o, repo: r }
+  }
+  const full = String(s.repo_full_name ?? s.full_name ?? s.repository ?? '').trim()
+  if (full.includes('/')) {
+    const [o, r] = full.split('/')
+    if (o && r) return { owner: o, repo: r }
+  }
+  return { owner: String(s.owner ?? '').trim(), repo: String(s.repo ?? '').trim() }
+}
+
+/** 接管会话工作区：bundle.workspace.cwd_hint > workspace（对象/字符串）> cwd_hint */
+function sessionWorkspaceOf(session) {
+  const root = session?.session || session || {}
+  const ws = root.bundle?.workspace ?? root.workspace
+  if (typeof ws === 'string') return ws.trim()
+  return String(ws?.cwd_hint ?? ws?.cwd ?? root.cwd_hint ?? root.cwd ?? '').trim()
+}
+
+/** 凭据到期 epoch：显式 expires_at 优先；否则 now + expires_in（平台实测只给 expires_in="600"） */
+function credentialExpiry(cred, now) {
+  const at = Number(cred?.expires_at ?? cred?.expiresAt ?? 0)
+  if (Number.isFinite(at) && at > 0) return at
+  const ttl = Number(cred?.expires_in ?? cred?.expiresIn ?? 0)
+  if (Number.isFinite(ttl) && ttl > 0) return now + ttl
+  return 0
+}
+
+const shSingleQuote = (v) => `'${String(v).replace(/'/g, `'\\''`)}'`
+
+/**
+ * POSIX askpass：git 以 `<prompt>` 作为 $1 调用；先自检到期 epoch，
+ * 过期 → stderr 提示「重新换券」并 exit 1（不存在 native git / CLI 静默回退分支）。
+ */
+function askpassPosix({ username, password, expiresAt }) {
+  return [
+    '#!/bin/sh',
+    '# grape-kit 一次性 git askpass（Issue #31）——请勿提交/外传',
+    `GRAPE_ASKPASS_EXPIRES=${Number(expiresAt)}`,
+    `GRAPE_ASKPASS_USERNAME=${shSingleQuote(username)}`,
+    `GRAPE_ASKPASS_PASSWORD=${shSingleQuote(password)}`,
+    'NOW=$(date +%s 2>/dev/null || echo 0)',
+    'if [ "$NOW" -ge "$GRAPE_ASKPASS_EXPIRES" ]; then',
+    '  echo "[grape] git 凭据已过期（epoch ${GRAPE_ASKPASS_EXPIRES}），请重新换券：再次调用 grape_git_credential 换新券后重试；本脚本不静默回退本机 git/CLI 凭据。" >&2',
+    '  exit 1',
+    'fi',
+    'case "$1" in',
+    '  *[Uu]sername*) printf "%s\\n" "$GRAPE_ASKPASS_USERNAME" ;;',
+    '  *) printf "%s\\n" "$GRAPE_ASKPASS_PASSWORD" ;;',
+    'esac',
+    'exit 0',
+    '',
+  ].join('\n')
+}
+
+/**
+ * Windows askpass（.cmd）：epoch 由 PowerShell 取。
+ * 口令/用户名已在 run() 中拒绝 cmd 元字符，这里统一用 `set "VAR=..."` 包裹，避免 `%`/`&`/`^` 破坏脚本；
+ * 取时间失败或非数字时**立即非零退出**（否则 `if %NOW% GEQ ...` 语法失败后会继续执行并回显口令）。
+ */
+function askpassCmd({ username, password, expiresAt }) {
+  return [
+    '@echo off',
+    'rem grape-kit one-shot git askpass (Issue #31) - do not commit/share',
+    `set "GRAPE_ASKPASS_EXPIRES=${Number(expiresAt)}"`,
+    `set "GRAPE_ASKPASS_USERNAME=${username}"`,
+    `set "GRAPE_ASKPASS_PASSWORD=${password}"`,
+    'set "NOW="',
+    'for /f "usebackq delims=" %%e in (`powershell -NoProfile -Command "[int][double]::Parse((Get-Date -UFormat %%s))"`) do set "NOW=%%e"',
+    'if not defined NOW goto expired_guard',
+    'echo %NOW%|findstr /r "^[0-9][0-9]*$" >nul',
+    'if errorlevel 1 goto expired_guard',
+    'if %NOW% GEQ %GRAPE_ASKPASS_EXPIRES% goto expired',
+    'echo %1 | findstr /i "sername" >nul',
+    'if errorlevel 1 (echo %GRAPE_ASKPASS_PASSWORD%) else (echo %GRAPE_ASKPASS_USERNAME%)',
+    'exit /b 0',
+    ':expired',
+    'echo [grape] git 凭据已过期，请重新换券：再次调用 grape_git_credential 换新券后重试；不静默回退。 1>&2',
+    'exit /b 1',
+    ':expired_guard',
+    'echo [grape] 无法获取有效系统时间（防凭据泄露已终止），请重新换券后重试。 1>&2',
+    'exit /b 1',
+    '',
+  ].join('\r\n')
+}
+
+const CMD_UNSAFE_RE = /["%&^|<>()!`]/
+
+/**
+ * git 仓库内把 `/.grape/` 写进 `.git/info/exclude`，并用 `git check-ignore --no-index` 复核。
+ * 非 git 工作区（无提交风险）跳过；是 git 仓库但无法确认已排除 → 拒绝写盘（600s 券不得进远端历史）。
+ * worktree 中 `.git` 是文件，用 `git rev-parse --git-path info/exclude` 定位真实 exclude 文件。
+ */
+function ensureGrapeIgnored(ws) {
+  const dotGit = join(ws, '.git')
+  if (!existsSync(dotGit)) return { is_git: false, excluded: false }
+  let rel = join('.git', 'info', 'exclude')
+  try {
+    rel = execFileSync('git', ['rev-parse', '--git-path', 'info/exclude'], { cwd: ws, encoding: 'utf8' }).trim() || rel
+  } catch { /* 保持默认 .git/info/exclude */ }
+  const excludePath = resolve(ws, rel)
+  try {
+    const cur = existsSync(excludePath) ? readFileSync(excludePath, 'utf8') : ''
+    const hasRule = cur.split(/\r?\n/).some((line) => /^\s*\/?\.grape\/?\s*$/.test(line))
+    if (!hasRule) {
+      mkdirSync(dirname(excludePath), { recursive: true })
+      const sep0 = cur && !cur.endsWith('\n') ? '\n' : ''
+      writeFileSync(excludePath, `${cur}${sep0}/.grape/\n`)
+    }
+    execFileSync('git', ['check-ignore', '--no-index', '-q', join(ASKPASS_DIR, ASKPASS_POSIX)], { cwd: ws })
+  } catch (e) {
+    throw new GrapeApiError('拒绝写入 askpass：无法确认 .grape/ 已被 git 排除（600s 券可能被提交进远端历史）', {
+      status: 400,
+      hint: `写入 .git/info/exclude 的 /.grape/ 规则后 check-ignore 复核未通过（${e?.message || e}）。请先修复工作区 git exclude（可手动添加 /.grape/）后重新换券；本次未写入任何凭据文件。`,
+    })
+  }
+  return { is_git: true, excluded: true, exclude_path: excludePath }
+}
+
+function askpassFiles(ws) {
+  return [join(ws, ASKPASS_DIR, ASKPASS_POSIX), join(ws, ASKPASS_DIR, ASKPASS_WIN)]
+}
+
+/** askpass 所在目录（空则移除；非空/被占用不动，不影响清理结果） */
+function pruneAskpassDir(file) {
+  const dir = dirname(file)
+  try {
+    if (existsSync(dir) && readdirSync(dir).length === 0) rmdirSync(dir)
+  } catch { /* 目录非空/被占用：保留 */ }
+}
+
+/** 删除指定工作区的 askpass（幂等）；只碰本工具的两份固定文件名，目录空则一并移除 */
+function removeAskpass(ws) {
+  const removed = []
+  for (const f of askpassFiles(ws)) {
+    if (existsSync(f)) { rmSync(f, { force: true }); removed.push(f) }
+  }
+  for (const f of removed) pruneAskpassDir(f)
+  return removed
+}
+
+/**
+ * finish/abort 清理：优先清理本进程为 session 写出的路径（registry），再按显式 workspace 入参清理。
+ * 二者都没有时不猜测路径——避免误删其它工作区里的同名文件。
+ */
+function cleanupAskpassFor(sessionId, workspace) {
+  const removed = new Set()
+  const key = String(sessionId ?? '')
+  const reg = ASKPASS_REGISTRY.get(key)
+  if (reg) {
+    if (existsSync(reg)) { rmSync(reg, { force: true }); removed.add(reg); pruneAskpassDir(reg) }
+    ASKPASS_REGISTRY.delete(key)
+  }
+  const ws = String(workspace ?? '').trim()
+  if (ws) for (const f of removeAskpass(safeRealpath(ws))) removed.add(f)
+  return [...removed]
+}
+
+/** coding 交回三件套（branch / commit / PR）：finish 的产物校验入参 */
+function codingEvidence(a = {}) {
+  return {
+    branch: String(a.branch ?? '').trim(),
+    commit: String(a.commit ?? '').trim(),
+    pr: String(a.pr_number ?? a.pr ?? '').trim(),
+  }
+}
+
+const missingCodingEvidence = (ev) => Object.entries(CODING_EVIDENCE_LABELS)
+  .filter(([k]) => !ev[k])
+  .map(([, label]) => label)
 
 const WARNING_HINTS = {
   remote_may_still_run: '远程分支可能已被云端 worker 推送并开过 MR：先查远端分支与 issue/MR，避免破坏性强推（分支/MR 冲突必须先裁决）。',
@@ -59,14 +491,130 @@ const WARNING_HINTS = {
 }
 const warningHint = (w) => WARNING_HINTS[String(w).split(':')[0].trim()] || ''
 
+/* ── Issue #19 / #30：交回后按场景链确保下一节点被派发（「链不断」不能只在描述里） ── */
+
+/**
+ * 多技能 fail-closed 的渲染（Issue #32）：首行必须是稳定错误码，随后完整披露
+ * required 技能、服务端版本/能力来源/握手时间与三条升级指引——判据可追溯到本次握手。
+ */
+function renderCapabilityRefusal(json) {
+  const lines = [
+    `**接管已被拒绝：${json.code}**`,
+    '',
+    String(json.message || ''),
+    '',
+    `- 服务端版本: ${json.service_version || '未知'}`,
+    `- 已声明能力: ${(json.supported_capabilities || []).join(', ') || '（无）'}`,
+    `- 能力来源: ${json.capabilities_source || 'unknown'}`,
+    `- 握手时间: ${json.handshake_at || '未知'}`,
+    `- 要求技能（${json.required_count ?? 0}）: ${(json.required_skills || []).join(', ') || '（无）'}`,
+  ]
+  const remediation = Array.isArray(json.remediation) ? json.remediation : []
+  if (remediation.length) {
+    lines.push('', '**升级指引**', '')
+    for (const r of remediation) lines.push(`- ${r}`)
+  }
+  if (json.retryable) lines.push('', '_本次握手未取得服务端能力（retryable=true）：稍后重试，或检查 /api/health 可达性。_')
+  return lines.join('\n')
+}
+
 /* ── Issue #19：交回后按场景链确保下一节点被派发（「链不断」不能只在描述里） ── */
 
 /**
- * 客户端兜底派发的范围：**仅** Spec 指定的 coding→qa。
- * vod→issue / issue→coding / qa→sre 的派发行为属其它节点，Spec「Out of Scope」明确排除——
- * 这里不留宽：场景链外扩会让 qa 交回自动派发 sre，越界且副作用不可撤回。
+ * 场景链缺省值：平台未在交回结果/会话里携带节点链时的兜底顺序。
+ * #30 起客户端兜底不再硬编码 coding→qa，而是按**场景链 next** 推导（自定义链
+ * coding→review→sre 同样可派发），未知节点名仍不改写、落 pending。
  */
-const DISPATCH_SCOPE = { coding: 'qa' }
+const DEFAULT_SCENE_CHAIN = ['vod', 'issue', 'coding', 'qa', 'sre']
+const DEPLOYMENT_NODES = new Set(['sre', 'deploy'])
+
+const normalizeNodeName = (v) => String(v ?? '').trim().toLowerCase()
+
+/** 场景节点既可能是字符串，也可能是 `{tag|agent|skill|name|type}` 对象 */
+function nodeNamesOf(list) {
+  if (!Array.isArray(list)) return []
+  return list
+    .map((n) => (typeof n === 'string' ? n : (n?.tag ?? n?.agent ?? n?.skill ?? n?.name ?? n?.type ?? '')))
+    .map(normalizeNodeName)
+    .filter(Boolean)
+}
+
+/**
+ * 取场景链：优先交回结果/会话携带的场景节点，缺省回落内置链。
+ * 只认明确的场景字段，不猜测任意数组，避免把无关列表误当节点链。
+ */
+const sceneNodeName = (n) => normalizeNodeName(n?.tag ?? n?.id ?? n?.agent ?? n?.skill ?? n?.name ?? n?.type)
+
+async function resolveSceneChain(json = {}, args = {}, apiMod = api) {
+  const explicit = sceneChainOf(json)
+  if (explicit.length) return { chain: explicit, nextMap: null, source: 'response' }
+  const sess = json.session || {}
+  let sceneId = String(json.scene_id ?? sess.scene_id ?? args.scene_id ?? process.env.GRAPE_SCENE_ID ?? '').trim()
+  // scene_id 缺失时按会话所属仓库回查仓库场景（唯一或唯一 custom-* 场景），补出可查的 scene_id；
+  // 查不到不猜默认链，落 pending 待人工裁决。
+  if (!sceneId && typeof apiMod?.repoScenes === 'function') {
+    const t0 = resolveDispatchTarget(json, args)
+    if (t0.owner && t0.repo && t0.issue_number) {
+      try {
+        const rows = await apiMod.repoScenes(t0.owner, t0.repo)
+        const list = Array.isArray(rows) ? rows : (rows?.scenes || rows?.items || [])
+        const sceneRow = list.length === 1 ? list[0] : list.find((r) => String(r?.id ?? r?.scene_id ?? '').startsWith('custom-'))
+        sceneId = String(sceneRow?.id ?? sceneRow?.scene_id ?? '').trim()
+      } catch { /* 仓库场景回查失败：不猜链 */ }
+    }
+  }
+  if (!sceneId || typeof apiMod.scenesDetail !== 'function') {
+    return { chain: [], nextMap: null, source: '' }
+  }
+  try {
+    const detail = await apiMod.scenesDetail(sceneId)
+    const nodes = Array.isArray(detail?.nodes) ? detail.nodes : []
+    const chain = nodes.map(sceneNodeName).filter(Boolean)
+    if (!chain.length) return { chain: [], nextMap: null, source: 'scene_empty' }
+    const nextMap = {}
+    for (const n of nodes) {
+      const name = sceneNodeName(n)
+      if (name) nextMap[name] = normalizeNodeName(n?.next)
+    }
+    return { chain, nextMap, source: 'scene' }
+  } catch {
+    return { chain: [], nextMap: null, source: 'scene_failed' }
+  }
+}
+
+function nextNodeInChain(chain, current, nextMap) {
+  const cur = normalizeNodeName(current)
+  if (!cur) return { agent: '', tail: false, notInChain: false }
+  if (nextMap) {
+    if (!(cur in nextMap)) return { agent: '', tail: false, notInChain: true }
+    const nx = normalizeNodeName(nextMap[cur])
+    if (!nx || nx === 'done' || nx === 'end') return { agent: '', tail: true, notInChain: false }
+    return { agent: nx, tail: false, notInChain: false }
+  }
+  const at = chain.indexOf(cur)
+  if (at < 0) return { agent: '', tail: false, notInChain: true }
+  return { agent: chain[at + 1] || '', tail: at === chain.length - 1, notInChain: false }
+}
+
+function sceneChainOf(json = {}) {
+  const sess = json.session || {}
+  const candidates = [
+    json.scene_agents, json.scene_chain, json.scene?.agents, json.scene?.nodes,
+    json.pipeline?.agents, json.pipeline?.nodes,
+    sess.scene_agents, sess.scene_chain, sess.scene?.agents, sess.scene?.nodes,
+  ]
+  for (const c of candidates) {
+    const names = nodeNamesOf(c)
+    if (names.length) return names
+  }
+  return []
+}
+
+/** 场景链里 `current` 的下一节点；不在链中则返回空（不臆造） */
+function nextInSceneChain(chain, current) {
+  const at = chain.indexOf(normalizeNodeName(current))
+  return at < 0 ? '' : (chain[at + 1] || '')
+}
 
 /**
  * 交回结果里会阻塞「立即派发」的警告**稳定码**（取 `code:` 前缀精确匹配）。
@@ -88,6 +636,48 @@ const asAgentType = (v) => {
  * 否则同一字段两处取值会得出「判据说未派发、渲染说已派发」的互斥结论。
  */
 const seqOf = (json, key) => Number(json?.session?.[key] ?? json?.[key]) || 0
+
+/**
+ * #30「下一节点已派发」的唯一权威判据：`handoff.seq>0` 或 `handoff.reason=already_dispatched`。
+ * 平台 finish 不回填 `next_seq`（实测恒 0），故 `next_seq` 降级为辅助展示信号，**不单独构成已派发证据**。
+ * finish 判据与 takeover_status 渲染必须共用本函数，禁止两套取值顺序。
+ */
+function dispatchEvidenceOf(json = {}) {
+  const sess = json.session || {}
+  const ho = [json.handoff, sess.handoff].find((v) => v && typeof v === 'object') || {}
+  const seq = Number(ho.seq ?? ho.event_seq ?? ho.handoff_seq) || 0
+  const rawReason = ho.reason ?? ho.status ?? json.handoff_reason ?? sess.handoff_reason
+    ?? (typeof json.handoff === 'string' ? json.handoff : '')
+    ?? (typeof sess.handoff === 'string' ? sess.handoff : '')
+  const reason = normalizeNodeName(rawReason)
+  return { seq, reason, dispatched: seq > 0 || reason === 'already_dispatched' }
+}
+
+/** issue 事件里是否已有下一节点的 `a2a_event`：命中返回事件 seq，否则 0 */
+function eventsTruncated(events) {
+  if (!events || typeof events !== 'object' || Array.isArray(events)) return false
+  const rows = events.events || events.items || []
+  const total = Number(events.total)
+  return Number.isFinite(total) && total > (Array.isArray(rows) ? rows.length : 0)
+}
+
+function nextNodeEventSeq(events, agent, sinceSeq = 0) {
+  const rows = Array.isArray(events) ? events : (events?.events || events?.items || [])
+  const target = normalizeNodeName(agent)
+  const floor = Number(sinceSeq) || 0
+  if (!target || !Array.isArray(rows) || floor <= 0) return 0
+  let hit = 0
+  for (const e of rows) {
+    const type = normalizeNodeName(e?.event_type ?? e?.type)
+    const node = normalizeNodeName(e?.agent_type ?? e?.agent)
+    const status = normalizeNodeName(e?.status)
+    if (type !== 'a2a_event' || node !== target || status === 'failed') continue
+    const seq = Number(e?.seq) || 0
+    if (seq < floor) continue
+    if (seq > hit) hit = seq
+  }
+  return hit
+}
 
 /**
  * issue 展示口径：`issue_number` 是单号，`issue_id` 是平台内部主键（#19 实测 18808）——
@@ -143,20 +733,27 @@ function resultJsonOf(json = {}) {
  * 场景链下一节点——否则平台的决定被客户端顶掉，读者还以为是平台派的。
  * `next_step` 的散文（如「qa：请复查 PR #10」）不算平台给了节点名，仍按场景链兜底（S6）。
  */
-function resolveNextTarget(json = {}) {
+function resolveNextTarget(json = {}, chain = [], nextMap = null) {
   const sess = json.session || {}
   const rj = resultJsonOf(json)
+  const knownNode = (v) => {
+    const n = normalizeNodeName(v)
+    return n && (AGENT_TYPES.includes(n) || chain.includes(n)) ? n : ''
+  }
   const declared = [json.next_agent, sess.next_agent, rj.next_agent]
     .map((v) => String(v ?? '').trim())
     .find(Boolean)
   if (declared !== undefined) {
-    const agent = asAgentType(declared)
-    return agent ? { agent, unknown: '' } : { agent: '', unknown: declared }
+    const agent = knownNode(declared)
+    return agent
+      ? { agent, unknown: '', derived: false, tail: false, notInChain: false }
+      : { agent: '', unknown: declared, derived: false, tail: false, notInChain: false }
   }
-  const stepAgent = asAgentType(rj.next_step)
-  if (stepAgent) return { agent: stepAgent, unknown: '' }
-  const current = asAgentType(sess.agent_type) || asAgentType(json.agent_type)
-  return { agent: DISPATCH_SCOPE[current] || '', unknown: '' }
+  const stepAgent = knownNode(rj.next_step)
+  if (stepAgent) return { agent: stepAgent, unknown: '', derived: false, tail: false, notInChain: false }
+  const current = normalizeNodeName(sess.agent_type) || normalizeNodeName(json.agent_type)
+  const next = nextNodeInChain(chain, current, nextMap)
+  return { agent: next.agent, unknown: '', derived: true, tail: next.tail, notInChain: next.notInChain }
 }
 
 /**
@@ -227,27 +824,28 @@ function dispatchContext(json, nextAgent) {
  * （两字段合并会把「事件已写、派发未发生」误判成已派发）。
  */
 async function ensureNextNodeDispatched(json, args = {}, apiMod = api) {
-  let base = json && typeof json === 'object' ? json : { raw: json }
-  let sess = base.session || {}
-  const { agent: nextAgent, unknown: unknownNextAgent } = resolveNextTarget(base)
-  let current = asAgentType(sess.agent_type) || asAgentType(base.agent_type)
-  const nextSeq = seqOf(base, 'next_seq')
-  const handoffSeq = seqOf(base, 'handoff_seq')
+  const base = json && typeof json === 'object' ? json : { raw: json }
+  const sess = base.session || {}
+  const scene = await resolveSceneChain(base, args, apiMod)
+  const chain = scene.chain
+  const { agent: nextAgent, unknown: unknownNextAgent, derived, tail, notInChain } = resolveNextTarget(base, chain, scene.nextMap)
+  const chainLabel = chain.length ? chain.join('→') : '未知（场景接口未返回节点链）'
+  const evidence = dispatchEvidenceOf(base)
+  const roundFloor = seqOf(base, 'handoff_seq')
   let target = resolveDispatchTarget(base, args)
-  // 交回响应常常不带仓库/issue 标识（实测 shape：next_agent + handoff_seq，无 repo_key），
-  // 于是兜底派发误判「缺少仓库/issue 标识」→ 假警报 pending_dispatch（测试报告 P6）。
-  // 会话记录里 repo_key/issue_number 是权威的：缺标识时回读一次会话再解析，不靠猜测。
-  const sid = String(base.session?.id || base.session_id || args.session_id || '').trim()
-  if ((!target.owner || !target.repo || !target.issue_number) && sid && typeof apiMod?.takeoverGet === 'function') {
-    try {
-      const fresh = await apiMod.takeoverGet(sid)
-      const s = fresh?.session || fresh || {}
-      base = { ...base, session: { ...sess, ...s } }
-      sess = base.session
-      // 会话记录是活跃节点的权威来源：回读后重算，避免交回响应缺 agent_type 时误判「兜底范围外」
-      current = asAgentType(sess.agent_type) || asAgentType(base.agent_type) || current
-    } catch { /* 读不到会话就保留原判：仍按 no_target 显式告警 */ }
-    target = resolveDispatchTarget(base, args)
+  // 交回响应常缺仓库/issue 标识（实测 shape：next_agent + handoff_seq）：
+  // 会话记录里 repo_key/issue_number 是权威来源，缺标识时回读一次会话再解析。
+  {
+    const sid = String(base.session?.id || base.session_id || args.session_id || '').trim()
+    if ((!target.owner || !target.repo || !target.issue_number) && sid && typeof apiMod?.takeoverGet === 'function') {
+      try {
+        const fresh = await apiMod.takeoverGet(sid)
+        const sn = fresh?.session || fresh || {}
+        base = { ...base, session: { ...base.session, ...sn } }
+        const refreshed = resolveDispatchTarget(base, args)
+        if (refreshed.owner && refreshed.repo && refreshed.issue_number) target = refreshed
+      } catch { /* 读不到会话就保留原判：仍按 no_target 显式告警 */ }
+    }
   }
   // 无法派发时一律落到「待派发」：显式告警；标记随交回结果返回，事后经会话记录可查（见 pending 注释）。
   // `cause` 只用于渲染分支（交回未成功 / 节点名不认识 / 派发未证实 的处置动作各不相同）。
@@ -270,45 +868,53 @@ async function ensureNextNodeDispatched(json, args = {}, apiMod = api) {
       cause,
     )
   }
-  if (nextSeq > 0) {
-    // next_seq 指向平台已写入的下一节点派发事件：重复派发会重跑下一节点，跳过
+  // #30 权威判据：handoff.seq>0 或 handoff.reason=already_dispatched 即平台已派发。
+  // next_seq 恒为 0，不能作为「未派发」证据；这里也不再据 next_seq 反推已派发。
+  if (evidence.dispatched) {
     return {
       ...base,
-      next_agent: nextAgent || base.next_agent || '',
-      next_seq: nextSeq,
-      dispatch: { status: 'already_dispatched', agent: nextAgent, seq: nextSeq, warnings: [] },
+      next_agent: nextAgent || unknownNextAgent || base.next_agent || '',
+      next_seq: evidence.seq,
+      dispatch: {
+        status: 'already_dispatched',
+        agent: nextAgent || unknownNextAgent || '',
+        seq: evidence.seq,
+        reason: evidence.reason,
+        warnings: [],
+      },
     }
   }
   if (unknownNextAgent) {
-    // 平台给了白名单外的节点名：不是「平台未给」，不得按场景链改写为 qa 顶掉平台决定
+    // 平台给了场景链/已知节点之外的节点名：不是「平台未给」，不得按场景链改写顶掉平台决定
     return {
       ...base,
       next_agent: unknownNextAgent,
       next_seq: 0,
-      pending_dispatch: { agent: unknownNextAgent, ...target, reason: `平台指定的下一节点「${unknownNextAgent}」不在已知节点内，未按场景链改写` },
+      pending_dispatch: { agent: unknownNextAgent, ...target, reason: `平台指定的下一节点「${unknownNextAgent}」不在场景链（${chainLabel}）内，未按场景链改写` },
       dispatch: {
         status: 'pending', agent: unknownNextAgent, seq: 0, cause: 'unknown_next_agent',
-        warnings: [`next_node_pending_dispatch: 平台指定的下一节点「${unknownNextAgent}」不在已知节点（${AGENT_TYPES.join('/')}）内，未按场景链改写、未派发，需人工裁决`],
+        warnings: [`next_node_pending_dispatch: 平台指定的下一节点「${unknownNextAgent}」不在场景链（${chainLabel}）内，未按场景链改写、未派发，需人工裁决`],
       },
     }
   }
   if (!nextAgent) {
-    // 场景链尾（如 sre）或平台未指定下一节点：不是故障，无需派发
-    return { ...base, next_agent: '', next_seq: 0, dispatch: { status: 'no_next_node', agent: '', seq: 0, warnings: [] } }
-  }
-  if (DISPATCH_SCOPE[current] !== nextAgent) {
-    // 兜底范围外（vod/issue/qa 等节点）：不改其它节点派发行为，只如实披露
-    return {
-      ...base,
-      next_agent: nextAgent,
-      next_seq: 0,
-      dispatch: { status: 'out_of_scope', agent: nextAgent, seq: 0, warnings: [] },
+    if (tail) {
+      // 场景链尾（node.next=done/空）：正常收尾，无需派发
+      return { ...base, next_agent: '', next_seq: 0, dispatch: { status: 'no_next_node', agent: '', seq: 0, warnings: [] } }
     }
+    // 平台未指定且场景链不可用/当前节点不在链内：不猜默认链，落 pending 待人工确认
+    const why = notInChain
+      ? `当前节点「${normalizeNodeName(sess.agent_type) || normalizeNodeName(base.agent_type) || '未知'}」不在场景链（${chainLabel}）内`
+      : `场景链未知（${chainLabel}），无法按节点 next 推导下一节点`
+    return pending(`next_node_pending_dispatch: ${why}，未猜测默认链、未派发；请核实场景链后手动 grape_trigger_pipeline 补发`, 'no_scene_chain')
   }
-  // handoff_seq>0 而 next_seq=0：交回事件已写、派发未证实，按未派发处理并留痕
-  const unconfirmed = handoffSeq > 0
-    ? `handoff_seq=${handoffSeq} 仅为交回事件序号、未见派发指针 next_seq：按「交回已写、派发未证实」兜底补发`
-    : ''
+  // 部署类节点（sre/deploy）保留用户确认决策门：自动派发会触发不可撤回的部署/发布
+  if (DEPLOYMENT_NODES.has(nextAgent)) {
+    return pending(
+      `next_node_pending_dispatch: 下一节点 ${nextAgent} 属部署/发布类，需用户确认后再执行；确认后调用 grape_trigger_pipeline(agent=${nextAgent}) 派发`,
+      'confirmation_required',
+    )
+  }
   const platformWarnings = [base.warnings, sess.warnings]
     .flatMap((w) => (Array.isArray(w) ? w : (w ? [w] : [])))
   const blockers = platformWarnings.filter((w) => DISPATCH_BLOCKER_CODES.has(warningCode(w)))
@@ -322,21 +928,34 @@ async function ensureNextNodeDispatched(json, args = {}, apiMod = api) {
   if (!target.owner || !target.repo || !target.issue_number) {
     return pending(`next_node_pending_dispatch: 缺少仓库/issue 标识，无法派发 ${nextAgent}；可用 owner/repo/issue_number 入参重试`, 'no_target')
   }
-  // 派发前先看平台事实：finish 回执常常只给 next_agent+handoff_seq，而平台其实已派发
-  // （实测 #22908 qa 已 running）。查事件确认已派发就只报事实，不再客户端补发——
-  // 既消掉假警报（测试报告 P6），也避免同一节点被重复派发跑两遍。
-  const sinceSeq = handoffSeq || seqOf(base, 'seq')
-  const platformSeq = await findDispatchedSeq(apiMod, target, nextAgent, sinceSeq)
-  if (platformSeq) {
+  // 双判据缺失：以本轮交回事件序号为下界回读 issue 事件，确认本轮无下一节点 a2a_event 才补发。
+  // 回读失败/被截断时落 pending，不盲目补发。
+  if (typeof apiMod.issueEvents !== 'function') {
+    return pending(`next_node_pending_dispatch: 当前 api 模块缺少 issueEvents，无法回读事件确认 ${nextAgent} 是否已派发；先核实事件再补发`, 'readback_failed')
+  }
+  let existingSeq = 0
+  try {
+    const events = await apiMod.issueEvents(target.owner, target.repo, target.issue_number)
+    existingSeq = nextNodeEventSeq(events, nextAgent, roundFloor)
+    if (!existingSeq && eventsTruncated(events)) {
+      return pending(`next_node_pending_dispatch: 事件回读被分页截断（total>返回条数），无法确认本轮是否已派发 ${nextAgent}；先核实事件再补发`, 'readback_incomplete')
+    }
+  } catch (e) {
+    return pending(`next_node_pending_dispatch: 回读 issue 事件失败（${e?.message || e}），无法确认 ${nextAgent} 是否已派发；先核实事件再补发`, 'readback_failed')
+  }
+  if (existingSeq > 0) {
     return {
       ...base,
       next_agent: nextAgent,
-      next_seq: platformSeq,
-      dispatch: { status: 'already_dispatched', agent: nextAgent, seq: platformSeq, verified_by: 'issue_events', warnings: unconfirmed ? [unconfirmed] : [] },
+      next_seq: existingSeq,
+      dispatch: { status: 'already_dispatched', agent: nextAgent, seq: existingSeq, reason: 'event_exists', warnings: [] },
     }
   }
   try {
-    const r = await apiMod.triggerPipeline(target.owner, target.repo, target.issue_number, dispatchContext(base, nextAgent), nextAgent)
+    const ctx = dispatchContext(base, nextAgent)
+    const r = AGENT_TYPES.includes(nextAgent) || typeof apiMod.dispatchPipeline !== 'function'
+      ? await apiMod.triggerPipeline(target.owner, target.repo, target.issue_number, ctx, nextAgent)
+      : await apiMod.dispatchPipeline(target.owner, target.repo, target.issue_number, ctx, nextAgent)
     const seq = Number(r?.seq ?? r?.event_seq) || 0
     if (!seq) {
       // 补发响应缺事件 seq（stub/平台 200 形态 `{}`）：派发是否发生无证据，
@@ -347,7 +966,7 @@ async function ensureNextNodeDispatched(json, args = {}, apiMod = api) {
       ...base,
       next_agent: nextAgent,
       next_seq: seq,
-      dispatch: { status: 'dispatched', agent: nextAgent, seq, warnings: unconfirmed ? [unconfirmed] : [] },
+      dispatch: { status: 'dispatched', agent: nextAgent, seq, warnings: [] },
     }
   } catch (e) {
     return pending(`next_node_pending_dispatch: 自动派发 ${nextAgent} 失败（${e?.message || e}），需手动补发`, 'dispatch_failed')
@@ -358,20 +977,151 @@ async function ensureNextNodeDispatched(json, args = {}, apiMod = api) {
  * 审核类端点直调：apiRequest 是 src/api.mjs 的命名导出，必须直接调用
  * （曾误写成 api.apiRequest → 三个工具 native 必崩）。403 属凭据通道边界，
  * 补上可执行的修复动作，避免用户误以为权限缺失而反复重试。
+ *
+ * 「审核端点」与 `confirm-done` 的 token scope 相反，hint 必须按端点区分：
+ * 审核 = x-token-scope=session/tk_ 专属；confirm-done = x-token-scope=user_only。
+ * 共用一个 hint 会把用户推向错误凭据方向（QA 第 9 轮）。
  */
-async function reviewPost(path, body) {
+const REVIEW_TK_ONLY_HINT = '审核端点仅放行会话级 tk_ token；用户级 grape_ Key 会被 403 拒绝（属凭据通道边界，不是权限缺失）。请改用 Grape WebUI 审核，或由持有 tk_ 会话的宿主执行。'
+const CONFIRM_DONE_USER_ONLY_HINT = 'confirm-done 端点 x-token-scope=user_only：仅放行用户级 grape_ / Web JWT，会话级 tk_ 会被 403 拒绝（属凭据通道边界，不是权限缺失）。请改用用户级 grape_ 凭据（或 GRAPE_CLI_MODE=USER）后重试，或用 Grape WebUI 确认完成。'
+
+async function reviewPost(path, body, hint = REVIEW_TK_ONLY_HINT) {
   try {
     return await apiRequest('POST', path, { body })
   } catch (e) {
     if (e instanceof GrapeApiError && e.status === 403) {
-      throw new GrapeApiError(e.message, {
-        status: 403,
-        code: e.code,
-        hint: '审核端点仅放行会话级 tk_ token；用户级 grape_ Key 会被 403 拒绝（属凭据通道边界，不是权限缺失）。请改用 Grape WebUI 审核，或由持有 tk_ 会话的宿主执行。',
-      })
+      throw new GrapeApiError(e.message, { status: 403, code: e.code, hint })
     }
     throw e
   }
+}
+
+/**
+ * 契约端点（review-* / confirm-done）要求内部 issue_id，而不是 owner/repo/number。
+ * 直读 issue detail 解析真值：列表默认 per_page=20，待审 issue 不在首页时会被误判 404。
+ * 找不到或响应缺 id 时给可执行错误，不猜路径。
+ */
+async function resolveIssueId(owner, repo, number) {
+  const det = await api.issueDetail(owner, repo, number)
+  const id = det && (det.issue_id ?? det.id)
+  if (!id) throw new GrapeApiError(`#${number} 缺少内部 issue_id，无法调用契约端点`, { status: 502, hint: '回读 issue detail 确认服务端返回 issue_id；缺失属平台响应异常，不要改用旧路径。' })
+  return id
+}
+
+function invalidReviewArg(message, hint) {
+  return new GrapeApiError(message, { status: 400, hint })
+}
+
+/**
+ * Issue #53：takeover 端点的 required_auth 兜底——身份错配不抛裸 401/403，
+ * 而是返回可渲染结构（renderRequiredAuth）。其余错误照常上抛，不吞错。
+ */
+function requiredAuthOrThrow(e, endpoint) {
+  if (e instanceof GrapeApiError && e.code === 'required_auth') {
+    return { required_auth: { code: 'required_auth', endpoint, message: e.message, hint: e.hint || '' } }
+  }
+  throw e
+}
+
+/* ── Issue #53：QA 审核结论派生（只读；事件流 + review_point 两个事实源） ── */
+
+/** verdict 别名单源在 render.mjs（展示层也用它），此处只做只读引用，禁止再复制一份。 */
+const normalizeVerdict = R.normalizeVerdict
+
+/** 事件的结构化交回可能是对象、JSON 字符串或缺失（不猜，缺失即空对象） */
+function structuredOf(event) {
+  const raw = event?.structured_output ?? event?.structuredOutput ?? event?.result
+  if (raw === undefined || raw === null || raw === '') return {}
+  if (typeof raw === 'object' && !Array.isArray(raw)) return raw
+  try {
+    const parsed = JSON.parse(String(raw))
+    return parsed && typeof parsed === 'object' ? parsed : {}
+  } catch { return {} }
+}
+
+/** 决定事件类型判定：review_pass / reviewed / approved 等变体与 verdictOfEvent 共用同一口径 */
+function reviewTypeVerdict(type) {
+  const t = String(type ?? '').trim().toLowerCase()
+  if (!/^review[._-]/.test(t)) return ''
+  if (/(?:reject|fail)/.test(t)) return 'rejected'
+  if (/(?:pass|approve)/.test(t)) return 'passed'
+  return ''
+}
+
+/**
+ * 决定事件与结论的单一口径：结构化交回含 decision/verdict，或事件类型为 review_* 变体。
+ * a2a_event 派发/进行中（`A2A: → qa`）与仅有 status 字段的节点事件都不是审核决定——
+ * 即便 agent_type=qa 也不得纳入（入选用与取值必须同一判据，不留不可达分支）。
+ */
+function decideVerdict(event) {
+  const so = structuredOf(event)
+  const byField = normalizeVerdict(so.decision ?? so.verdict)
+  if (byField) return byField
+  return reviewTypeVerdict(event?.event_type ?? event?.type) || 'unknown'
+}
+
+/** 是否审核决定事件：直接复用 decideVerdict，避免「入选」与「取值」两套字段集漂移 */
+function isReviewDecisionEvent(event) {
+  return decideVerdict(event) !== 'unknown'
+}
+
+/**
+ * 读 QA 结论：`GET /api/issues/{o}/{r}/{n}/events`（含 structured_output）+
+ * `GET /api/issues/{o}/{r}/{n}`（review_point / pipeline.review_status）。
+ * 两个端点在只读场景下用 AUTH_ANY（用户级优先、缺失退会话级）——都是 GET，无写副作用。
+ */
+async function deriveReviewResult(owner, repo, number) {
+  const [detail, eventsPayload] = await Promise.all([
+    api.issueDetail(owner, repo, number, { auth: AUTH_ANY }),
+    api.issueEvents(owner, repo, number, { auth: AUTH_ANY }),
+  ])
+  const events = Array.isArray(eventsPayload) ? eventsPayload : (eventsPayload?.events || [])
+  const reviewEvents = events.filter(isReviewDecisionEvent)
+  const last = reviewEvents[reviewEvents.length - 1]
+  const so = last ? structuredOf(last) : {}
+  const reviewPoint = detail?.review_point ?? null
+  const reviewStatus = String(detail?.pipeline?.review_status ?? reviewPoint?.status ?? '')
+  // 只有决定事件才派生 verdict；review_status 仅作独立字段，不能把派发/进行中状态当结论。
+  const verdict = last ? decideVerdict(last) : 'unknown'
+  return {
+    issue_number: Number(number),
+    verdict,
+    review_status: reviewStatus,
+    review_point: reviewPoint,
+    seq: last?.seq ?? 0,
+    reviewer: last?.agent_type ?? '',
+    decided_at: String(last?.completed_at ?? last?.created_at ?? '').slice(0, 32),
+    reason: String(so.reason ?? so.comment ?? last?.summary ?? ''),
+    evidence: String(so.evidence ?? so.references ?? ''),
+    events: reviewEvents.slice(-10).map((e) => ({
+      seq: e.seq ?? '',
+      event_type: e.event_type ?? e.type ?? '',
+      agent_type: e.agent_type ?? e.agent ?? '',
+      status: e.status ?? '',
+      summary: String(e.summary ?? ''),
+    })),
+  }
+}
+
+/** review.decide 请求体单源：旧 comment 作为 evidence/reason 别名，字段与 _ReviewPassBody/_ReviewRejectBody 对齐。 */
+function reviewPassBody(a) {
+  const target = a.target ?? 'processing'
+  if (target !== 'processing') throw invalidReviewArg(`非法 target：${target}（通过仅允许 processing）`, '通过只能推进流水线；需求完成由人工调用 grape_confirm_done，传 done 会被服务端 400。')
+  const pr = a.pr_number
+  if (pr !== undefined && pr !== null && pr !== '' && (!Number.isInteger(Number(pr)) || Number(pr) < 0)) {
+    throw invalidReviewArg(`非法 pr_number：${pr}（需非负整数）`, '省略 pr_number 或传关联 PR 的正整数编号。')
+  }
+  return { target, evidence: String(a.evidence ?? a.comment ?? ''), pr_number: pr === undefined || pr === null || pr === '' ? 0 : Number(pr) }
+}
+
+function reviewRejectBody(a) {
+  const target = a.target ?? 'processing'
+  if (!['processing', 'awaiting_input'].includes(target)) {
+    throw invalidReviewArg(`非法 target：${target}（打回仅允许 processing / awaiting_input）`, '打回整改用 processing；转澄清等用户输入用 awaiting_input。')
+  }
+  const reason = String(a.reason ?? a.comment ?? '').trim()
+  if (!reason) throw invalidReviewArg('打回意见必填（reason 或 comment）', '说明未通过原因后再调用，便于平台按规则重派整改。')
+  return { target, reason }
 }
 
 /* ── 技能上传：本地预检 + ZIP 打包（对齐服务端 validate_skill 口径） ── */
@@ -643,6 +1393,26 @@ function serverRow(srv = {}) {
     v: `不可达 ${url}`,
     note: `${srv.error || ''}${srv.hint ? `（${srv.hint}）` : ''}${contract ? `；${contract}` : ''}`,
   }
+}
+
+/**
+ * Issue #39 QA 复审（H1）· 物化失败的「下一步」按失败类别分派——失败行的下一步必须可执行，
+ * 不再给笼统「可重试」。匹配顺序即优先级：凭据（401/403）＞ 临时性故障（重开接管即可重试）＞
+ * 平台下发格式（重试/改客户端无效）＞ 技能包内容。注意 403 必须先于格式类：引用形态 + 端点 403
+ * 的下一步是「换用户级凭据」，不是「找平台改格式」。
+ */
+function skillMaterializeNextStep(reason) {
+  const r = String(reason || '')
+  if (/\b40[13]\b/.test(r) || /凭据|Missing token/i.test(r)) {
+    return '技能下载端点 scope=user_only，接管凭据（tko_/tk_）不可用——在配置了用户级 grape_ 凭据（GRAPE_API_TOKEN 或 ~/.grape/config.json）的环境重开接管；或请服务端把该技能转 inline/zip_url 下发。'
+  }
+  if (/超时|abort|无法连接|HTTP 5\d\d|HTTP 404|网络/i.test(r)) {
+    return '临时性网络/超时类失败（短签 URL 也可能已过期）：确认网络与 GRAPE_BASE_URL 后重开接管——新接管会重新解析并取新短签 URL。'
+  }
+  if (/引用形态技能需服务端转|既无内容|无可解析标识|未返回可用的 zip|形态不可识别/.test(r)) {
+    return '平台下发格式问题：请服务端把该技能转 inline/zip_url 下发（或补 skill_id / 短签 zip_url）；改客户端、本地重试均无效。'
+  }
+  return '按失败原因修正技能包（命名/路径/正文），由平台重新下发后再接管；安全校验类失败（上跳/绝对路径/符号链接）不落任何文件。'
 }
 
 export const TOOLS = [
@@ -1107,39 +1877,79 @@ export const TOOLS = [
 
   {
     name: 'grape_review_pass',
-    description: '审核通过：对处于 pending_review 的 issue 点审通过（节点放行、流水线继续）。通道：/api/issues/{n}/review-pass 仅放行会话级 tk_ token，用户级 grape_ Key 会 403（请用 WebUI 或持有 tk_ 会话的宿主执行）。',
-    schema: { type: 'object', properties: { owner: str('仓库 owner'), repo: str('仓库名'), number: num('issue 编号'), comment: str('审批意见（可选）') }, required: ['owner', 'repo', 'number'] },
+    description:
+      '审核通过（服务端能力 review.decide）：issue 处于 pending_review、你已核对审核点时用；不要用它确认需求完成——done 只能由人工 grape_confirm_done，传 done 会被 400。'
+      + '端点：先按 owner/repo/number 解析内部 issue_id，再 POST /api/issues/{issue_id}/review-pass，请求体 target/evidence/pr_number（target 仅 processing）。'
+      + '回读判据：响应 changed/status/reason——changed=false 时按 reason（如 not_pending_review）先用 grape_get_pipeline_info 核对状态，再决定是否重试。'
+      + '通道：仅放行会话级 tk_ token，用户级 grape_ Key 会 403（改用 WebUI 或持有 tk_ 会话的宿主）。旧入参 comment 作为 evidence 别名保留。',
+    schema: {
+      type: 'object',
+      properties: {
+        owner: str('仓库 owner'), repo: str('仓库名'), number: num('issue 编号'),
+        target: { type: 'string', enum: ['processing'], default: 'processing', description: '通过后的目标状态：仅 processing（推进继续）；done 属人工 confirm-done，不受理' },
+        evidence: str('放行依据/证据（可选）'),
+        pr_number: num('关联 PR 编号（可选，非负整数）'),
+        comment: str('兼容旧调用的审批意见（可选，映射为 evidence）'),
+      },
+      required: ['owner', 'repo', 'number'],
+    },
     async native(a) {
-      return reviewPost(`/api/issues/${a.owner}/${a.repo}/${a.number}/review-pass`, { ...(a.comment ? { comment: a.comment } : {}) })
+      const body = reviewPassBody(a)
+      const id = await resolveIssueId(a.owner, a.repo, a.number)
+      return reviewPost(`/api/issues/${id}/review-pass`, body)
     },
     render(json) {
-      return json && typeof json === 'object' && !json.detail
-        ? `审核通过 ✓（#${json.issue_number ?? ''}）——流水线将放行继续`
-        : R.fallbackJson(json)
+      if (!json || typeof json !== 'object' || json.detail) return R.fallbackJson(json)
+      const status = json.status ?? json.issue_task_status ?? ''
+      if (json.changed === false) {
+        return `### ⚠️ 审核通过未生效\n\n- reason: \`${json.reason || 'unknown'}\` · 回读 status: \`${status || '—'}\`\n- 先用 \`grape_get_pipeline_info\` 核对 issue 是否仍在 pending_review，再决定重试。`
+      }
+      return `审核通过 ✓${status ? `（status: ${status}）` : ''}——流水线将放行继续`
     },
   },
   {
     name: 'grape_review_reject',
-    description: '审核打回：对 pending_review 的 issue 打回并附意见（打回后按平台规则重派整改）。通道：仅放行会话级 tk_ token，用户级 grape_ Key 会 403。⚠️ 用户决策层动作：打回前向用户确认。',
-    schema: { type: 'object', properties: { owner: str('仓库 owner'), repo: str('仓库名'), number: num('issue 编号'), comment: str('打回意见（必填，说明原因）') }, required: ['owner', 'repo', 'number', 'comment'] },
+    description:
+      '审核打回（服务端能力 review.decide）：issue 处于 pending_review、你判定未通过时用。⚠️ 用户决策层动作：打回前必须先向用户确认。'
+      + '端点：先解析内部 issue_id，再 POST /api/issues/{issue_id}/review-reject，请求体 target/reason（target=processing 打回整改，或 awaiting_input 转澄清；reason 必填）。'
+      + '回读判据：响应 changed/status/reason——changed=false 时按 reason 先用 grape_get_pipeline_info 核对状态。'
+      + '通道：仅放行会话级 tk_ token，用户级 grape_ Key 会 403。旧入参 comment 作为 reason 别名保留。',
+    schema: {
+      type: 'object',
+      properties: {
+        owner: str('仓库 owner'), repo: str('仓库名'), number: num('issue 编号'),
+        target: { type: 'string', enum: ['processing', 'awaiting_input'], default: 'processing', description: '打回目标：processing=重派整改，awaiting_input=转澄清等用户输入' },
+        reason: str('打回原因（必填；旧 comment 可作别名）'),
+        comment: str('兼容旧调用的打回意见（必填，映射为 reason）'),
+      },
+      required: ['owner', 'repo', 'number'],
+    },
     async native(a) {
-      return reviewPost(`/api/issues/${a.owner}/${a.repo}/${a.number}/review-reject`, { comment: a.comment })
+      const body = reviewRejectBody(a)
+      const id = await resolveIssueId(a.owner, a.repo, a.number)
+      return reviewPost(`/api/issues/${id}/review-reject`, body)
     },
     render(json) {
-      return json && typeof json === 'object' && !json.detail
-        ? `已打回（附意见）——流水线将按平台规则重派整改`
-        : R.fallbackJson(json)
+      if (!json || typeof json !== 'object' || json.detail) return R.fallbackJson(json)
+      const status = json.status ?? json.issue_task_status ?? ''
+      if (json.changed === false) {
+        return `### ⚠️ 打回未生效\n\n- reason: \`${json.reason || 'unknown'}\` · 回读 status: \`${status || '—'}\`\n- 先用 \`grape_get_pipeline_info\` 核对 issue 是否仍在 pending_review，再决定重试。`
+      }
+      return `已打回${status ? `（status: ${status}）` : ''}——流水线将按平台规则重派整改`
     },
   },
   {
     name: 'grape_confirm_done',
-    description: '确认完成（开发者确认通道）：issue 实际已完成但单据未落终态时，以开发者身份确认收尾（效果等同 WebUI 确认完成/CLI issues confirm done）。通道：confirm-done 仅放行会话级 tk_ token，用户级 grape_ Key 会 403。⚠️ 用户决策层动作：确认前向用户核实成果真实存在。',
+    description: '确认完成（开发者确认通道，⚠️ 必须先向用户确认）：仅当 issue 实际已完成（成果/PR/部署已核实存在）但单据未落终态时用；issue 未真正完成不要调用。'
+      + '端点：先解析内部 issue_id，再 POST /api/issues/{issue_id}/confirm-done，body confirmation；成功后 status=completed、stage=done（终态幂等）。'
+      + '入参语义：number 是仓库 issue number，工具会先 GET /api/issues/{owner}/{repo}/{number} 读服务端 issue_id 再发请求；直接走 CLI 时必须传 detail 返回的 issue_id，不能传 number。'
+      + '回读判据：接口成功不等于收尾——用 grape_get_issue_detail 复核 status=completed / stage=done。'
+      + '通道：confirm-done 端点 x-token-scope=user_only——仅放行用户级 grape_ / Web JWT，会话级 tk_ → 403。'
+      + '失败归因顺序：先查 number/issue_id 语义（CLI exit=1 + 中文「未找到 #N」多为传错 number），再判 HTTP 401（token 失效/未送达）或 403（通道边界：改用用户级 grape_ 凭据或设 GRAPE_CLI_MODE=USER 后重试）。',
     schema: { type: 'object', properties: { owner: str('仓库 owner'), repo: str('仓库名'), number: num('issue 编号'), confirmation: str('完成确认说明（必填）') }, required: ['owner', 'repo', 'number', 'confirmation'] },
     async native(a) {
-      const list = await api.listIssues(a.owner, a.repo)
-      const row = (list.issues || []).find((i) => Number(i.issue_number) === Number(a.number))
-      if (!row) throw new Error(`未找到 #${a.number}`)
-      return reviewPost(`/api/issues/${row.id}/confirm-done`, { confirmation: a.confirmation })
+      const id = await resolveIssueId(a.owner, a.repo, a.number)
+      return reviewPost(`/api/issues/${id}/confirm-done`, { confirmation: a.confirmation }, CONFIRM_DONE_USER_ONLY_HINT)
     },
     render(json) {
       return json && typeof json === 'object' && !json.detail
@@ -1300,8 +2110,13 @@ export const TOOLS = [
     async native(a) { return api.skillDetail(a.skill_id) },
     render(json) {
       if (json && typeof json === 'object') {
+        const title = `### ${json.name ?? json.skill_id ?? ''}\n\n`
         const body = String(json.content ?? json.skill_md ?? json.description ?? '')
-        return `### ${json.name ?? json.skill_id ?? ''}\n\n${body.slice(0, 3000)}`
+        const bytes = Buffer.byteLength(body, 'utf8')
+        // 常规体量全文直出；超 64KB 落盘 + 预览 + 显式标注（Issue #29：不得静默截断）
+        if (bytes <= SKILL_DETAIL_INLINE_LIMIT) return `${title}${body}`
+        const path = dumpSkillDetail(json.name ?? json.skill_id, body)
+        return `${title}${body.slice(0, SKILL_DETAIL_PREVIEW_CHARS)}\n\n> 已截断，全文在 ${path}（共 ${bytes} 字节）`
       }
       return R.fallbackJson(json)
     },
@@ -1534,7 +2349,16 @@ export const TOOLS = [
       '原子动作：云端任务让渡给本地、签发 tko_ 接管凭据（12h 可续 24h）、返回完整接管上下文与按 host_os 渲染的脚本。' +
       '之后本地继续该节点工作，用 grape_takeover_progress 回报进度，完成用 grape_takeover_finish 携结构化产物交回，' +
       '或用 grape_takeover_abort 让渡回流水线（当前节点重新派发，链不断）。' +
-      '⚠️ push 能力边界：tko_ 仅 repo_session 能力，**不含 git 凭据注入**；洁净机器的回推路径见返回体。' +
+      '⚠️ push 能力边界：tko_ 仅 repo_session 能力，**不含 git 凭据注入**；洁净机器用 `grape_git_credential` 以 tko_ 换一次性本仓券（600s → GIT_ASKPASS 0700）后 push，PR 用 `grape_create_pull`。' +
+      `接管同时把平台下发的 bundle.assets.skill 物化到本地工作区 <cwd>/${SKILL_ROOT_DIRNAME}/<skill>/（SKILL.md + references/），渲染给出落盘路径；旧平台未下发技能包时显式提示未物化。` +
+      `bundle.assets.scripts 物化到 <cwd>/${SCRIPTS_DIRNAME}/（目录 0700、普通脚本 0600、exec 脚本 0700）；` +
+      `bundle.env.GRAPE_SESSION_TOKEN 物化到 <cwd>/${TAKEOVER_TOKEN_FILENAME}（0600，JSON auth 文件）并把 \`GRAPE_AUTH_FILE\` 指向它（工作区内先写 .git/info/exclude 并 check-ignore 复核，凭据不进提交）。` +
+      `脚本/凭据物化失败只置 status:failed + reason 并告警，不作废已建立的接管会话；渲染不回显 token 明文。` +
+      '⚠️ 引用形态（Issue #39）：`files` 条目只持 `__obs_key__`（无 content/text/data/body）时，客户端先按资产内短签 URL / 契约端点 `GET /api/skills/by-id/{id}/download` 拉 zip 物化；拉不到即 `failed`，渲染行按失败类别给下一步。失败两类：端点 401/403 属凭据缺口——该端点 scope=user_only，接管凭据（tko_/tk_）不可用，换用户级 grape_ 凭据环境或让服务端转 inline/zip_url；其余（缺 skill_id/短签、条目缺正文、混合形态）属平台下发格式问题——找平台改下发，重试客户端无用。两路都解析不出即 `failed`，盘上零副作用，不再静默落 0 字节空文件。' +
+      '本地接管（服务端在别的机器/云端跑）时务必传 `workspace`=本机绝对路径：解析优先级 `workspace` > `bundle.workspace.cwd_hint` > `process.cwd()`，' +
+      '物化目录、脚本 `{{CWD}}`、`GRAPE_AUTH_FILE` 一律以解析出的本地路径为准；与 cwd_hint 不一致时渲染显式披露「云端路径在本机不存在，已改用本地路径」，不静默替换。' +
+
+      '⚠️ 能力依赖（Issue #32）：接管前握手 `GET /api/health` 的 version/capabilities；节点 required 技能数 > 1 且服务端未声明 `skills.multi` 时拒绝接管，返回稳定错误码 `E_CAP_UNSUPPORTED_MULTI_SKILL` 与升级指引（升级服务端/kit 或改为单技能节点）。`takeover_bundle.v2` 不隐含多技能支持，客户端唯一判据是 `skills.multi`。' +
       '⚠️ 需要平台支持 takeover API（404/无该工具能力时回退 grape_takeover_context + cancel 老路径）。',
     schema: {
       type: 'object',
@@ -1543,32 +2367,127 @@ export const TOOLS = [
         repo: str('repo'),
         number: num('issue 编号'),
         agent_type: str('要接管的节点（可选，默认当前运行节点，如 coding）'),
+        bundle: {
+          type: 'object',
+          description: '节点接管 bundle（可选）：用于接管前的多技能能力门槛预检，支持 skills[] / assets.skill / env.GRAPE_BOUND_SKILL',
+        },
+        skills: {
+          type: 'array',
+          description: '节点技能清单（可选）：[{name, required}] 或 ["skill-name"]；缺省时 best-effort 读取当前节点绑定技能',
+          items: {},
+        },
+        workspace: str('本地接管工作区（可选，本机绝对路径）：优先于 bundle.workspace.cwd_hint；技能物化、脚本 {{CWD}}、GRAPE_AUTH_FILE 均落此路径。服务端 cwd_hint 是本机不存在的云端路径时必传。'),
       },
       required: ['owner', 'repo', 'number'],
     },
-    async native(a) { return api.takeoverStart(a.owner, a.repo, a.number, a.agent_type) },
+    async native(a) {
+      const caps = await getServerCapabilities()
+      const supplied = a.bundle ?? (a.skills ? { skills: a.skills } : null)
+      let skills = normalizeSkills(supplied)
+      if (!supplied) {
+        // 预检入口：读当前任务绑定技能（只读，不是 takeover 请求）；失败降级为单技能保守处理。
+        try {
+          const ctx = await api.takeoverContext(a.owner, a.repo, a.number)
+          skills = normalizeSkills(ctx)
+        } catch {
+          skills = []
+        }
+      }
+      const gate = evaluateTakeoverGate(skills, caps)
+      if (!gate.allowed) return gate.payload
+      const r = await api.takeoverStart(a.owner, a.repo, a.number, a.agent_type)
+      const out = await attachTakeoverArtifacts(r && typeof r === 'object' ? r : { result: r }, { workspace: a.workspace, repo: `${a.owner}/${a.repo}` })
+      // 判据可追溯：render 需要 version + capabilities + source + handshake_at
+      return {
+        ...out,
+        client_capabilities: {
+          version: caps.version,
+          capabilities: caps.capabilities,
+          source: caps.source,
+          handshake_at: caps.handshake_at,
+          required_count: gate.required_count,
+          required_skills: gate.required_skills,
+          verdict: 'passed',
+        },
+      }
+    },
     render(json) {
       if (!json || typeof json !== 'object') return R.fallbackJson(json)
+      if (json.refused && json.code === 'E_CAP_UNSUPPORTED_MULTI_SKILL') return renderCapabilityRefusal(json)
       if (json.detail) return `接管发起失败：${typeof json.detail === 'string' ? json.detail : JSON.stringify(json.detail)}`
       const sid = json.takeover_id ?? json.session_id ?? json.id ?? ''
       const b = json.bundle || {}
       const env = b.env || {}
       const lines = ['### 接管会话已建立', '']
+      const cc = json.client_capabilities
+      if (cc && typeof cc === 'object') {
+        lines.push(`- capabilities: ${cc.version || '未知版本'} [${(cc.capabilities || []).join(', ') || '—'}]（来源 ${cc.source || 'unknown'}）| 判据：通过（required=${cc.required_count ?? 1}）`)
+      }
       lines.push(`- 会话: \`${sid}\`${json.reused ? '（复用已有会话）' : ''}`)
       if (env.GRAPE_SESSION_TOKEN) lines.push(`- 接管凭据: \`${String(env.GRAPE_SESSION_TOKEN).slice(0, 8)}…\`（完整值在 env.GRAPE_SESSION_TOKEN，12h TTL）`)
       if (b.task && b.task.id) lines.push(`- 让渡的云端任务: ${b.task.id}（已停止）`)
       if (json.token_expires_at) lines.push(`- 凭据到期 epoch: ${json.token_expires_at}`)
       const ws = b.workspace || {}
-      const cwd = String(ws.cwd_hint || process.cwd())
-      if (ws.cwd_hint) lines.push(`- 本地工作目录: ${ws.cwd_hint}`)
-      if (env.GRAPE_AUTH_FILE) lines.push(`- 凭据文件（路径占位符已渲染）: ${fillCwd(env.GRAPE_AUTH_FILE, cwd)}`)
+      const hint = String(ws.cwd_hint || '').trim()
+      // Issue #37：本地接管以解析后的本地 workspace 渲染 {{CWD}}；与云端 cwd_hint 不一致时显式披露
+      const cwd = String(json.workspace_effective || '').trim() || resolveLocalWorkspace({ bundle: b })
+      const mismatched = Boolean(hint) && normPathForCompare(hint) !== normPathForCompare(cwd)
+      if (mismatched) lines.push(`- 云端工作区路径（cwd_hint，本机可能不存在）: ${hint}`)
+      lines.push(`- 本地工作目录: ${cwd}`)
+      if (mismatched) lines.push(`- ⚠️ ${json.workspace_note || `云端工作区路径在本机不存在（${hint}），已改用 ${cwd}`}`)
+      else if (json.workspace_note) lines.push(`- ⚠️ ${json.workspace_note}`)
+      const authFile = localizeAuthFile(env.GRAPE_AUTH_FILE, { workspace: cwd, cwdHint: hint })
+      if (authFile.path) lines.push(`- 凭据文件（路径占位符已渲染）: ${authFile.path}`)
+      if (authFile.note) lines.push(`- ⚠️ 凭据文件: ${authFile.note}`)
       lines.push('', '**push 能力边界（先读）**', '')
-      lines.push('- `tko_` 只覆盖 repo_session：可继续该节点工作、回报进度、`request-finish`；**不含 git 凭据注入**，不能直接 push。')
-      lines.push('- 本机已有用户级凭据（`grape git` 注入 / 自有 PAT / SSH key）→ 正常 commit & push；洁净机器必须先由用户配置其中一种。')
-      lines.push('- 洁净机器回推路径：① 用户在本机配置用户级 PAT 或 SSH key；② `grape git push origin <branch>`（凭据注入通道）；③ 或让用户在其已有凭据的机器上推送同一提交。不要假设 tko_ 能 push。')
+      lines.push('- `tko_` 只覆盖 repo_session：可继续该节点工作、回报进度、`request-finish`；**不含 git 凭据注入**，需先换券才能 push。')
+      lines.push('- 洁净机器回推（推荐，全链只用换的券）：`grape_git_credential` 用 tko_ 换一次性本仓券（600s）→ 在工作区写 `GIT_ASKPASS`（0700，过期自检提示重新换券）→ `git push` → `grape_create_pull` 建 PR。券在 push 前换、不缓存。')
+      lines.push('- 本机已有用户级凭据（`grape git` 注入 / 自有 PAT / SSH key）→ 也可直接 commit & push；不存在静默回退：券过期必须重新换券。')
       const bundleScripts = renderBundleScripts(b.assets?.scripts ?? b.scripts, cwd)
       if (bundleScripts) {
         lines.push('', '**接管脚本（平台渲染，路径占位符已本地替换为实际路径）**', '', '```bash', ...bundleScripts, '```')
+      }
+      // Issue #28：技能物化结果（native 后置写入；无该字段时不受影响，保持既有渲染不变）
+      const sm = json.skillMaterialization
+      if (sm && typeof sm === 'object') {
+        lines.push('', '**技能物化（本地工作区）**', '')
+        if (sm.status === 'ok') {
+          const via = sm.source === 'reference' ? '（经引用形态拉取）' : (sm.source === 'zip' ? '（zip 下发）' : '')
+          lines.push(`- 技能: ${sm.skill} · 文件 ${sm.fileCount} 个${via} · references: ${sm.hasReferences ? '有' : '无'}`)
+          lines.push(`技能已物化：${sm.path}`)
+        } else if (sm.status === 'legacy') {
+          lines.push(`- ⚠️ 本次未物化技能：${sm.reason || '平台未下发 assets.skill'}。技能名见 env.GRAPE_BOUND_SKILL，SKILL.md 需自行获取后再动手。`)
+        } else {
+          lines.push(`- ⚠️ 技能未能物化：${sm.reason || '未知原因'}（接管会话不受影响）`)
+          lines.push(`- 下一步：${skillMaterializeNextStep(sm.reason)}`)
+        }
+      }
+      // Issue #53：脚本与接管凭据落盘结果（native 后置写入；无字段时保持既有渲染）
+      const scm = json.scriptsMaterialization
+      if (scm && typeof scm === 'object' && scm.status !== 'skipped') {
+        lines.push('', '**接管脚本物化（本地工作区）**', '')
+        if (scm.status === 'ok') {
+          lines.push(`- 脚本: ${scm.fileCount} 个 · 目录 ${scm.dir}`)
+          for (const f of (scm.files || []).slice(0, 20)) lines.push(`  - ${f.path}（${f.mode}）`)
+          const sgi = scm.git_ignore
+          if (sgi && sgi.is_git) lines.push(`- git 排除: \`${sgi.rule || `/${SCRIPTS_DIRNAME}/`}\` ${sgi.excluded ? '已写入并 check-ignore 复核通过' : '未能确认（告警）'}（脚本不随 git add -A 进提交）`)
+          lines.push('', '_脚本已落盘可直接执行；路径占位符（{{CWD}}）已在写盘前替换为本地 workspace。_')
+        } else {
+          lines.push(`- ⚠️ 脚本未能物化：${scm.reason || '未知原因'}（接管会话不受影响）`)
+          lines.push('- 下一步：按失败原因修正下发脚本（filename/路径/正文）后重开接管；平台内联脚本渲染仍可用于手工执行。')
+        }
+      }
+      const tk = json.tokenMaterialization
+      if (tk && typeof tk === 'object' && tk.status !== 'skipped') {
+        if (tk.status === 'ok') {
+          lines.push('', '**接管凭据落盘**', '')
+          lines.push(`- 接管凭据已落盘: ${tk.path}（权限 ${tk.mode}，GRAPE_AUTH_FILE 已指向该文件）`)
+          lines.push('- 用法：`export GRAPE_AUTH_FILE=' + tk.path + '`（子进程/后续会话按该文件读取 tko_；token 明文不在此处回显）。')
+          const gi = tk.git_ignore
+          if (gi && gi.is_git) lines.push(`- git 排除: \`${gi.rule || `/${TAKEOVER_TOKEN_FILENAME}`}\` 已写入 \`${gi.exclude_path}\` 并 check-ignore 复核通过（不得提交）`)
+        } else {
+          lines.push('', `- ⚠️ 接管凭据未能落盘：${tk.reason || '未知原因'}（接管会话仍有效；本次仍可用 env.GRAPE_SESSION_TOKEN 继续）`)
+        }
       }
       if (sid) {
         const scriptDir = `${KIT_ROOT}/skills/grape-remote/scripts/takeover`
@@ -1608,8 +2527,8 @@ export const TOOLS = [
     description:
       '查看接管会话状态/列表（不改变任何状态）。可查单条（含 renew 续期凭据）或列仓库/issue 的活跃会话。' +
       '接管中途断连后用本工具找回 session_id 与最新进度。已结束会话可查待派发标记：' +
-      'finished + next_agent 有值 + 派发指针 next_seq=0 即「交回已写、派发未证实」（仅有 handoff_seq 时同样不判已派发），渲染给出目标/原因/补发指引。' +
-      '判据注明：客户端兜底派发只写事件、不回填会话记录的 next_seq，故 next_seq=0 不构成「未派发」证据——需查事件核实（grape_get_issue_events）后再决定是否补发。',
+      'finished + next_agent 有值 + 未见 handoff.seq>0 / handoff.reason=already_dispatched 即「派发未证实」，渲染给出目标/原因/补发指引。' +
+      '判据注明：平台 finish 不回填 next_seq（恒 0），next_seq 仅作辅助展示、不构成已派发证据——需查事件核实（grape_get_issue_events）后再决定是否补发。',
     schema: {
       type: 'object',
       properties: {
@@ -1621,12 +2540,17 @@ export const TOOLS = [
       },
     },
     async native(a) {
-      if (a.session_id) return api.takeoverGet(a.session_id, a.renew)
-      if (!a.owner || !a.repo) throw new Error('需要 session_id，或 owner+repo 用于列表')
-      return api.takeoverList(a.owner, a.repo, a.number)
+      try {
+        if (a.session_id) return await api.takeoverGet(a.session_id, a.renew)
+        if (!a.owner || !a.repo) throw new Error('需要 session_id，或 owner+repo 用于列表')
+        return await api.takeoverList(a.owner, a.repo, a.number)
+      } catch (e) {
+        return requiredAuthOrThrow(e, 'status')
+      }
     },
     render(json) {
       if (!json || typeof json !== 'object') return R.fallbackJson(json)
+      if (json.required_auth) return R.renderRequiredAuth(json)
       const sess = json.session || json
       if (Array.isArray(json.sessions) || Array.isArray(json)) {
         const rows = (json.sessions || json).map((r) => r.session || r)
@@ -1644,36 +2568,32 @@ export const TOOLS = [
       if (sess.summary) lines.push(`- 摘要: ${String(sess.summary).slice(0, 200)}`)
       if (sess.result_json) lines.push('', '**交回结果**', '', String(sess.result_json).slice(0, 2000))
       /* 待派发标记从会话记录派生：交回在服务端同步关会话，事后写 progress 必 409 not_active，
-       * 已结束会话的 durable 事实只有会话字段本身。判据与 finish 同口径——**派发指针是 next_seq**：
-       * next_seq>0 即已派发；next_seq=0 时 handoff_seq 只是平台侧「交回事件序号」，不作派发证据，
-       * 仅有 handoff_seq 时措辞降级为「交回事件已写、派发未证实，请核实事件」。 */
+       * 已结束会话的 durable 事实只有会话字段本身。判据与 finish 同源——
+       * **已派发 = handoff.seq>0 或 handoff.reason=already_dispatched**；
+       * next_seq 恒 0、仅作辅助展示，不单独构成已派发证据。 */
       const nextA = String(sess.next_agent ?? '').trim()
-      // 判据与 finish 同源：一律走 seqOf（session 优先、仅 nullish 回落顶层），不再各自重算——
-      // 内联 `Number(sess.next_seq ?? json.next_seq)` 与 seqOf 两套取值顺序迟早漂移成互斥结论。
+      const evidence = dispatchEvidenceOf(json)
       const nextSeq = seqOf(json, 'next_seq')
-      const handoffSeq = seqOf(json, 'handoff_seq')
       const finished = String(sess.status).toLowerCase() === 'finished'
       const issue = issueLabel(sess)
-      if (finished && nextA && nextSeq > 0) {
-        lines.push('', `- 下一节点 ${nextA} 已派发（next_seq=${nextSeq}）：派发指针成立`)
+      if (finished && nextA && evidence.dispatched) {
+        const how = evidence.seq > 0 ? `handoff.seq=${evidence.seq}` : `handoff.reason=${evidence.reason || 'already_dispatched'}`
+        lines.push('', `- 下一节点 ${nextA} 已派发（${how}）：平台已派发，不重复补发`)
       }
-      if (finished && nextA && !nextSeq) {
+      if (finished && nextA && !evidence.dispatched) {
         const repoKey = String(sess.repo_key ?? '').split(':').pop()
         const warns = Array.isArray(sess.warnings) ? sess.warnings
           : (() => { try { return JSON.parse(sess.warnings_json || '[]') } catch { return [] } })()
         const skipped = seqOf(json, 'skipped_dispatches')
-        lines.push('', handoffSeq
-          ? '**⚠️ 待派发标记（派发未证实）**'
-          : '**⚠️ 待派发标记（派发指针缺失）**', '')
-        lines.push(handoffSeq
-          ? `- 下一节点 ${nextA} 仅有交回事件 handoff_seq=${handoffSeq}、未见派发指针 next_seq=0：交回事件已写、派发未证实，请核实下一节点是否已有事件`
-          : `- 下一节点 ${nextA} 未见派发指针（next_seq=0、handoff_seq=0）：交回已写、派发未证实`)
+        lines.push('', '**⚠️ 待派发标记（派发未证实）**', '')
+        lines.push(nextSeq > 0
+          ? `- 下一节点 ${nextA} 仅见 next_seq=${nextSeq}（辅助信号，平台 finish 不回填该指针、不单独作派发证据）：需回读事件核实是否已派发`
+          : `- 下一节点 ${nextA} 未见 handoff.seq / already_dispatched（next_seq=${nextSeq}）：需回读事件核实是否已派发`)
         if (repoKey) lines.push(`- 目标仓库: ${repoKey}${issue ? ` · issue: ${issue}` : ''}`)
         if (warns.length) lines.push(`- 会话警告: ${warns.join('；')}`)
         if (skipped > 0) lines.push(`- 平台跳过派发: skipped_dispatches=${skipped}`)
-        // 客户端兜底派发只写事件、不回填会话记录：会话里 next_seq=0 不能反证「没派」
-        lines.push(`- 口径: 客户端兜底派发不回填会话记录的 next_seq（只写事件），故本行 next_seq=0 不构成「未派发」证据——交回时若提示「已自动派发」，需查事件核实（grape_get_issue_events）再决定是否补发`)
-        lines.push('', `_补发前先 grape_get_issue_events 确认下一节点无事件（客户端兜底补发不会回填会话里的 next_seq），确认后 grape_trigger_pipeline(agent=${nextA}) 补发。_`)
+        lines.push(`- 口径: 已派发以 handoff.seq>0 / handoff.reason=already_dispatched 为准；客户端兜底派发只写事件、不回填会话记录，故会话字段缺失不构成「未派发」证据`)
+        lines.push('', `_补发前先 grape_get_issue_events 确认下一节点无 a2a_event，确认后才 grape_trigger_pipeline(agent=${nextA}) 补发。_`)
       }
       return lines.join('\n')
     },
@@ -1694,10 +2614,15 @@ export const TOOLS = [
       required: ['session_id'],
     },
     async native(a) {
-      if (a.client_session) await api.takeoverAttach(a.session_id, a.client_session).catch(() => {})
-      return api.takeoverProgress(a.session_id, a.messages || (a.summary ? [a.summary] : []), a.summary || '')
+      try {
+        if (a.client_session) await api.takeoverAttach(a.session_id, a.client_session).catch(() => {})
+        return await api.takeoverProgress(a.session_id, a.messages || (a.summary ? [a.summary] : []), a.summary || '')
+      } catch (e) {
+        return requiredAuthOrThrow(e, 'progress')
+      }
     },
     render(json) {
+      if (json && typeof json === 'object' && json.required_auth) return R.renderRequiredAuth(json)
       return json && typeof json === 'object' && !json.detail
         ? `进度已回报${json.written != null ? `（written=${json.written}）` : ''}`
         : R.fallbackJson(json)
@@ -1707,18 +2632,23 @@ export const TOOLS = [
     name: 'grape_takeover_finish',
     description:
       '结束接管：本地携结构化产物交回（conclusion/actions/artifacts/next_step/issue_summary），' +
-      '平台写入 events.structured_output（与 worker 同格式），并按场景链确保下一节点（coding→qa）被派发，链不断：' +
-      '**派发指针是 `next_seq`**——`next_seq>0` 即平台已派发，不重复派发；`handoff_seq` 只是平台侧交回事件序号，不据此判已派发。' +
-      '平台漏派（`next_seq=0`）时按场景链**兜底补发**（复用 trigger 同源 A2A 通道，兜底范围仅 coding→qa），并回填 `next_seq`；' +
-      '因 remote_may_still_run 等警告码阻塞、缺仓库/issue 标识或补发失败时，返回**显式告警 + 待派发标记（pending_dispatch）**，' +
+      '平台写入 events.structured_output（与 worker 同格式），并按场景链确保下一节点被派发，链不断：' +
+      '**已派发判据 = `handoff.seq>0` 或 `handoff.reason=already_dispatched`**（平台不回填 `next_seq`，其恒 0，仅作辅助展示）——命中即不重复派发。' +
+      '双判据缺失时先回读 issue 事件，确认下一节点无 `a2a_event` 才按场景链 **兜底补发**（复用 trigger 同源 A2A 通道，目标按场景链 `next` 推导，自定义链 coding→review→sre 同样生效）；' +
+      '因 remote_may_still_run 等警告码阻塞、缺仓库/issue 标识、事件回读失败或补发失败时，返回**显式告警 + 待派发标记（pending_dispatch）**，' +
       '标记随交回结果返回（平台对已结束会话拒绝 progress 写入——409 not_active，不走 task_messages），' +
-      '事后经 `grape_takeover_status` 复查会话记录同样可见派发指针缺失（next_agent + next_seq=0，仅 handoff_seq 不算已派发）与补发指引，不再静默。' +
-      '下一节点推导顺序：平台 next_agent > 结构化 next_step（**整串** agent 名如 `qa`，散文如「qa：请复查 PR #10」不解析）> 场景链 coding→qa。' +
+      '事后经 `grape_takeover_status` 复查会话记录同样可见派发未证实与补发指引，不再静默。' +
+      '下一节点推导顺序：平台 next_agent > 结构化 next_step（**整串** agent 名如 `qa`，散文如「qa：请复查 PR #10」不解析）> 场景链 next。' +
       '三个不放行的边界：交回未成功（平台 `ok=false` 或 `changed=false`）时**不派发**下一节点（否则下一节点会接手一个未交回的任务），落待派发并渲染「交回未成功」；' +
-      '平台给了白名单外节点名（如 `reviewer`）时**不按场景链改写**为 qa，原样上报「未知节点」待人工裁决；' +
+      '平台给了场景链之外的节点名（如 `reviewer`）时**不按场景链改写**，原样上报「未知节点」待人工裁决；' +
       '补发响应缺事件 `seq` 时判「派发未证实」（不渲染 `seq=0`、不宣称已派发），需查事件核实。' +
       '⚠️ 用户决策层动作：确认本地成果可交回后再调用。' +
-      '两阶段确认流：先 request-finish（仅报告完成，等用户确认），用户确认后再本工具 finish。',
+      '两阶段确认流：先 request-finish（仅报告完成，等用户确认），用户确认后再本工具 finish。' +
+      '⚠️ coding 交回产物校验（Issue #31）：agent_type=coding（或直接带 branch/commit/pr_number 任一）时须带齐 branch、commit、PR；' +
+      '未显式声明 agent_type 且无任何产物时回退读取会话记录的 agent_type 判定（不再静默放行 coding 会话）；' +
+      'request-finish 只出强 warning，正式 finish 缺项直接拒绝并列出缺失项，补齐后通过；确需带缺项交回时显式 allow_incomplete=true（在 actions 留痕）。' +
+      '校验通过的 branch/commit/PR 自动追加进交回 artifacts 留痕（不写平台顶层字段），下游 QA 可从交回记录读到 PR。' +
+      'finish/abort 会清理本次进程写出的 GIT_ASKPASS（registry + 传入/会话 workspace 兜底，跨进程重启可清）。',
     schema: {
       type: 'object',
       properties: {
@@ -1734,6 +2664,12 @@ export const TOOLS = [
         owner: str('兜底派发用 owner（可选；仅当会话未带仓库标识时使用）'),
         repo: str('兜底派发用 repo（可选）'),
         issue_number: num('兜底派发用 issue 编号（可选）'),
+        agent_type: str('本次交回的节点（coding 时校验 branch/commit/PR）'),
+        branch: str('coding 交回产物：分支（head，如 feat/issue-31）'),
+        commit: str('coding 交回产物：commit sha（git rev-parse HEAD）'),
+        pr_number: str('coding 交回产物：PR 编号或链接'),
+        allow_incomplete: bool('true=允许 coding 产物缺项交回（在 actions 留痕）'),
+        workspace: str('工作区路径（用于清理 askpass；缺省用本次进程写出的记录）'),
       },
       required: ['session_id', 'summary'],
     },
@@ -1742,22 +2678,84 @@ export const TOOLS = [
         summary: a.summary,
         evidence: a.evidence || '',
         files_written: a.files_written || [],
-        actions: a.actions || [],
+        actions: Array.isArray(a.actions) ? a.actions : [],
         artifacts: a.artifacts || [],
         next_step: a.next_step || '',
         issue_summary: a.issue_summary || '',
       }
-      if (a.request_only) return api.takeoverRequestFinish(a.session_id, payload)
-      const json = await api.takeoverFinish(a.session_id, { ...payload, outcome: 'completed', handoff: 'a2a' })
-      return ensureNextNodeDispatched(json, a)
+      /* coding 产物校验（Issue #31）：agent_type=coding，或带了任一产物字段（按 coding 处理）；
+       * 未显式声明且无产物时回退读取会话记录的 agent_type，封堵「不传 agent_type 也不传产物 → 静默放行」。
+       * request-finish 只强 warning（用户确认前可能还要补 push/PR）；正式 finish 缺项拒绝，allow_incomplete 覆写留痕。 */
+      const evidence = codingEvidence(a)
+      const declared = asAgentType(a.agent_type)
+      const hasEvidence = Object.values(evidence).some(Boolean)
+      const workspaceArg = String(a.workspace ?? '').trim()
+      const needsSession = !declared || (!workspaceArg && !ASKPASS_REGISTRY.has(String(a.session_id)))
+      let session = null
+      if (needsSession) {
+        try { session = await api.takeoverGet(a.session_id, false, { auth: AUTH_ANY }) } catch { /* 会话不可读：无法证明 coding 时按未声明处理（保持既有行为） */ }
+      }
+      const sessionAgent = asAgentType((session?.session ?? session ?? {}).agent_type)
+      const effective = declared || sessionAgent
+      const coding = effective === 'coding' || (!effective && hasEvidence)
+      const missing = coding ? missingCodingEvidence(evidence) : []
+      // 校验到的 branch/commit/PR 追加进 artifacts 留痕（不写平台顶层字段），保证下游 QA 从交回记录读到 PR
+      const evidenceArtifacts = []
+      if (evidence.branch) evidenceArtifacts.push(`branch: ${evidence.branch}`)
+      if (evidence.commit) evidenceArtifacts.push(`commit: ${evidence.commit}`)
+      if (evidence.pr) evidenceArtifacts.push(`PR: ${evidence.pr}`)
+      if (evidenceArtifacts.length) payload.artifacts = [...payload.artifacts, ...evidenceArtifacts]
+      if (a.request_only) {
+        let json
+        try { json = await api.takeoverRequestFinish(a.session_id, payload) } catch (e) { return requiredAuthOrThrow(e, 'request-finish') }
+        const base = json && typeof json === 'object' ? json : { raw: json }
+        return {
+          ...base,
+          ...(missing.length
+            ? { coding_evidence_warning: { missing, message: `coding 交回产物不齐：${missing.join('、')}；补齐后再正式 finish（缺项会被拒绝）` } }
+            : {}),
+        }
+      }
+      if (missing.length && !a.allow_incomplete) {
+        throw new GrapeApiError(`coding 交回缺少产物：${missing.join('、')}`, {
+          status: 400,
+          hint: '交回前须带齐 branch / commit / PR 三件套：`git rev-parse HEAD` 取 commit、`grape_create_pull` 建 PR 后回填 pr_number。'
+            + '确需带缺项交回时显式传 allow_incomplete=true（会在 actions 留痕）。本次未调用 finish，交回未发生。',
+        })
+      }
+      if (missing.length) {
+        payload.actions = [...payload.actions, `⚠️ allow_incomplete 覆写：coding 交回缺少 ${missing.join('、')}（显式允许，未补齐）`]
+      }
+      // 正式交回后不再需要 askpass：registry（本进程）+ 显式 workspace；都没有时用会话工作区兜底（跨进程重启）
+      const cleanupWs = workspaceArg || sessionWorkspaceOf(session)
+      const askpassCleanup = cleanupAskpassFor(a.session_id, cleanupWs)
+      let json
+      // 正式交回必须用户级凭据（tko_ 会 403）：身份错配走 required_auth，不静默改用 tko_
+      try { json = await api.takeoverFinish(a.session_id, { ...payload, outcome: 'completed', handoff: 'a2a' }) } catch (e) { return requiredAuthOrThrow(e, 'finish') }
+      const out = await ensureNextNodeDispatched(json, a)
+      const base = out && typeof out === 'object' ? out : { raw: out }
+      return {
+        ...base,
+        ...(missing.length ? { incomplete_override: { allowed: true, missing } } : {}),
+        ...(askpassCleanup.length ? { askpass_cleanup: askpassCleanup } : {}),
+      }
     },
     render(json) {
       if (!json || typeof json !== 'object') return R.fallbackJson(json)
+      if (json.required_auth) return R.renderRequiredAuth(json)
       if (json.detail) return `交回失败：${typeof json.detail === 'string' ? json.detail : JSON.stringify(json.detail)}`
       const lines = []
       const isRequestOnly = json.changed === undefined && !json.event_status && !json.next_agent
         && (json.awaiting_confirmation || json.requested || json.session?.finish_requested_at)
-      if (isRequestOnly) lines.push('### 已报告完成，等待用户确认', '', '用户确认后再次调用本工具（request_only=false）正式交回。')
+      if (isRequestOnly) {
+        lines.push('### 已报告完成，等待用户确认', '', '用户确认后再次调用本工具（request_only=false）正式交回。')
+        const w = json.coding_evidence_warning
+        if (w && Array.isArray(w.missing) && w.missing.length) {
+          lines.push('', '**⚠️ coding 交回产物不齐（正式 finish 会被拒绝）**', '')
+          lines.push(`- 缺少: ${w.missing.join('、')}`)
+          lines.push('', '_补齐 branch / commit / PR 后再交回；确需带缺项交回时显式 allow_incomplete=true（在 actions 留痕）。_')
+        }
+      }
       else {
         // 平台明确 ok=false / changed=false：交回未生效，标题不得写「完成」
         const uncommitted = json.ok === false || json.changed === false
@@ -1768,21 +2766,28 @@ export const TOOLS = [
         if (ho.failure) lines.push(`- **⚠️ 平台 handoff 派发失败：${ho.failure}**${handoffCovered ? '（已由客户端兜底派发覆盖）' : ''}`)
         if (json.issue_stage) lines.push(`- issue 阶段: ${json.issue_stage}`)
         if (json.event_status) lines.push(`- 事件终态: ${json.event_status}`)
-        const handoffSeq = seqOf(json, 'handoff_seq')
+        if (json.incomplete_override?.allowed) {
+          lines.push(`- **⚠️ allow_incomplete 覆写**：缺少 ${json.incomplete_override.missing.join('、')}（已在 actions 留痕）`)
+        }
+        if (Array.isArray(json.askpass_cleanup) && json.askpass_cleanup.length) {
+          lines.push(`- askpass 已清理: ${json.askpass_cleanup.join('、')}`)
+        }
+        const handoffSeq = dispatchEvidenceOf(json).seq
         if (handoffSeq) {
-          // handoff_seq 只是平台侧交回事件序号；是否已派发一律看 next_seq（判据唯一，避免措辞互斥）
-          lines.push(`- 平台 handoff_seq=${handoffSeq}（交回侧事件序号，不作为派发证据）`)
+          // handoff.seq（或历史字段 handoff_seq）是「下一节点已派发」的权威证据
+          lines.push(`- 平台 handoff.seq=${handoffSeq}（已派发证据）`)
         }
         const d = json.dispatch || {}
         if (d.status === 'dispatched') {
-          lines.push(`- 下一节点已自动派发：事件 seq=${d.seq}（平台未给派发指针 next_seq，客户端按场景链兜底补发）`)
+          lines.push(`- 下一节点已自动派发：事件 seq=${d.seq}（平台未见 handoff.seq/already_dispatched，客户端回读事件确认后按场景链兜底补发）`)
           for (const w of (d.warnings || [])) lines.push(`- ⚠️ ${w}`)
           lines.push('', '_链不断：下一节点已收到派发事件，无需手动 trigger。_')
         } else if (d.status === 'already_dispatched') {
-          lines.push(`- 下一节点 ${d.agent || '-'} 已由平台派发（next_seq=${d.seq}），未重复派发`)
+          const how = d.seq > 0 ? `seq=${d.seq}` : `handoff.reason=${d.reason || 'already_dispatched'}`
+          lines.push(`- 下一节点 ${d.agent || '-'} 已派发（${how}），未重复派发`)
           lines.push('', '_链不断：下一节点已被派发，无需手动 trigger。_')
         } else if (d.status === 'out_of_scope') {
-          lines.push(`- 下一节点 ${d.agent || '-'} 的派发不由本工具兜底（兜底范围仅 coding→qa），保持平台原行为`)
+          lines.push(`- 下一节点 ${d.agent || '-'} 的派发不由本工具兜底，保持平台原行为`)
           lines.push('', '_平台若未派发该节点，链会停在当前节点；确认无事件后再手动 grape_trigger_pipeline 补发。_')
         } else if (d.status === 'pending') {
           const pd = json.pending_dispatch || {}
@@ -1792,10 +2797,14 @@ export const TOOLS = [
             for (const w of (d.warnings || [])) lines.push(`- ${w}`)
             lines.push('', '_先解决交回本身（修完再调 grape_takeover_finish 正式交回），成功后再由本工具兜底派发。本次未派发，链可能停在当前节点。_')
           } else if (d.cause === 'unknown_next_agent') {
-            lines.push('', '**⚠️ 下一节点未被派发（平台指定的节点名不认识）**', '')
+            lines.push('', '**⚠️ 下一节点未被派发（平台指定的节点名不在场景链内）**', '')
             lines.push(`- 平台指定的节点: ${d.agent || '-'}（未知节点名，未按场景链改写）`)
             for (const w of (d.warnings || [])) lines.push(`- ${w}`)
-            lines.push('', '_场景链兜底只覆盖 coding→qa，白名单外节点名不被静默顶掉：请核实场景链后手动派发。_')
+            lines.push('', '_场景链兜底只派发场景链内的节点，链外节点名不被静默顶掉：请核实场景链后手动派发。_')
+          } else if (d.cause === 'readback_failed') {
+            lines.push('', '**⚠️ 下一节点派发未证实（事件回读失败）**', '')
+            for (const w of (d.warnings || [])) lines.push(`- ${w}`)
+            lines.push('', `_回读失败时不盲目补发：先 \`grape_get_issue_events\` 核实下一节点是否已有 a2a_event，确认无事件再 \`grape_trigger_pipeline(agent=${d.agent})\` 补发。_`)
           } else if (d.cause === 'dispatch_unconfirmed') {
             // 补发响应缺事件 seq：不能把「请求发出去了」当成「派发发生了」
             lines.push('', '**⚠️ 下一节点派发未证实（补发响应缺事件 seq）**', '')
@@ -1805,8 +2814,8 @@ export const TOOLS = [
             lines.push('', '**⚠️ 下一节点未被派发（待派发，pending_dispatch）**', '')
             lines.push(`- 目标节点: ${d.agent || '-'}${pd.owner ? ` · 仓库: ${pd.owner}/${pd.repo}` : ''}${pd.issue_number ? ` · issue: #${pd.issue_number}` : ''}`)
             for (const w of (d.warnings || [])) lines.push(`- ${w}`)
-            lines.push(`- 标记随本次交回结果返回；事后用 grape_takeover_status 复查会话（finished + next_agent=${d.agent || '-'} + next_seq=0 即派发未证实）`)
-            lines.push('', `_链未自动接续：先 grape_get_issue_events 确认下一节点无事件，再调 \`grape_trigger_pipeline(agent=${d.agent})\` 补发。_`)
+            lines.push(`- 标记随本次交回结果返回；事后用 grape_takeover_status 复查会话（finished + next_agent=${d.agent || '-'} + 未见 handoff.seq 即派发未证实）`)
+            lines.push('', `_链未自动接续：先 grape_get_issue_events 确认下一节点无 a2a_event，再调 \`grape_trigger_pipeline(agent=${d.agent})\` 补发。_`)
           }
         } else if (ho.failure) {
           // 无 dispatch 字段但平台已明确 handoff 失败：不得再宣称「无需 trigger」
@@ -1835,12 +2844,22 @@ export const TOOLS = [
         session_id: str('接管会话 id'),
         redispatch: bool('是否重新派发当前节点（默认 true）'),
         reason: str('放弃原因（写入审计事件）'),
+        workspace: str('工作区路径（用于清理 askpass；缺省用本次进程写出的记录）'),
       },
       required: ['session_id'],
     },
-    async native(a) { return api.takeoverAbort(a.session_id, a.redispatch !== false, a.reason || '') },
+    async native(a) {
+      // 让渡后本地不再需要凭据：清理本次进程为该 session 写出的 askpass
+      const askpassCleanup = cleanupAskpassFor(a.session_id, a.workspace)
+      let json
+      // 让渡是用户决策层动作：需用户级凭据（abort 与 finish 同一角色）
+      try { json = await api.takeoverAbort(a.session_id, a.redispatch !== false, a.reason || '') } catch (e) { return requiredAuthOrThrow(e, 'abort') }
+      const base = json && typeof json === 'object' ? json : { raw: json }
+      return { ...base, ...(askpassCleanup.length ? { askpass_cleanup: askpassCleanup } : {}) }
+    },
     render(json) {
       if (!json || typeof json !== 'object') return R.fallbackJson(json)
+      if (json.required_auth) return R.renderRequiredAuth(json)
       if (json.detail) return `让渡失败：${typeof json.detail === 'string' ? json.detail : JSON.stringify(json.detail)}`
       const lines = ['### 接管已让渡回流水线', '']
       if (json.redispatched === false) {
@@ -1855,7 +2874,372 @@ export const TOOLS = [
         lines.push('- 节点已回到队列（未重派）')
       }
       if (json.reason) lines.push(`- 原因: ${json.reason}`)
+      if (Array.isArray(json.askpass_cleanup) && json.askpass_cleanup.length) {
+        lines.push(`- askpass 已清理: ${json.askpass_cleanup.join('、')}`)
+      }
       return lines.join('\n')
+    },
+  },
+
+  {
+    name: 'grape_git_credential',
+    description:
+      'git 写回 · 换一次性本仓凭据并落地 GIT_ASKPASS（Issue #31：干净机器可 push 的关键一环）。' +
+      '用接管凭据 tko_（或会话级 tk_）调 `/api/repos/{owner}/{repo}/git-credential`（600s、仅本仓），' +
+      '在工作区写 `.grape/git-askpass.sh`（POSIX）/ `.cmd`（Windows），POSIX 权限 0700（可执行、仅属主）、Windows 目录 ACL；脚本内嵌到期 epoch，' +
+      '过期后非零退出并在 stderr 提示「重新换券」，**不存在**静默回退本机 git / CLI 凭据的分支。' +
+      '⚠️ 先校验：owner/repo 必须与接管会话绑定的仓库一致（非本仓拒绝）；workspace 越界边界取决于会话 `cwd_hint` 是否在本机存在——本机存在时 workspace 必须在其中（越界拒绝且不落盘），本机不存在（本地接管）时显式 workspace 即会话根、无额外越界边界，返回体 `session_root_note` 会明确披露该降级；此场景请只传本机可信工作区。' +
+      '⚠️ 提交防泄漏：.grape 目录或 askpass 目标文件为 symlink 时拒绝写入（不越界写）；git 仓库内写盘前把 `/.grape/` 写入 `.git/info/exclude` 并 `git check-ignore --no-index` 复核，无法确认即拒绝（600s 券不得进远端历史）。' +
+      '⚠️ 凭据短时（600s）：push 前重新换券、不缓存；返回只含掩码口令，不回显明文。' +
+      'cleanup=true 只删除本工具写出的 askpass 文件（幂等），不换券。',
+    schema: {
+      type: 'object',
+      properties: {
+        session_id: str('接管会话 id（用于 owner/repo 与工作区绑定校验）'),
+        owner: str('owner（必须与会话仓库一致）'),
+        repo: str('repo（必须与会话仓库一致）'),
+        workspace: str('本地工作区路径（本机已存在目录）。会话 cwd_hint 在本机存在时必须是其子目录；本机不存在（本地接管）时即会话根，请只传本机可信工作区。'),
+        cleanup: bool('true=只清理 askpass 文件，不换券'),
+      },
+      required: ['session_id', 'owner', 'repo', 'workspace'],
+    },
+    async run(a, deps = {}) {
+      const A = deps.apiModule || api
+      const platform = deps.platform || process.platform
+      const now = deps.now || (() => Math.floor(Date.now() / 1000))
+      assertRepoSeg(a.owner, a.repo)
+      const wsInput = String(a.workspace ?? '').trim()
+      if (!wsInput) {
+        throw new GrapeApiError('缺少 workspace：请传入接管会话的本地工作区路径', { status: 400, hint: '凭据只允许落在会话工作区内，不提供默认落盘位置。' })
+      }
+      const ws = safeRealpath(wsInput)
+      // ① 会话绑定校验（本仓 + 工作区边界）：拿不到会话就不换券，杜绝「非本仓/越界」静默通过
+      let session
+      try {
+        session = await A.takeoverGet(a.session_id, false, { auth: AUTH_SESSION })
+      } catch (e) {
+        const needsSessionToken = e instanceof GrapeApiError && (e.status === 401 || e.status === 403)
+        throw new GrapeApiError(`无法校验接管会话 ${a.session_id}：${e?.message || e}`, {
+          status: e?.status || 0,
+          hint: needsSessionToken
+            ? '换券需要会话级凭据（tko_ 接管凭据 / tk_ worker 凭据）；用户级 grape_ 调用 git-credential 必 403，属预期边界，不要更换 token 绕行。'
+            : (e?.hint || ''),
+        })
+      }
+      const bound = sessionRepoOf(session)
+      if (!bound.owner || !bound.repo) {
+        throw new GrapeApiError(`接管会话 ${a.session_id} 未带仓库绑定，拒绝换券（无法校验非本仓）`, {
+          status: 400,
+          hint: '会话缺 repo_key/repository 时无法证明「本仓」；请先用 grape_takeover_status 找回正确会话再换券，本次未写入任何文件。',
+        })
+      }
+      if (bound.owner.toLowerCase() !== String(a.owner).toLowerCase() || bound.repo.toLowerCase() !== String(a.repo).toLowerCase()) {
+        throw new GrapeApiError(`拒绝换券：owner/repo 与接管会话绑定的仓库不一致（会话 ${bound.owner}/${bound.repo}，请求 ${a.owner}/${a.repo}）`, {
+          status: 400,
+          hint: '只允许为本仓换券；不一致时未写入任何文件（不做跨仓降级）。',
+        })
+      }
+      // Issue #37：会话根与边界由单一解析器给出（见 resolveCredentialSessionRoot）。
+      // 注意：显式 workspace 仍是本地接管的会话根（Spec 优先级），但当 cwd_hint 在本机存在时
+      // 它是可信越界边界——此场景显式 workspace 必须落在其内，不能反压边界（否则越界校验恒真）。
+      const { root, boundary, note: rootNote } = resolveCredentialSessionRoot({
+        workspace: ws,
+        hint: sessionWorkspaceOf(session),
+        fallback: String(deps.workspaceRoot ?? '').trim() || process.cwd(),
+      })
+      if (boundary === 'hint' && !insideRoot(root, ws)) {
+        throw new GrapeApiError(`拒绝换券：workspace（${ws}）不在接管会话工作区（${root}）内`, {
+          status: 400,
+          hint: '凭据只允许落在会话工作区（含子目录）；越界路径未写入任何文件。',
+        })
+      }
+      // ② cleanup：只删本工具的两份固定文件，不换券
+      if (a.cleanup) {
+        const cleaned = removeAskpass(ws)
+        ASKPASS_REGISTRY.delete(String(a.session_id))
+        return { cleaned, workspace: ws }
+      }
+      // ③ 换券（一次性、600s）：过期/无到期一律不写盘，提示重新换券
+      const cred = await A.gitCredential(a.owner, a.repo)
+      const username = String(cred?.username ?? 'x-access-token')
+      const password = String(cred?.password ?? cred?.token ?? '')
+      if (/[\r\n\0]/.test(username) || /[\r\n\0]/.test(password)) {
+        throw new GrapeApiError('换券响应含换行/NUL，拒绝写入 askpass（会破坏脚本）', {
+          status: 400,
+          hint: '重新换券；凭据内容异常时不落盘、不静默改用本机凭据。',
+        })
+      }
+      if (!password) {
+        throw new GrapeApiError('换券响应未含 password/token，未写盘', {
+          status: 400,
+          hint: '请重新换券（grape_git_credential）；不得回退本机 git / CLI 凭据静默推送。',
+        })
+      }
+      const expiresAt = credentialExpiry(cred, now())
+      if (!expiresAt || expiresAt <= now()) {
+        throw new GrapeApiError(`换券返回的凭据已过期或缺少有效期（expires=${expiresAt || 'unknown'}），未写盘`, {
+          status: 400,
+          hint: '重新换券（grape_git_credential）后再 push；过期券一律不落盘，不存在静默回退分支。',
+        })
+      }
+      // ④ Windows .cmd 通路：口令含 cmd 元字符会破坏脚本/泄露，直接拒绝（平台 token 为字母数字，正常不命中）
+      if (platform === 'win32' && (CMD_UNSAFE_RE.test(username) || CMD_UNSAFE_RE.test(password))) {
+        throw new GrapeApiError('拒绝写入：凭据含 cmd 元字符（" % & ^ | < > ( ) ! `），会破坏 .cmd 脚本或泄露口令', {
+          status: 400,
+          hint: '重新换券；本次未写入任何文件，不降级为不安全的 .cmd 拼接。',
+        })
+      }
+      // ⑤ 落盘：<ws>/.grape（拒绝 symlink 目录，防写到工作区外）
+      const dir = join(ws, ASKPASS_DIR)
+      if (existsSync(dir) && lstatSync(dir).isSymbolicLink()) {
+        throw new GrapeApiError(`拒绝写入：${dir} 是符号链接（可能指向工作区外）`, {
+          status: 400,
+          hint: '删除该符号链接后重试；凭据只允许落在工作区内的真实目录。',
+        })
+      }
+      mkdirSync(dir, { recursive: true, mode: 0o700 })
+      const file = platform === 'win32' ? join(dir, ASKPASS_WIN) : join(dir, ASKPASS_POSIX)
+      // 文件级 symlink：writeFileSync 会跟随链接写到工作区外（并对外部目标 chmod），写入前 lstat 拒绝
+      let fileStat = null
+      try { fileStat = lstatSync(file) } catch { /* 文件尚不存在 */ }
+      if (fileStat?.isSymbolicLink()) {
+        throw new GrapeApiError(`拒绝写入：${file} 是符号链接（可能指向工作区外）`, {
+          status: 400,
+          hint: '删除该符号链接后重试；凭据文件必须是工作区内的真实普通文件，本次未写入任何凭据。',
+        })
+      }
+      // ⑥ 提交防泄漏：git 仓库内先确保 .grape/ 已 exclude 且 check-ignore 复核通过，否则拒绝写盘
+      const ignore = ensureGrapeIgnored(ws)
+      const content = platform === 'win32'
+        ? askpassCmd({ username, password, expiresAt })
+        : askpassPosix({ username, password, expiresAt })
+      writeFileSync(file, content, { mode: 0o700 })
+      // win32 无 0700 权限位（按目录 ACL）；POSIX 上显式再 chmod 一次，兼容 umask；
+      // askpass 必须可执行，0700 仍只允许属主读写执行，不能写成 0600。
+      try { chmodSync(file, 0o700) } catch {}
+      ASKPASS_REGISTRY.set(String(a.session_id), file)
+      return {
+        ok: true,
+        owner: a.owner,
+        repo: a.repo,
+        provider: String(cred?.provider ?? ''),
+        username,
+        masked_password: R.maskSecret(password),
+        expires_at: expiresAt,
+        ttl_seconds: Math.max(0, expiresAt - now()),
+        askpass_path: file,
+        mode: '0700',
+        workspace: ws,
+        session_root: root,
+        session_boundary: boundary,
+        session_root_note: rootNote,
+        git_ignore: ignore,
+        clone_url: String(cred?.clone_url ?? ''),
+        note: '凭据一次性（600s）：push 前重新换券、不缓存；过期后脚本非零退出并提示重新换券（无静默回退）。提交前务必排除 .grape/（已写入 .git/info/exclude 并以 check-ignore 复核）。finish/abort 会清理该文件。',
+      }
+    },
+    render(json) {
+      if (!json || typeof json !== 'object') return R.fallbackJson(json)
+      if (json.cleaned !== undefined) {
+        return Array.isArray(json.cleaned) && json.cleaned.length
+          ? ['### askpass 已清理', '', ...json.cleaned.map((f) => `- 删除: ${f}`)].join('\n')
+          : '### askpass 无需清理（文件不存在）'
+      }
+      const lines = ['### git 凭据已换（一次性，短时）', '']
+      lines.push(`- 仓库: ${json.owner}/${json.repo}${json.provider ? `（${json.provider}）` : ''}`)
+      lines.push(`- 用户名: ${json.username} · 口令: ${json.masked_password}（掩码；明文只在 askpass 文件内）`)
+      lines.push(`- 到期: ${R.formatEpoch(json.expires_at)}（epoch ${json.expires_at}，TTL ${json.ttl_seconds}s）`)
+      lines.push(`- askpass: \`${json.askpass_path}\`（权限 ${json.mode}）`)
+      if (json.session_root_note) lines.push(`- ⚠️ 会话根: ${json.session_root_note}`)
+      const gi = json.git_ignore
+      if (gi && gi.is_git) {
+        lines.push(`- git 排除: \`/.grape/\` 已写入 \`${gi.exclude_path}\`，且 \`git check-ignore --no-index\` 复核通过`)
+      } else if (gi) {
+        lines.push('- git 排除: 工作区非 git 仓库（无提交风险，跳过 exclude 写入）')
+      }
+      lines.push('', '**⚠️ 提交前必须排除 .grape/**：不要把凭据文件加入 git（`git add -A` 前先 `git status` 确认 `.grape/` 不在待提交列表；仓内 `.gitignore` 不含该项，本工具靠 `.git/info/exclude` 兜底）。')
+      lines.push('', '**push 用法（券在 push 前换，不缓存）**', '', '```bash')
+      lines.push(`export GIT_ASKPASS="${json.askpass_path}"`)
+      lines.push('export GIT_TERMINAL_PROMPT=0')
+      lines.push('git push origin <branch>')
+      lines.push('```')
+      lines.push('', '_过期后 askpass 非零退出并提示「重新换券」；本工具没有静默回退本机 git / CLI 凭据的分支。finish/abort 会清理该文件。_')
+      return lines.join('\n')
+    },
+  },
+  {
+    name: 'grape_create_pull',
+    description:
+      'git 写回 · 创建 PR（薄代理 `POST /api/git-repo/{owner}/{repo}/pulls`，会话级 tk_/tko_ 通道；用户级 grape_ 403 属预期）。' +
+      '只建 PR，不评审、不合并；返回 PR 编号与 URL，作为 takeover finish 的 branch/commit/PR 三件套证据。' +
+      '`issue_number` 映射为 `related_issue_nums`；`auto_close_issues` 默认 false（不擅自关闭 Issue）。',
+    schema: {
+      type: 'object',
+      properties: {
+        owner: str('owner'),
+        repo: str('repo'),
+        title: str('PR 标题'),
+        head: str('源分支（如 feat/issue-31）'),
+        base: str('目标分支（工作基线，如 main）'),
+        body: str('PR 描述（可选）'),
+        issue_number: num('关联 issue 编号（可选，映射 related_issue_nums）'),
+        related_issue_nums: { type: 'array', items: { type: 'number' }, description: '关联 issue 编号列表（可选）' },
+        auto_close_issues: bool('合并后自动关闭关联 Issue（默认 false）'),
+      },
+      required: ['owner', 'repo', 'title', 'head', 'base'],
+    },
+    async native(a) {
+      assertRepoSeg(a.owner, a.repo)
+      for (const k of ['title', 'head', 'base']) {
+        if (!String(a[k] ?? '').trim()) {
+          throw new GrapeApiError(`缺少 ${k}：创建 PR 需要 title/head/base`, {
+            status: 400,
+            hint: 'head 是开发分支、base 是目标合入分支（工作基线）；先用 grape_takeover_status 确认分支后重试。',
+          })
+        }
+      }
+      const payload = { title: a.title, head: a.head, base: a.base }
+      if (a.body) payload.body = a.body
+      const nums = Array.isArray(a.related_issue_nums)
+        ? a.related_issue_nums
+        : (a.issue_number ? [Number(a.issue_number)] : [])
+      if (nums.length) payload.related_issue_nums = nums
+      if (a.auto_close_issues === true) payload.auto_close_issues = true
+      return api.createPull(a.owner, a.repo, payload)
+    },
+    render(json) {
+      if (!json || typeof json !== 'object') return R.fallbackJson(json)
+      const err = json.detail ?? json.error
+      if (err !== undefined) return `PR 创建失败：${typeof err === 'string' ? err : JSON.stringify(err)}`
+      const num = json.number ?? json.pr_number ?? json.iid ?? json.id ?? ''
+      const url = json.html_url || json.web_url || json.url || ''
+      const head = typeof json.head === 'string' ? json.head : (json.head?.ref ?? '')
+      const base = typeof json.base === 'string' ? json.base : (json.base?.ref ?? '')
+      const lines = ['### PR 已创建', '']
+      lines.push(`- 编号: ${num || '-'}`)
+      if (head || base) lines.push(`- 分支: ${head || '?'} → ${base || '?'}`)
+      if (json.title) lines.push(`- 标题: ${json.title}`)
+      if (url) lines.push(`- 链接: ${url}`)
+      lines.push('', '_交回前把 PR 编号与 commit sha 传给 grape_takeover_finish（coding 缺项会被拒绝）；本工具不评审、不合并。_')
+      return lines.join('\n')
+    },
+  },
+
+  /* ── Issue #53：PR / diff / QA 结论只读工具（明确不扩大写 PR / 合 PR 能力） ── */
+  {
+    name: 'grape_list_pulls',
+    description:
+      '只读：列仓库 PR（编号/标题/状态/分支/作者/更新时间），接管会话内确认 PR 是否存在、是否已合并时用。' +
+      '不要用它建 PR（那是 grape_create_pull）或合并 PR（客户端无合并能力，走人工/WebUI）。' +
+      '端点 GET /api/git-repo/{owner}/{repo}/pulls，scope=session（tk_/tko_）；仅在接管窗口可用——finish/abort 后 tko_ 已吊销，' +
+      '事后核对 PR 请改用 `grape git-repo pulls`（列表/详情/files）或 WebUI。用户级 grape_ 会 403，渲染为 required_auth，不要换 token 重试。' +
+      '判据：列表中出现目标编号即「PR 存在」；默认 state=open（未合 PR），要看已合并/已关闭请显式传 state=all。',
+    schema: {
+      type: 'object',
+      properties: {
+        owner: str('owner'),
+        repo: str('repo'),
+        state: str('PR 状态过滤：open / closed / merged / all（默认 open）'),
+        page: num('页码（默认 1）'),
+        per_page: num('每页条数（默认服务端分页）'),
+      },
+      required: ['owner', 'repo'],
+    },
+    async native(a) {
+      assertRepoSeg(a.owner, a.repo)
+      try {
+        return await api.listPulls(a.owner, a.repo, {
+          state: a.state || 'open',
+          ...(a.page ? { page: a.page } : {}),
+          ...(a.per_page ? { per_page: a.per_page } : {}),
+        })
+      } catch (e) {
+        return requiredAuthOrThrow(e, 'list_pulls')
+      }
+    },
+    render(json) {
+      if (json && typeof json === 'object' && json.required_auth) return R.renderRequiredAuth(json)
+      return R.renderPulls(json)
+    },
+  },
+  {
+    name: 'grape_get_pull',
+    description:
+      '只读：读单个 PR 详情（状态/分支/链接/合并就绪度 merge_readiness），接管会话内核查 PR 是否已创建、是否可合、合并被哪一条件挡住时用。' +
+      '不要用它评审、批准或合并 PR——本工具只 GET。端点 GET /api/git-repo/{owner}/{repo}/pulls/{number}，scope=session（tk_/tko_）；' +
+      '仅在接管窗口可用——finish/abort 后 tko_ 已吊销，事后核对 PR 请改用 `grape git-repo pulls get` 或 WebUI。' +
+      '用户级 grape_ 403 时渲染 required_auth，不要换 token。判据：number 与 html_url 一致即 PR 存在；合并就绪度以 merge_readiness.ready / verdict 为准（fields 内 mergeable / can_merge_check / approval_reviewers_required_passed 仅作展示），ready=true 或 verdict 为可合状态才可合（仅信息）。',
+    schema: {
+      type: 'object',
+      properties: { owner: str('owner'), repo: str('repo'), number: num('PR 编号') },
+      required: ['owner', 'repo', 'number'],
+    },
+    async native(a) {
+      assertRepoSeg(a.owner, a.repo)
+      try {
+        return await api.getPull(a.owner, a.repo, a.number)
+      } catch (e) {
+        return requiredAuthOrThrow(e, 'get_pull')
+      }
+    },
+    render(json) {
+      if (json && typeof json === 'object' && json.required_auth) return R.renderRequiredAuth(json)
+      return R.renderPull(json)
+    },
+  },
+  {
+    name: 'grape_get_pull_files',
+    description:
+      '只读：列 PR diff 的文件清单（文件名/状态/增删行/是否含 diff 内容），接管会话内审查改动面、核对是否漏改文件时用。' +
+      '不要用它改文件、评审或合并；本工具只 GET。端点 GET /api/git-repo/{owner}/{repo}/pulls/{number}/files，scope=session（tk_/tko_）；' +
+      '仅在接管窗口可用——finish/abort 后 tko_ 已吊销，事后核对 diff 请改用 `grape git-repo pulls files` 或 WebUI。' +
+      '该端点一次性返回全部改动文件、不提供分页参数；仅当响应自带 _pagination 时以 changed_files 为权威总数并标注 has_more。' +
+      '需要严格分页的全量清单时改用 `grape git-repo pulls files`（CLI 自动翻页并返回 _pagination）。403 渲染 required_auth，不换 token。',
+    schema: {
+      type: 'object',
+      properties: {
+        owner: str('owner'),
+        repo: str('repo'),
+        number: num('PR 编号'),
+      },
+      required: ['owner', 'repo', 'number'],
+    },
+    async native(a) {
+      assertRepoSeg(a.owner, a.repo)
+      try {
+        return await api.pullFiles(a.owner, a.repo, a.number)
+      } catch (e) {
+        return requiredAuthOrThrow(e, 'get_pull_files')
+      }
+    },
+    render(json) {
+      if (json && typeof json === 'object' && json.required_auth) return R.renderRequiredAuth(json)
+      return R.renderPullFiles(json)
+    },
+  },
+  {
+    name: 'grape_get_issue_review_result',
+    description:
+      '只读：读 issue 的 QA/审核结论（verdict/reason/evidence + 最近审核事件 + review_point），判断 QA 通过、打回原因、待审状态时用。' +
+      '不要用它代替审核动作——通过/打回走 grape_review_pass / grape_review_reject（写端点、需会话级 tk_）。' +
+      '数据源：GET /api/issues/{owner}/{repo}/{number}/events（含 structured_output）与 GET /api/issues/{owner}/{repo}/{number}（review_point/pipeline.review_status）；均为 GET，无副作用。' +
+      '判据：verdict 由结构化 decision/verdict 派生，事件类型兜底；无审核事件时标 unknown 并显式提示「未发现审核事件」，不臆测通过。',
+    schema: {
+      type: 'object',
+      properties: { owner: str('owner'), repo: str('repo'), number: num('issue 编号') },
+      required: ['owner', 'repo', 'number'],
+    },
+    async native(a) {
+      assertRepoSeg(a.owner, a.repo)
+      try {
+        return await deriveReviewResult(a.owner, a.repo, a.number)
+      } catch (e) {
+        return requiredAuthOrThrow(e, 'get_issue_review_result')
+      }
+    },
+    render(json) {
+      if (json && typeof json === 'object' && json.required_auth) return R.renderRequiredAuth(json)
+      return R.renderReviewResult(json)
     },
   },
 

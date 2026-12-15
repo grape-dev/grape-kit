@@ -44,30 +44,50 @@ test('README 双语补齐 intro 子命令与安装后能力菜单说明（intro 
   }
 })
 
-test('README 双语单测计数一致（同一口径，不许一边 136 一边 150）', () => {
-  const en = /npm test\s+# (\d+) unit tests/.exec(read('README.md'))
-  const zh = /npm test\s+# (\d+) 个单测/.exec(read('README.zh.md'))
-  assert.ok(en, 'README.md 开发与测试节应标注单测数量')
-  assert.ok(zh, 'README.zh.md 开发与测试节应标注单测数量')
-  assert.equal(zh[1], en[1], '双语单测计数必须一致')
-  assert.notEqual(en[1], '136', '旧口径 136 已过期，应更新为当前实际单测数')
+test('README 双语单测计数不写死：以 npm test 实际输出为准（双语同口径，CONTRIBUTING §6）', () => {
+  const enLine = read('README.md').split('\n').find((l) => l.includes('npm test')) || ''
+  const zhLine = read('README.zh.md').split('\n').find((l) => l.includes('npm test')) || ''
+  assert.ok(enLine, 'README.md 开发与测试节应保留 npm test 说明')
+  assert.ok(zhLine, 'README.zh.md 开发与测试节应保留 npm test 说明')
+  assert.doesNotMatch(enLine, /#\s*\d+\s+unit tests/, '英文版不得写死单测数（每个 PR 都会变）')
+  assert.doesNotMatch(zhLine, /#\s*\d+\s*个单测/, '中文版不得写死单测数（每个 PR 都会变）')
+  assert.match(enLine, /count printed by the run|as reported by the run|actual run output/i, '英文版应改为以实际输出为准的口径')
+  assert.match(zhLine, /实际输出|本次运行/, '中文版应改为以实际输出为准的口径')
 })
 
-test('CHANGELOG 保留 Unreleased 段（下一周期入口），0.5.0 发布节覆盖 #26 五宿主 / #20 场景技能 / #27 自管理工具批', () => {
+test('CHANGELOG 保留 Unreleased 段（下一周期入口），候选节 0.5.2-next.0 置于已发布节之前，0.5.0 发布节覆盖 #26 五宿主 / #20 场景技能 / #27 自管理工具批', () => {
   const md = read('CHANGELOG.md')
   const at = md.search(/^## Unreleased$/m)
   assert.ok(at >= 0, 'CHANGELOG.md 必须保留 ## Unreleased 段（CONTRIBUTING §7）')
-  const firstPublished = md.search(/^## \d+\.\d+\.\d+ \(/m)
-  assert.ok(at < firstPublished, 'Unreleased 段应排在已发布版本节之前')
-  const unreleasedBody = md.slice(at, firstPublished)
+  const firstVersion = md.search(/^## \d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)? \(/m)
+  assert.ok(at < firstVersion, 'Unreleased 段应排在版本节之前')
+  const unreleasedBody = md.slice(at, firstVersion)
   assert.ok(
     !/^- \S/m.test(unreleasedBody) || /### (Added|Changed|Fixed)/.test(unreleasedBody),
     'Unreleased 段有条目时必须按 Added/Changed/Fixed 归类（发版后允许空段）',
   )
-  // #26 五宿主 + #20 场景/技能 + #27 自管理工具批已随 0.5.0 发布：首个已发布节断言 0.4.0→0.5.0，本批覆盖断言落最新发布节
-  assert.match(md.slice(firstPublished, firstPublished + 30), /^## 0\.5\.0 \(2026-11-25\)/, '首个已发布节应为 0.5.0 (2026-11-25)')
-  const next = md.slice(firstPublished + 1).search(/^## /m)
-  const body = next === -1 ? md.slice(firstPublished) : md.slice(firstPublished, firstPublished + 1 + next)
+  // 0.5.3 是 stable 转正节，排在 Unreleased 之后、全部历史节之前（changelog.test 同口径断言）
+  // 发布史倒序：0.5.3 在首位，0.5.3-next.1 紧随其后（发布史不删）
+  assert.match(md.slice(firstVersion, firstVersion + 50), /^## 0\.5\.3 \(2026-12-09\)/, '首个版本节应为 stable 节 0.5.3 (2026-12-09)')
+  const atNext30 = md.search(/^## 0\.5\.3-next\.0 \(2026-12-02\)/m)
+  assert.ok(atNext30 > firstVersion, '候选节 0.5.3-next.0 应保留在 next.1 之后（发布史不删）')
+  const at052 = md.search(/^## 0\.5\.2 \(2026-11-26\)/m)
+  assert.ok(at052 > atNext30, 'stable 节 0.5.2 应保留在候选节之后（发布史不删）')
+  const atNext2 = md.search(/^## 0\.5\.2-next\.2 \(2026-11-26\)/m)
+  assert.ok(atNext2 > firstVersion, '候选节 0.5.2-next.2 应保留在 0.5.2 节之后（发布史不删）')
+  const at0n1 = md.search(/^## 0\.5\.2-next\.1 \(2026-11-26\)/m)
+  assert.ok(at0n1 > firstVersion, '候选节 0.5.2-next.1 应保留在 next.2 节之后（发布史不删）')
+  const at0n0 = md.search(/^## 0\.5\.2-next\.0 \(2026-11-26\)/m)
+  assert.ok(at0n0 > at0n1, '候选节 0.5.2-next.0 应保留在 next.1 节之后（发布史不删）')
+  const at051 = md.search(/^## 0\.5\.1 \(2026-11-25\)/m)
+  assert.ok(at051 > at0n0, 'stable 节 0.5.1 应保留在 0.5.2-next.0 节之后（发布史不删）')
+  const atNext = md.search(/^## 0\.5\.1-next\.0 \(2026-11-25\)/m)
+  assert.ok(atNext > at051, '候选节 0.5.1-next.0 应保留在 0.5.1 节之后（发布史不删）')
+  // #26 五宿主 + #20 场景/技能 + #27 自管理工具批已随 0.5.0 发布：候选节上移后按 0.5.0 节锚点取段（不再用 firstVersion 切段）
+  const at050 = md.search(/^## 0\.5\.0 \(/m)
+  assert.ok(at050 >= 0, 'CHANGELOG 应有 0.5.0 发布节')
+  const next = md.slice(at050 + 1).search(/^## /m)
+  const body = next === -1 ? md.slice(at050) : md.slice(at050, at050 + 1 + next)
   assert.match(body, /### (Added|Changed|Fixed)/, '0.5.0 发布节必须按 Added/Changed/Fixed 归类')
   for (const [re, what] of [
     [/`SUPPORTED_TARGETS` 由 5 扩到 10/, '#26 五宿主扩容（--target 全量 10）'],
@@ -128,6 +148,65 @@ test('CHANGELOG 保留 Unreleased 段（下一周期入口），0.5.0 发布节�
     assert.match(body039, re, `0.3.9 发布节应记录 ${what} 变更`)
   }
 })
+
+/* ── Issue #34：0.5.1-next.0（npm next 通道候选）节载荷覆盖断言 ──
+ * 候选节承载 #31/#28/#32/#30/#29 五批载荷；next 通道口径与转正条件写在节内 blockquote
+ * （节头不放 dist-tag——changelog.test 的 sections() 只认 `## <version> (<date>)` 严格行）。 */
+test('0.5.1-next.0 候选节覆盖 #31 git 写回 / #28 技能物化 / #32 握手 fail-closed / #30 派发判据 / #29 skill detail 直出', () => {
+  const md = read('CHANGELOG.md')
+  const at = md.search(/^## 0\.5\.1-next\.0 \(/m)
+  assert.ok(at >= 0, 'CHANGELOG 应有 0.5.1-next.0 候选节')
+  const next = md.slice(at + 1).search(/^## /m)
+  const body = next === -1 ? md.slice(at) : md.slice(at, at + 1 + next)
+  assert.match(body, /### (Added|Changed|Fixed)/, '0.5.1-next.0 节必须按 Added/Changed/Fixed 归类')
+  assert.match(body, /--tag next/, '0.5.1-next.0 节应写明 npm next 通道口径（latest 仍为 0.5.0）')
+  assert.match(body, /转正/, '0.5.1-next.0 节应写明转正 0.5.1 stable 的条件')
+  for (const [re, what] of [
+    [/grape_git_credential/, '#31 grape_git_credential（tko_ 换一次性本仓券）'],
+    [/grape_create_pull/, '#31 grape_create_pull（只建 PR）'],
+    [/48→50/, '#31 工具面 48→50'],
+    [/\.grape-takeover-skills/, '#28 技能物化目录 .grape-takeover-skills'],
+    [/64MB/, '#28 zip 解压 64MB 封顶'],
+    [/CRC-32/, '#28 解压后 CRC-32 校验'],
+    [/E_CAP_UNSUPPORTED_MULTI_SKILL/, '#32 多技能 fail-closed 稳定错误码'],
+    [/skills\.multi/, '#32 skills.multi 判据'],
+    [/handoff\.seq>0/, '#30 已派发判据 handoff.seq>0'],
+    [/already_dispatched/, '#30 已派发判据 already_dispatched'],
+    [/grape_get_skill_detail/, '#29 get_skill_detail 截断修复'],
+    [/3000/, '#29 去掉旧的 3000 字截断'],
+    [/64KB/, '#29 SKILL.md ≤64KB 全文直出'],
+  ]) {
+    assert.match(body, re, `0.5.1-next.0 候选节应记录 ${what}`)
+  }
+})
+/* ── Issue #40：0.5.2-next.0（npm next 通道候选）节载荷覆盖断言 ──
+ * 候选节承载 #37 三批载荷（workspace 覆盖 / GRAPE_AUTH_FILE 本地化 / 换券会话根单一解析器）；
+ * next 通道口径与转正条件写在节内 blockquote（节头不放 dist-tag——changelog.test 的 sections()
+ * 只认 `## <version> (<date>)` 严格行）。 */
+test('0.5.2-next.0 候选节覆盖 #37 workspace 覆盖 / AUTH_FILE 本地化 / resolveCredentialSessionRoot 换券越界边界', () => {
+  const md = read('CHANGELOG.md')
+  const at = md.search(/^## 0\.5\.2-next\.0 \(/m)
+  assert.ok(at >= 0, 'CHANGELOG 应有 0.5.2-next.0 候选节')
+  const next = md.slice(at + 1).search(/^## /m)
+  const body = next === -1 ? md.slice(at) : md.slice(at, at + 1 + next)
+  assert.match(body, /### (Added|Changed|Fixed)/, '0.5.2-next.0 节必须按 Added/Changed/Fixed 归类')
+  assert.match(body, /--tag next/, '0.5.2-next.0 节应写明 npm next 通道口径（latest 仍为 0.5.1）')
+  assert.match(body, /转正/, '0.5.2-next.0 节应写明转正 0.5.2 stable 的条件')
+  for (const [re, what] of [
+    [/grape_takeover_start/, '#37 takeover_start 新增可选 workspace 入参'],
+    [/resolveLocalWorkspace/, '#37 统一解析器 resolveLocalWorkspace'],
+    [/workspace_effective/, '#37 返回体 workspace_effective'],
+    [/\{\{CWD\}\}/, '#37 {{CWD}} / AUTH_FILE 以本地 workspace 为准'],
+    [/GRAPE_AUTH_FILE/, '#37 GRAPE_AUTH_FILE 本地化'],
+    [/前缀替换/, '#37 cwd_hint 根内云端路径前缀替换'],
+    [/resolveCredentialSessionRoot/, '#37 换券会话根单一解析器'],
+    [/越界边界/, '#37 cwd_hint 可信越界边界'],
+    [/降级披露/, '#37 本地接管降级披露'],
+    [/session_root_note/, '#37 返回 session_root / session_boundary / session_root_note'],
+  ]) {
+    assert.match(body, re, `0.5.2-next.0 候选节应记录 ${what}`)
+  }
+})
 /* ── Issue #20：凭据优先级链与新命令用法必须双语 README + CHANGELOG 同步 ── */
 
 test('Issue #20 README 双语载明凭据优先级链与 auth init / uninstall --clean-global', () => {
@@ -147,9 +226,9 @@ test('Issue #20 README 双语载明凭据优先级链与 auth init / uninstall -
 
 const LIFECYCLE_TOOL_NAMES = ['grape_kit_version', 'grape_kit_check_update', 'grape_kit_upgrade', 'grape_kit_install', 'grape_kit_uninstall']
 
-test('Issue #27 README 双语：工具数 48 + 自管理五工具逐个点名 + 写操作决策门口径', () => {
+test('Issue #27 README 双语：工具数与当前口径一致 + 自管理五工具逐个点名 + 写操作决策门口径', () => {
   for (const [name, md] of [['README.md', read('README.md')], ['README.zh.md', read('README.zh.md')]]) {
-    assert.match(md, /49 tools|49 工具/, `${name} 能力总览应为 49 工具（39→48 口径同步）`)
+    assert.match(md, /55 tools|55 工具/, `${name} 能力总览应为 55 工具（54→55，节点级换技能）`)
     for (const tool of LIFECYCLE_TOOL_NAMES) {
       assert.ok(md.includes(tool), `${name} 应点名 ${tool}`)
     }
@@ -179,9 +258,9 @@ test('Issue #27 CHANGELOG 0.5.0 发布节覆盖自管理五工具（Added/Change
   }
 })
 
-test('Issue #27 冒烟/巡检脚本的工具数断言同步为 48', () => {
-  assert.match(read('scripts/smoke.mjs'), /!== 49/, 'smoke 应断言 49 个工具')
-  assert.match(read('scripts/sweep-0.2.mjs'), /=== 49/, 'sweep 应断言 49 个工具')
+test('Issue #27 冒烟/巡检脚本的工具数断言同步为 55', () => {
+  assert.match(read('scripts/smoke.mjs'), /!== 55/, 'smoke 应断言 55 个工具')
+  assert.match(read('scripts/sweep-0.2.mjs'), /=== 55/, 'sweep 应断言 55 个工具')
 })
 
 /* ── QA 复审（PR #21）S1：CONTRIBUTING 自身也是工具面口径载体，必须与 TOOL_NAMES 实际数量同源 ──
@@ -214,4 +293,118 @@ test('S2 贡献流程模板工具面口径与 TOOL_NAMES 同源（PR 模板 / Bu
   for (const f of files) {
     assert.ok(contributing.includes(f), `CONTRIBUTING §6 同步清单应列出 ${f}（否则下次照样漏改）`)
   }
+})
+
+/* ── Issue #38（PR #36 QA 硬违规 3）：用户可见行为变化必须双语同步 ──
+ * win32 的 `--clean-global` 从「只有 reg delete」变成「注册表 + Git Bash rc 两条通道」，
+ * 只写一条通道会让 Windows 用户以为 rc 里的凭据行已被清理（实际留盘）。 */
+test('README 双语 --clean-global 说明：Windows 为注册表 + Git Bash rc 两条通道（Issue #38）', () => {
+  const en = read('README.md')
+  const zh = read('README.zh.md')
+  const enLine = en.split('\n').find((l) => l.includes('`--clean-global`') && l.includes('reg delete')) || ''
+  const zhLine = zh.split('\n').find((l) => l.includes('`--clean-global`') && l.includes('reg delete')) || ''
+  assert.ok(enLine, 'README.md 应在 --clean-global 段说明 Windows 的 reg delete 通道')
+  assert.ok(zhLine, 'README.zh.md 应在 --clean-global 段说明 Windows 的 reg delete 通道')
+  assert.match(enLine, /Git Bash/i, '英文版须写明 Windows 同时清理 Git Bash 读取的 rc 文件')
+  assert.match(enLine, /\.bashrc|rc files/i, '英文版须点名 rc 文件形态')
+  assert.match(zhLine, /Git Bash/, '中文版须写明 Windows 同时清理 Git Bash 读取的 rc 文件')
+  assert.match(zhLine, /\.bashrc|rc 文件/, '中文版须点名 rc 文件形态')
+})
+
+/* ── Issue #53：接管落盘 / 凭据分流 / 只读工具的用户可见口径（双语 README + CHANGELOG） ──
+ * 工具数从 50 → 54：README 能力总览、冒烟断言与贡献模板必须同步（漏改即红）。 */
+
+const ISSUE53_TOOLS = ['grape_list_pulls', 'grape_get_pull', 'grape_get_pull_files', 'grape_get_issue_review_result']
+
+test('Issue #53 README 双语：只读四工具逐个点名 + required_auth + 脚本/token 落盘 + 工具数 55', () => {
+  for (const [name, md] of [['README.md', read('README.md')], ['README.zh.md', read('README.zh.md')]]) {
+    assert.match(md, /55 tools|55 工具/, `${name} 能力总览应为 55 工具（54→55，节点级换技能）`)
+    for (const tool of ISSUE53_TOOLS) assert.ok(md.includes(tool), `${name} 应点名 ${tool}`)
+    assert.match(md, /required_auth/, `${name} 应载明身份错配输出 required_auth`)
+    assert.match(md, /\.grape-takeover-token/, `${name} 应载明接管凭据落盘文件`)
+    assert.match(md, /\.grape-takeover-scripts/, `${name} 应载明接管脚本落盘目录`)
+    assert.match(md, /0700|0600/, `${name} 应载明脚本/凭据权限位`)
+  }
+})
+
+test('Issue #53 插件清单 / 集成 README 工具面与 TOOL_NAMES 同源（manifest 不得残留 50）', () => {
+  const n = String(TOOL_NAMES.size)
+  const checks = [
+    ['plugin.json', new RegExp(`\\b${n} MCP tools\\b`)],
+    ['integrations/atomcode/.atomcode-plugin/marketplace.json', new RegExp(`\\b${n} 个 MCP 工具`)],
+    ['integrations/atomcode/plugins/grape-kit/plugin.json', new RegExp(`\\b${n} MCP tools\\b`)],
+    ['integrations/atomcode/plugins/grape-kit/README.md', new RegExp(`\\b${n} 工具`)],
+  ]
+  for (const [f, re] of checks) {
+    const text = read(f)
+    assert.match(text, re, `${f} 工具面应为 ${n}`)
+    assert.doesNotMatch(text, /50 MCP tools|50 个 MCP 工具|50 工具/, `${f} 不得残留旧口径 50`)
+  }
+})
+
+test('Issue #53 CHANGELOG 0.5.3 节覆盖落盘 / 凭据分流 / 只读工具（Added 归类）', () => {
+  const md = read('CHANGELOG.md')
+  const at = md.search(/^## 0\.5\.3 \(2026-12-09\)$/m)
+  const next = md.slice(at + 1).search(/^## /m)
+  const body = next === -1 ? md.slice(at) : md.slice(at, at + 1 + next)
+  assert.match(body, /### Added/, '0.5.3 节应按 Added 归类')
+  for (const [re, what] of [
+    [/\.grape-takeover-token/, '#53 接管凭据落盘'],
+    [/\.grape-takeover-scripts/, '#53 接管脚本落盘'],
+    [/required_auth/, '#53 身份错配 required_auth'],
+    [/50→54/, '#53 工具面 50→54'],
+    [/grape_get_issue_review_result/, '#53 QA 结论只读工具'],
+    [/不新增写 PR/, '#53 不扩大写 PR 能力'],
+  ]) {
+    assert.match(body, re, `0.5.3 节应记录 ${what}`)
+  }
+})
+
+/* ── QA 第 5 轮（PR #61）：docs/ 也是工具面与架构口径载体（CONTRIBUTING §7） ── */
+
+test('Issue #53 docs/ 架构文档工具面与 TOOL_NAMES 同源（不得残留 41 工具面）', () => {
+  const n = String(TOOL_NAMES.size)
+  const arch = read('docs/20261114-takeover-architecture.md')
+  assert.match(arch, new RegExp(`${n} 工具面`), `架构文档工具面应为 ${n}`)
+  assert.doesNotMatch(arch, /41 工具面/, '不得残留旧口径 41 工具面')
+  // 流程图标签里的分项必须写成「其中」，否则 ×6+×2+×4 会被读成工具总数 12（合计≠54）
+  const label = arch.split('\n').find((l) => l.includes(`${n} 工具面`)) || ''
+  assert.match(label, /其中/, '分项（takeover / git 写回 / 只读 PR·QA）必须标明「其中」，避免被读成合计')
+})
+
+test('Issue #53 docs/ 架构文档覆盖 scripts/token 落盘与按端点凭据分流', () => {
+  const arch = read('docs/20261114-takeover-architecture.md')
+  for (const [re, what] of [
+    [/\.grape-takeover-scripts/, 'assets.scripts 落盘目录'],
+    [/\.grape-takeover-token/, 'GRAPE_SESSION_TOKEN 落盘文件'],
+    [/AUTH_SESSION/, 'AUTH_SESSION 身份'],
+    [/AUTH_USER/, 'AUTH_USER 身份'],
+    [/AUTH_ANY/, 'AUTH_ANY 回退身份'],
+    [/接管(会话)?窗口|finish\/abort 即吊销/, 'tko_ 吊销/接管窗口边界'],
+  ]) {
+    assert.match(arch, re, `架构文档应记录 ${what}`)
+  }
+})
+
+/* ── QA 第 6 轮（PR #61 head b4d02f6 复审）：README 双语的 401/403 出口必须与实现同口径 ──
+ * 实现 src/api.mjs：显式身份下 403 → required_auth（身份/能力边界，不重试），401 → token_expired
+ * （tko_ 重开接管/续期，用户级凭据重置 API Key）；两段互斥指引不得合并或退回「同一出口」。 */
+
+test('Issue #53 README 双语：403→required_auth 与 401→token_expired 分列（不得再写同一出口）', () => {
+  const markers = [['README.md', 'Per-endpoint credential routing'], ['README.zh.md', '按端点分流凭据']]
+  for (const [name, marker] of markers) {
+    const line = read(name).split('\n').find((l) => l.includes(marker)) || ''
+    assert.ok(line, `${name} 应保留按端点分流凭据的段落`)
+    assert.doesNotMatch(line, /401\/403/, `${name} 不得再把 401/403 合成一个出口（实现已拆开两路）`)
+    assert.doesNotMatch(line, /同一出口|same exit/i, `${name} 不得再写「401/403 同一出口」`)
+    assert.match(line, /403[^\n]*required_auth/, `${name} 应写 403 → required_auth（身份/能力边界）`)
+    assert.match(line, /401[^\n]*token_expired/, `${name} 应写 401 → token_expired（凭据本身失效）`)
+  }
+  // 401 的下一步两段互斥：tko_ 重开接管/续期 ≠ 用户级凭据重置 API Key
+  const en = read('README.md').split('\n').find((l) => l.includes('Per-endpoint credential routing')) || ''
+  const zh = read('README.zh.md').split('\n').find((l) => l.includes('按端点分流凭据')) || ''
+  assert.match(en, /re-?open the takeover|renew/i, '英文版应给 tko_ 的下一步（重开接管/续期）')
+  assert.match(en, /API key/i, '英文版应给用户级凭据的下一步（重置 API Key）')
+  assert.match(zh, /重开接管|续期/, '中文版应给 tko_ 的下一步（重开接管/续期）')
+  assert.match(zh, /API ?Key/i, '中文版应给用户级凭据的下一步（重置 API Key）')
 })

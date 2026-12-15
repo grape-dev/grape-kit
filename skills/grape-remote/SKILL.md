@@ -3,7 +3,7 @@ name: grape-remote
 description: |
   遥控 Grape DevOps 流水线（多 agent：vod→issue→coding→qa→sre）的行为准则。
   当用户提到 grape、流水线、触发任务、查 issue/PR 进度、QA 打回、接管任务时使用。
-  覆盖工具选择、token 作用域、等待与复查策略、端云协同边界。
+  覆盖连接自检与降级、工具选择、token 作用域、等待与复查策略、端云协同边界。
 ---
 
 # Grape 流水线遥控纪律
@@ -14,12 +14,100 @@ description: |
 2. **用户决策层动作需确认**：`grape_apply_scene`、取消/终止/重派类操作，调用前必须向用户复述目标并得到确认。
 3. **token 作用域**：本插件走用户级 `GRAPE_API_TOKEN`。git-repo 类会话命令（tk_ 专属）不可用，403 属预期边界，不要重试。
 
+## 连接自检与降级（工具缺失时最先执行）
+
+grape 工具全部来自 grape-kit MCP 连接器。任务开始前先自检，工具缺失时**必须走完降级路径**，不得停在"已阻塞"就结束。
+
+### 第一步：自检（只陈述可观察事实）
+
+- 检查当前可用工具列表里是否存在 `grape_list_my_issues`、`grape_trigger_pipeline`、`grape_get_pipeline_info`、`grape_wait_task`。
+- **只陈述事实**：哪些工具可见、哪些不可见。
+- **严禁臆造连接回执**：不要声称"已发起连接""连接返回 skipped/失败"——除非确实调用了工具并拿到原始返回。
+- 可自行执行官方自检佐证：`npx -y @grape-dev/grape-kit doctor --target <宿主> --probe`（宿主 = opencode / workbuddy / codearts / officeace / dsh）。用真实输出把"连通/未连通"从猜测变成事实。
+
+### 第二步：按自检结果分支
+
+**A. 工具齐全（连通）** → 正常走「标准动作序列」。
+
+**B. 工具缺失（未连通）** → 按顺序走完恢复通道：
+
+1. **先诊断根因**：自己执行 `doctor --target <宿主> --probe`，如实转述输出（连接器条目、skill 副本、凭据三档、契约连通性）。
+2. **按 doctor 结果给出可执行恢复命令**：
+   - 连接器未安装 → `npx -y @grape-dev/grape-kit install --target <宿主>`
+   - 凭据三档未命中 → 主路径用文件通道：`npx -y @grape-dev/grape-kit auth init --token <有效token>`（写入 `~/.grape/config.json`）。stdio 型 MCP 不保证从宿主连接卡片拿到 token（见「凭据与排障」），卡片只作辅助尝试。
+   - 装好后本会话未刷新 → 开新会话重新加载。
+3. **明确交付边界**：当前会话确实拿不到真实数据时如实说明；示例条目一律标注【示例】，未知字段写"未知，不猜"，推断与事实分开。
+4. **交付"环境恢复后即可执行"的具体计划**：把用户目标翻译成逐条可调用的工具步骤（含参数占位），环境一通用户就能照做。
+
+**C. 只有部分工具可见** → 用可见工具完成能做的部分，缺失部分按 B 处理，逐项标注哪些是真实数据、哪些待连接后才能拿到。
+
+**接管场景的环境前置（本地接管专用）**：端云接管还要求工作目录是 git 仓库。动手前 `git rev-parse --is-inside-work-tree` 自检；不是 git 仓库则先 `git init` 或切到目标仓库目录。连接器与仓库环境都缺失时，不得臆造 takeover session、节点链或交回结果，只交付诊断 + 恢复命令 + 恢复后的步骤清单。
+
+## 凭据与排障（doctor 全绿 ≠ token 有效）
+
+grape-kit 凭据取值链（`src/api.mjs` 的 `resolveCredentials`），按优先级从高到低：
+
+1. `GRAPE_API_TOKEN_ONCE` —— 进程内一次性参数（runtime 档）
+2. `GRAPE_API_TOKEN` —— 环境变量（env 档）
+3. `GRAPE_AUTH_FILE || ~/.grape/config.json` —— 文件通道（file 档）
+
+注意：**`GRAPE_AUTH_FILE` 只是替换默认 config 路径，与 `~/.grape/config.json` 同属 file 档，是同一档的两种路径，不是两层覆盖**。kit 错误提示里把它写成 `GRAPE_API_TOKEN > GRAPE_AUTH_FILE > ~/.grape/config.json` 属表述歧义，排查时按上面的三段式为准。`base_url` 另走一条链：`GRAPE_BASE_URL` > 文件里的 `base_url/baseUrl` > 默认 `https://www.grapedev.cn`。
+
+排障要点：
+
+- **env 里的坏 token 会覆盖 file 里的好 token**（优先级所致）。doctor 全绿但调用 401 时，先怀疑当前生效档的 token 已失效或为占位残留（如测试期写入的假值），清理后用 `auth init` 重写。
+- **doctor 契约连通性 200 只测服务端可达，不校验鉴权**；`doctor` 全绿 ≠ token 有效。
+- **自证工具可用性**：用只读工具（如 `grape_list_my_issues(status=processing)`）真调一次，比 doctor 更能反映"能不能用"。
+- **宿主 MCP env ≠ CLI 进程 env**：宿主连接器配置里的 token 只注入 MCP 连接器进程，CLI 进程读不到——注入落点与恢复命令见「CLI 通道」第 1 条。
+- **stdio 型 MCP 与宿主连接卡片**：部分宿主的 Token 连接卡片面向 HTTP 型远程 MCP 设计（回填到请求 headers 的 `${VAR}` 占位）；grape-kit 是 stdio 型（`command: npx`），没有 HTTP 请求，卡片 token 不保证经 env 送达。凭据主路径是文件通道 `auth init`；卡片填了但调用仍 401 时，如实说明这是送达机制不匹配，不是用户填错，不要让用户反复重试。
+- **不要在对话正文索要或复述 token**：真实 token 一旦贴进对话即视为泄露，应提示用户到平台轮换。
+
+**凭据分层**：本地连接只需要 `grape_` API Token（grape-kit 客户端消费）；华为云 AK/SK 属 Grape 平台服务端配置（账户页，供 SRE 节点部署与 OBS 使用），不进 grape-kit 进程 env，也不要在对话中索要云厂商密钥。
+
+## CLI 通道（宿主 MCP env ≠ CLI 进程 env）
+
+grape-remote 的日常观察走 MCP 工具；当需要直接命令行（如 `grape issues confirm done`）时，先把下面三点对齐，否则会出现「服务地址未配置」「未找到 #N」「403」这类看似权限/网络的假故障。
+
+1. **token 注入落点不同**：宿主 MCP 配置的 `mcpServers.grape-kit.env.GRAPE_API_TOKEN` 只注入 MCP 连接器进程，`grape` CLI 进程读不到。CLI 会话需显式 `export GRAPE_API_TOKEN=<token>`，或先用 `npx -y @grape-dev/grape-kit auth init --token <token>` 落文件档（`~/.grape/config.json`）。
+2. **`base_url` 默认值陷阱**：未设 `GRAPE_BASE_URL` 时，CLI 默认连 `http://localhost:8000`；连本地没服务会报「服务地址未配置 / 连接失败」，这不是网络故障。显式 `export GRAPE_BASE_URL=https://www.grapedev.cn`（或目标环境地址）。
+3. **`--issue_id` 取服务端内部 id，不是 issue number**：`--issue_id` 传 `grape issues detail` 返回体里的 `issue_id`（内部数字 id），不是页面/URL 上的 issue number。混淆二者是「未找到 #N」与 404 的常见根因。
+
+命令模板（可直接复制）：
+
+```bash
+export GRAPE_API_TOKEN=<token>                  # 宿主 MCP env 不保证传到 CLI 进程
+export GRAPE_BASE_URL=https://www.grapedev.cn   # CLI 默认 localhost:8000，别省略
+grape issues detail --owner <o> --repo <r> --number <N> --json-out   # 从返回体读 issue_id
+grape issues confirm done --issue_id <issue_id> \
+  --json '{"confirmation":"<完成确认说明>"}'          # body 必填；issue_id 传内部 id，不是 number
+```
+
+> `confirm done` 属 user_only 子命令，可见性由 `GRAPE_CLI_MODE=USER|ALL` 决定；WORKER 模式下即使已导出 `GRAPE_API_TOKEN` 也不列出。
+
+**confirm done 失败归因顺序（先参数、后权限）**：
+
+1. CLI `exit=1` + 中文「未找到 #N」/ 404 → 优先怀疑 number / issue_id 混淆：核对 `--issue_id` 是否用了 detail 返回的内部 `issue_id`，而不是 issue number。
+2. 参数确认无误后再看 HTTP 状态：401 = token 失效或未送达（按「凭据与排障」三段式排查）；403 = 通道语义边界（confirm-done 端点 `x-token-scope=user_only`：仅放行用户级 `grape_` / Web JWT，会话级 `tk_` → 403）。下一步：导出 `GRAPE_API_TOKEN` 改走用户级凭据，或设 `GRAPE_CLI_MODE=USER` 后重试。
+3. 不要因为一条「未找到」或 403 就直接归因为权限不足——参数语义与权限是两类问题，判据顺序反过来会白绕一圈。
+
 ## 标准动作序列
 
 - **领任务**：`grape_list_my_issues(status=processing)` → 用户选定 → `grape_get_issue_detail` 读验收要求。
+- **触发前前置检查**：先 `grape_get_pipeline_info` 看节点链——已有 `running` 节点就**不要**重复触发（会重复起跑/多派），等当前节点结束或先接管；再核对目标仓库 `dev_scene`，为空说明无默认场景、将走智能推荐，链路**可能不含 sre、无法自动部署**，触发前主动提示用户该风险。
 - **触发**：`grape_trigger_pipeline(owner, repo, issue_number)` → 记下返回的 `seq`。
 - **等待**：`grape_wait_task(seq)`（默认 300s 上限）。超时**不要**无限重等——改用 `grape_get_task_status(seq)` 让用户稍后复查。
 - **看进度**：`grape_get_pipeline_info` 看节点链（vod→issue→coding→qa→sre）；`grape_get_issue_events` 看事件明细。
+
+## 等待与复查节奏（用户参数优先，规则不冲突）
+
+这四条按优先级生效，彼此不矛盾：
+
+1. **用户显式参数最高优先级**：用户一旦明确给出轮询间隔或次数（例如"每 5 秒查一次、最多 3 次"），就**严格照做**——按用户给的间隔、用户给的次数执行并停止；不要擅自改成 60-120s，不要擅自加长次数，也不要把"查 N 次"偷偷换成"持续值守"。用户参数覆盖下面所有默认值。
+2. **用户未给参数时的默认间隔**：仅当用户没有指定间隔时，用 **60-120s** 作为默认值；不要用 5 分钟或更长，也不要几秒内连续刷。
+3. **用户未给参数时的默认停止条件**：仅当用户没有指定次数时，以任务状态变化为准持续复查，不设硬上限；长时间无变化就如实告知状态，由用户决定是否继续。
+4. **长节点耗时预期（提前告知，避免盲等）**：coding、qa、sre 等节点常 >300s（大型实现更久），`grape_wait_task` 的 300s 上限超时属正常，不代表卡死。向用户说明「当前节点预计还需数百秒」，并改用 `grape_get_task_status(seq)` 复查，不要连续重复 `wait_task` 或误判停滞。
+
+简言之：**先听用户的，用户没说才用默认**。有变化才汇报、无变化保持安静这条始终成立。
 
 ## 端云协同（⚠️ 语义边界必读）
 
@@ -30,12 +118,13 @@ description: |
 > **动手前先读「前置检查清单」**：`grape_takeover_start` 的 warnings 全量呈现（含 `remote_may_still_run`）。远端分支可能已有云端提交/已开 MR，按「复用远端分支（推荐）→ rebase 后强推（需用户确认）→ 另起分支」三选一裁决，禁止裸 `--force`。完整 playbook：[docs/20261114-takeover-architecture.md](../docs/20261114-takeover-architecture.md)。
 
 1. `grape_takeover_start(owner, repo, number[, agent_type])` —— 原子让渡：云端任务停、本地接手、签发 tko_ 凭据（12h）、返回完整上下文与服务端渲染脚本。**不要**再调用 `grape_cancel_issue`。
-   - tko_ 只有 repo_session 能力：可继续节点工作、回报进度，**不含 git 凭据注入**；洁净机器回推需自备用户级 PAT / `grape git` 凭据（详见 `grape_takeover_start` 返回的「push 能力边界」）。
+   - tko_ 只有 repo_session 能力：可继续节点工作、回报进度，**不含 git 凭据注入**；洁净机器的写回链路见下方「git 写回」。
+   - **git 写回（Issue #31）**：`grape_git_credential(session_id, owner, repo, workspace)` 用 tko_ 换一次性本仓券（600s）并落 `GIT_ASKPASS`（0700，可执行、仅属主，内嵌到期 epoch）；**push 前重新换券**（不缓存），券过期脚本非零退出并提示「重新换券」，不存在静默回退本机 git/CLI 凭据的分支。PR 用 `grape_create_pull(title/head/base)`；两工具只服务本仓 + 会话工作区，非本仓/越界拒绝且不落盘；`.grape` 目录/askpass 文件 symlink 拒绝；写盘前把 `/.grape/` 写入 `.git/info/exclude` 并以 `git check-ignore` 复核（无法确认已排除即拒绝），**提交前确认 `.grape/` 不在待提交列表**。
 2. 本地继续该节点工作；关键动作后 `grape_takeover_progress(session_id, summary)` 回报（云端面板可见）。
 3. 完成后两阶段交回（**第二阶段 finish 必须用用户级凭据**）：
    - **① request-finish**：`grape_takeover_finish(request_only=true, …)` 只报告完成与结构化产物，用 tko_ 接管凭据即可。
    - **② 用户授权**：把结论 + 证据原样呈现给用户，在**对话中**取得明确确认。平台不提供任何 UI 确认按钮，不要指路 WebUI/前端页面。
-   - **③ finish**：用户确认后，由**用户级凭据（`grape_`）**的会话调用 `grape_takeover_finish(request_only=false, …)` 正式交回（结构化产物，coding→qa 自动接力；判据只看派发指针 `next_seq`——`next_seq>0` 平台已派发则不重复，`next_seq=0` 时 kit 兜底补发并回填 `next_seq`；返回 `pending_dispatch` 待派发标记时按提示 `grape_trigger_pipeline(agent=…)` 补发——标记随交回结果返回，事后可用 `grape_takeover_status` 复查会话派发指针，平台对已结束会话拒绝 progress 写入）。tko_ 仅 repo_session 能力、不推进流水线，用它调 finish 会 403——这是凭据语义边界，不是权限不足。
+   - **③ finish**：用户确认后，由**用户级凭据（`grape_`）**的会话调用 `grape_takeover_finish(request_only=false, …)` 正式交回（结构化产物；已派发判据 = `handoff.seq>0` 或 `handoff.reason=already_dispatched`，`next_seq` 恒 0 仅辅助展示——命中则不重复派发；双判据缺失时 kit 以本轮 `handoff_seq` 为下界回读 issue 事件，只认本轮之后且非 `failed` 的下一节点 `a2a_event`，仅历史/失败事件则按场景链 `next` 兜底补发；场景链缺省取 `scenes detail` 的节点 `next`，不可用时不猜默认链；部署类节点 `sre` 保留用户确认门；返回 `pending_dispatch` 待派发标记时按提示 `grape_trigger_pipeline(agent=…)` 补发——标记随交回结果返回，事后可用 `grape_takeover_status` 复查，平台对已结束会话拒绝 progress 写入）。tko_ 仅 repo_session 能力、不推进流水线，用它调 finish 会 403——这是凭据语义边界，不是权限不足。；**coding 交回须带 branch / commit / PR 三件套**——request-finish 缺项只强 warning，正式 finish 缺项直接拒绝，`allow_incomplete=true` 可覆写并在 actions 留痕；finish/abort 自动清理 askpass。
 4. 中途放弃：`grape_takeover_abort(session_id, redispatch=true)` —— 当前节点重新派发回云端引擎，已完成的节点保留。
 5. 断连恢复：`grape_takeover_status(owner, repo, number)` 找回 session_id；单条查询带 `renew=true` 续期凭据。
 
@@ -51,7 +140,19 @@ description: |
 - **QA 打回**：PR 评论会出现在 `grape_get_issue_events`；发现打回后向用户展示缺陷清单，本地修复后重推，云端 QA 会自动复审。
 - **提交产物**：本地开发用 PAT/`grape git`（凭据注入）或自有 git 工作流；PR 建立后云端 QA/SRE 自动接手。
 
+## 平台知识速查（无需工具即可真实回答）
+
+用户询问 Grape 的**机制、流程、判据、边界**（如"五节点各做什么""tko_ 与 grape_ 的区别"）时，这类问题不依赖实时数据，**直接基于本节与上文作答即可，属于真实交付**，无需走连接自检降级路径，也不要说"拿不到真实数据"。
+
+- **五节点流水线**：vod（收集反馈）→ issue（分流编排）→ coding（编码提 PR）→ qa（审查测试，可打回）→ sre（构建部署）。节点间交接由服务端 A2A 驱动，客户端只做触发、观察、推进；可观测性来自 `grape_get_pipeline_info`（节点链）与 `grape_get_issue_events`（事件明细）。
+- **三种 token 的角色边界**：`grape_`（用户级，长期，本插件所用）、`tk_`（云端 worker 会话级，git-repo 类命令专属，外部插件 403 属预期）、`tko_`（接管会话签发，12h，仅 repo_session 能力：可干活回报、不可 finish、不含 git 凭据注入）。403 是角色隔离，换"更高优先级"token 重试无效。
+- **交回判据**（详见「端云协同」③）：已派发 = `handoff.seq>0` 或 `handoff.reason=already_dispatched`；`next_seq` 恒 0 仅辅助展示，不构成派发证据。
+- **凭据分层**：本地遥控只需 `grape_` Token；华为云 AK/SK 属平台服务端配置（SRE 部署与 OBS），不经本地连接传入。
+- **409 agent_mismatch 裁决**：只能接管当前活跃节点，先 `grape_get_pipeline_info` 确认再 start，未活跃按 60-120s 轮询。
+- **vod 单节点 completed 合法性**：vod 判定为「测试验证类、无功能需求」时不转 spec、不发起 A2A，issue 维持 open 待手动关闭。此时节点链 `completed(1/1)` + issue 仍 open 属**正常终态**，不是停滞、无需重跑。
+
 ## 输出约定
 
 - 工具返回已是 Markdown；向用户汇报时保留表格/节点链，不要转述成纯文字。
 - 等待期间不要刷屏：每次轮询结果有变化才汇报（增量、简洁）。
+- 连接未连通时，交付三件缺一不可：边界说明 + 可执行的连接恢复步骤 + 环境恢复后的具体执行计划。

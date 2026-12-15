@@ -1,24 +1,30 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { existsSync, readFileSync, readdirSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { TOOLS, toolDefs, findTool } from '../src/tools.mjs'
 import * as R from '../src/render.mjs'
 
-test('工具面共 49 个且命名规范', () => {
-  assert.equal(TOOLS.length, 49)
+test('工具面共 55 个且命名规范', () => {
+  assert.equal(TOOLS.length, 55)
   for (const t of TOOLS) {
     assert.match(t.name, /^grape_[a-z_]+$/)
     assert.ok(t.description.length >= 12, `${t.name} 描述过短`)
     assert.equal(t.schema.type, 'object')
   }
-  assert.equal(toolDefs().length, 49)
+  assert.equal(toolDefs().length, 55)
   assert.ok(findTool('grape_trigger_pipeline'))
   assert.equal(findTool('nope'), null)
 })
 
 test('高危/越权命令不在工具面', () => {
   const names = new Set(TOOLS.map((t) => t.name))
-  for (const banned of ['terminate', 'delete', 'remove', 'git_repo', 'credential', 'token']) {
+  for (const banned of ['terminate', 'delete', 'remove', 'git_repo', 'token']) {
     assert.ok(![...names].some((n) => n.includes(banned)), `工具面不应含 ${banned}`)
+  }
+  // Issue #31：credential 收窄为「一次性本仓券」单一入口，其它 credential 形态仍不得暴露
+  for (const n of names) {
+    if (n.includes('credential')) assert.equal(n, 'grape_git_credential', `credential 只允许 grape_git_credential，实际 ${n}`)
   }
 })
 
@@ -184,43 +190,169 @@ function withFakeFetch(handler, fn) {
   return Promise.resolve(fn()).finally(restore)
 }
 
-test('审核三工具 native 不再崩溃，直调真实端点，描述标注会话级通道', async () => {
+test('审核工具对齐 review.decide 契约：解析 issue_id + 新请求体，旧 comment 入参兼容', async () => {
   const calls = []
   await withFakeFetch(async (url, opts) => {
     const u = String(url)
     calls.push({ url: u, method: opts.method, body: opts.body ? JSON.parse(opts.body) : null })
-    const payload = u.endsWith('/api/issues/acme/demo') && opts.method === 'GET'
-      ? { issues: [{ issue_number: 5, id: 77 }] }
-      : { ok: true, issue_number: 5 }
+    const payload = u.endsWith('/api/issues/acme/demo/5') && opts.method === 'GET'
+      ? { issue_number: 5, issue_id: 77 }
+      : { changed: true, status: 'processing' }
     return new Response(JSON.stringify(payload), { status: 200, headers: { 'content-type': 'application/json' } })
   }, async () => {
-    const cases = [
-      ['grape_review_pass', { owner: 'acme', repo: 'demo', number: 5, comment: '放行' }, /\/api\/issues\/acme\/demo\/5\/review-pass$/, { comment: '放行' }],
-      ['grape_review_reject', { owner: 'acme', repo: 'demo', number: 5, comment: '缺校验' }, /\/api\/issues\/acme\/demo\/5\/review-reject$/, { comment: '缺校验' }],
-      ['grape_confirm_done', { owner: 'acme', repo: 'demo', number: 5, confirmation: '已完成' }, /\/api\/issues\/77\/confirm-done$/, { confirmation: '已完成' }],
-    ]
-    for (const [name, args, pathRe, body] of cases) {
-      const t = findTool(name)
-      assert.match(t.description, /tk_|会话级/, `${name} 描述必须标注真实可用通道`)
-      calls.length = 0
-      await t.native(args)
-      const post = calls.find((c) => c.method === 'POST')
-      assert.ok(post, `${name} 应发出 POST`)
-      assert.match(post.url, pathRe, `${name} endpoint`)
-      assert.deepEqual(post.body, body, `${name} body`)
-    }
+    const pass = findTool('grape_review_pass')
+    assert.match(pass.description, /tk_|会话级/, 'grape_review_pass 描述必须标注真实可用通道')
+    calls.length = 0
+    const passResult = await pass.native({ owner: 'acme', repo: 'demo', number: 5, comment: '放行' })
+    assert.ok(!calls.some((c) => String(c.url).endsWith('/api/issues/acme/demo')), '解析 issue_id 不应走默认分页列表')
+    const passPost = calls.find((c) => c.method === 'POST')
+    assert.ok(passPost, 'grape_review_pass 应发出 POST')
+    assert.match(passPost.url, /\/api\/issues\/77\/review-pass$/, 'review-pass 走契约 issue_id 端点')
+    assert.deepEqual(passPost.body, { target: 'processing', evidence: '放行', pr_number: 0 }, '旧 comment 映射为 evidence')
+    assert.match(pass.render(passResult), /审核通过/)
+
+    const reject = findTool('grape_review_reject')
+    assert.match(reject.description, /tk_|会话级/, 'grape_review_reject 描述必须标注真实可用通道')
+    calls.length = 0
+    const rejectResult = await reject.native({ owner: 'acme', repo: 'demo', number: 5, comment: '缺校验' })
+    const rejectPost = calls.find((c) => c.method === 'POST')
+    assert.ok(rejectPost, 'grape_review_reject 应发出 POST')
+    assert.match(rejectPost.url, /\/api\/issues\/77\/review-reject$/, 'review-reject 走契约 issue_id 端点')
+    assert.deepEqual(rejectPost.body, { target: 'processing', reason: '缺校验' }, '旧 comment 映射为 reason')
+    assert.match(reject.render(rejectResult), /打回/)
+
+    const done = findTool('grape_confirm_done')
+    assert.match(done.description, /tk_|会话级/, 'grape_confirm_done 描述必须标注真实可用通道')
+    calls.length = 0
+    await done.native({ owner: 'acme', repo: 'demo', number: 5, confirmation: '已完成' })
+    const donePost = calls.find((c) => c.method === 'POST')
+    assert.ok(donePost, 'grape_confirm_done 应发出 POST')
+    assert.match(donePost.url, /\/api\/issues\/77\/confirm-done$/, 'confirm-done endpoint')
+    assert.deepEqual(donePost.body, { confirmation: '已完成' }, 'confirm-done body')
   })
 })
 
+test('review.decide 新入参生效，非法 target / 缺意见 / 非整数 pr_number 本地拒绝', async () => {
+  const calls = []
+  await withFakeFetch(async (url, opts) => {
+    const u = String(url)
+    calls.push({ url: u, method: opts.method, body: opts.body ? JSON.parse(opts.body) : null })
+    const payload = u.endsWith('/api/issues/acme/demo/5') && opts.method === 'GET'
+      ? { issue_number: 5, issue_id: 77 }
+      : { changed: true, status: 'processing' }
+    return new Response(JSON.stringify(payload), { status: 200, headers: { 'content-type': 'application/json' } })
+  }, async () => {
+    calls.length = 0
+    await findTool('grape_review_pass').native({ owner: 'acme', repo: 'demo', number: 5, target: 'processing', evidence: '证据', pr_number: 42 })
+    assert.deepEqual(calls.find((c) => c.method === 'POST').body, { target: 'processing', evidence: '证据', pr_number: 42 })
+
+    calls.length = 0
+    await findTool('grape_review_reject').native({ owner: 'acme', repo: 'demo', number: 5, target: 'awaiting_input', reason: '补充信息' })
+    assert.deepEqual(calls.find((c) => c.method === 'POST').body, { target: 'awaiting_input', reason: '补充信息' })
+
+    await assert.rejects(
+      findTool('grape_review_pass').native({ owner: 'a', repo: 'b', number: 1, target: 'done' }),
+      (e) => e.status === 400 && /done|confirm-done/.test(e.message),
+      'pass 不接受 target=done（完成只能人工 confirm-done）',
+    )
+    await assert.rejects(
+      findTool('grape_review_reject').native({ owner: 'a', repo: 'b', number: 1, target: 'done', reason: 'x' }),
+      (e) => e.status === 400,
+      'reject target 仅允许 processing / awaiting_input',
+    )
+    await assert.rejects(
+      findTool('grape_review_reject').native({ owner: 'a', repo: 'b', number: 1 }),
+      (e) => e.status === 400 && /reason|comment|意见/.test(e.message),
+      'reject 必须带 reason / comment',
+    )
+    await assert.rejects(
+      findTool('grape_review_pass').native({ owner: 'a', repo: 'b', number: 1, pr_number: 1.5 }),
+      (e) => e.status === 400,
+      'pr_number 必须是非负整数',
+    )
+  })
+})
+
+test('review.decide 回执按 changed/status/reason 渲染，未命中给下一步', () => {
+  const pass = findTool('grape_review_pass')
+  const md = pass.render({ changed: false, status: 'processing', reason: 'not_pending_review' })
+  assert.match(md, /not_pending_review/, '应透出服务端 reason')
+  assert.match(md, /processing/, '应透出回读 status')
+  assert.match(md, /grape_get_pipeline_info|核对|重试/, '未命中应给下一步')
+})
+
 test('审核工具 403 抛出带修复动作的通道提示', async () => {
+  const calls = []
   await withFakeFetch(
-    async () => new Response(JSON.stringify({ detail: 'forbidden' }), { status: 403, headers: { 'content-type': 'application/json' } }),
+    async (url, opts) => {
+      calls.push({ url: String(url), method: opts.method })
+      // 先成功解析 issue_id，再让 review POST 返回 403，模拟真实通道边界
+      if (String(url).endsWith('/api/issues/a/b/1') && opts.method === 'GET') {
+        return new Response(JSON.stringify({ issue_number: 1, issue_id: 88 }), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      return new Response(JSON.stringify({ detail: 'forbidden' }), { status: 403, headers: { 'content-type': 'application/json' } })
+    },
     async () => {
       const { GrapeApiError } = await import('../src/api.mjs')
       await assert.rejects(
-        findTool('grape_review_pass').native({ owner: 'a', repo: 'b', number: 1 }),
+        findTool('grape_review_pass').native({ owner: 'a', repo: 'b', number: 1, comment: '放行' }),
         (e) => e instanceof GrapeApiError && e.status === 403 && /tk_|会话级/.test(e.hint),
       )
+      assert.ok(calls.some((c) => c.method === 'POST'), '403 发生在 review POST 上')
+    },
+  )
+})
+
+test('confirm_done 403 归因 user_only 通道，不复用审核端点的 tk_ 专属提示', async () => {
+  await withFakeFetch(
+    async (url, opts) => {
+      if (String(url).endsWith('/api/issues/a/b/1') && opts.method === 'GET') {
+        return new Response(JSON.stringify({ issue_number: 1, issue_id: 88 }), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      return new Response(JSON.stringify({ detail: 'forbidden' }), { status: 403, headers: { 'content-type': 'application/json' } })
+    },
+    async () => {
+      const { GrapeApiError } = await import('../src/api.mjs')
+      await assert.rejects(
+        findTool('grape_confirm_done').native({ owner: 'a', repo: 'b', number: 1, confirmation: '已完成并核实' }),
+        (e) => {
+          assert.ok(e instanceof GrapeApiError && e.status === 403)
+          assert.match(e.hint, /user_only|用户级/, 'confirm-done 应归因 user_only / 用户级凭据')
+          assert.match(e.hint, /GRAPE_CLI_MODE=USER|Web JWT|WebUI/, '应给出用户级凭据或 WebUI 的下一步')
+          assert.doesNotMatch(e.hint, /仅放行会话级 tk_/, '不得复用审核端点的「仅 tk_」方向')
+          return true
+        },
+      )
+    },
+  )
+})
+
+test('审核/确认完成直读 issue detail 解析 issue_id，不受列表默认 per_page=20 分页影响', async () => {
+  const calls = []
+  await withFakeFetch(
+    async (url, opts) => {
+      const u = String(url)
+      calls.push({ url: u, method: opts.method })
+      // 模拟目标 issue 不在列表首页：列表只返回第一页，不含 #47
+      if (u.endsWith('/api/issues/acme/demo') && opts.method === 'GET') {
+        return new Response(JSON.stringify({ issues: [{ issue_number: 1, id: 11 }], total: 47, per_page: 20, has_more: true }), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      if (u.endsWith('/api/issues/acme/demo/47') && opts.method === 'GET') {
+        return new Response(JSON.stringify({ issue_number: 47, issue_id: 4700 }), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      return new Response(JSON.stringify({ changed: true, status: 'processing' }), { status: 200, headers: { 'content-type': 'application/json' } })
+    },
+    async () => {
+      calls.length = 0
+      await findTool('grape_review_pass').native({ owner: 'acme', repo: 'demo', number: 47, comment: '放行' })
+      const listCalls = calls.filter((c) => String(c.url).endsWith('/api/issues/acme/demo'))
+      assert.equal(listCalls.length, 0, '不应依赖列表首页解析 issue_id')
+      assert.ok(calls.some((c) => String(c.url).endsWith('/api/issues/4700/review-pass')), '应按 detail 的 issue_id 发审核请求')
+
+      calls.length = 0
+      await findTool('grape_confirm_done').native({ owner: 'acme', repo: 'demo', number: 47, confirmation: '已完成' })
+      assert.ok(!calls.some((c) => String(c.url).endsWith('/api/issues/acme/demo')), 'confirm-done 不应走列表分页解析')
+      assert.ok(calls.some((c) => String(c.url).endsWith('/api/issues/4700/confirm-done')), '应按 detail 的 issue_id 发 confirm-done')
     },
   )
 })
@@ -545,3 +677,52 @@ test('SJ5 目标宿主全为 damaged：空命令文案说「配置损坏待修�
 })
 
 
+
+/* ── Issue #29：grape_get_skill_detail 去 3000 字静默截断 ── */
+
+/** 落盘目录快照（前缀 grape-kit-skill-），用于「未超阈值不落盘」的分档断言，与用例顺序无关 */
+const dumpSnap = () => new Set(readdirSync(tmpdir()).filter((n) => n.startsWith('grape-kit-skill-')))
+
+test('#29 skill_detail >3000 字全文直出，可读到结尾标记', () => {
+  const t = findTool('grape_get_skill_detail')
+  const body = `${'技能正文 filler line\n'.repeat(300)}ENDING-MARKER-29`
+  assert.ok(body.length > 3000, '用例前提：正文 >3000 字')
+  assert.ok(Buffer.byteLength(body, 'utf8') <= 65536, '用例前提：正文 ≤64KB')
+  const before = dumpSnap()
+  const out = t.render({ skill_id: 's1', name: 'demo-skill', content: body })
+  assert.match(out, /^### demo-skill\n\n/, '标题行保持原渲染风格')
+  assert.ok(out.includes('ENDING-MARKER-29'), '>3000 字的结尾标记必须可读（不得静默截断）')
+  assert.ok(out.includes(body), '≤64KB 应全文直出')
+  assert.ok(!out.includes('已截断'), '未截断不得出现截断标注')
+  assert.deepEqual(dumpSnap(), before, '≤64KB 不落盘')
+})
+
+test('#29 skill_detail >64KB 落盘临时文件，返回路径 + 前 2000 字预览并显式标注', () => {
+  const t = findTool('grape_get_skill_detail')
+  // 22000 个汉字 = 66000 字节 > 65536，而字符数 < 65536：阈值必须按 UTF-8 字节判定
+  const body = `${'技'.repeat(22000)}TAIL-CHN`
+  const bytes = Buffer.byteLength(body, 'utf8')
+  assert.ok(bytes > 65536 && body.length < 65536, '用例前提：字节超阈值而字符数未超')
+  const before = dumpSnap()
+  const out = t.render({ skill_id: 'big', name: 'big-skill', content: body })
+  const m = /已截断，全文在 (.+?)（共 (\d+) 字节）/.exec(out)
+  assert.ok(m, '必须显式标注「已截断，全文在 <path>」并给出字节数')
+  const [, path, bytesInNotice] = m
+  assert.ok(dumpSnap().size > before.size, '超阈值必须落盘')
+  assert.ok(existsSync(path), `临时文件应存在：${path}`)
+  assert.equal(bytesInNotice, String(bytes), '标注的字节数口径为 UTF-8 字节')
+  assert.equal(readFileSync(path, 'utf8'), body, '落盘内容与 API 返回逐字节一致')
+  assert.ok(out.includes(body.slice(0, 2000)), '含前 2000 字预览')
+  assert.ok(!out.includes(body.slice(0, 2001)), '预览恰好 2000 字，不全量透出')
+})
+
+test('#29 skill_detail 恰为 65536 字节（64KB 边界）全文直出且不落盘', () => {
+  const t = findTool('grape_get_skill_detail')
+  const body = `${'x'.repeat(65531)}BOUND`
+  assert.equal(Buffer.byteLength(body, 'utf8'), 65536, '用例前提：恰好 65536 字节')
+  const before = dumpSnap()
+  const out = t.render({ skill_id: 'edge', name: 'edge-skill', content: body })
+  assert.ok(out.includes(body), '边界值应全文直出')
+  assert.ok(!out.includes('已截断'), '边界值不得出现截断标注')
+  assert.deepEqual(dumpSnap(), before, '边界值不落盘')
+})
