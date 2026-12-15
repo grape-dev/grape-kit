@@ -360,6 +360,22 @@ test('Issue #53 CHANGELOG 0.5.3 节覆盖落盘 / 凭据分流 / 只读工具（
   }
 })
 
+/* ── #53 发版簿记：#31 GIT_ASKPASS 0700 随 0.5.3 发布，summary 已点名，Fixed 节须有条目 ── */
+
+test('Issue #53/#31 CHANGELOG 0.5.3 节 Fixed 记录 GIT_ASKPASS 0700 条目', () => {
+  const md = read('CHANGELOG.md')
+  const at = md.search(/^## 0\.5\.3 \(2026-12-09\)$/m)
+  assert.ok(at >= 0, '0.5.3 节应存在')
+  const next = md.slice(at + 1).search(/^## /m)
+  const body = next === -1 ? md.slice(at) : md.slice(at, at + 1 + next)
+  const fixedAt = body.search(/^### Fixed$/m)
+  assert.ok(fixedAt >= 0, '0.5.3 节应有 ### Fixed 小节（#31 与 #57 修复同处）')
+  const fixed = body.slice(fixedAt)
+  assert.match(fixed, /GIT_ASKPASS/, '0.5.3 Fixed 节应记录 #31 GIT_ASKPASS 可执行位修复')
+  assert.match(fixed, /0700/, '0.5.3 Fixed 节应写明 0700 权限位（0600 下 git 无法执行 askpass）')
+  assert.match(fixed, /#31/, '0.5.3 Fixed 节应带需求号 #31（与节首 summary 点名一致）')
+})
+
 /* ── QA 第 5 轮（PR #61）：docs/ 也是工具面与架构口径载体（CONTRIBUTING §7） ── */
 
 test('Issue #53 docs/ 架构文档工具面与 TOOL_NAMES 同源（不得残留 41 工具面）', () => {
