@@ -1702,10 +1702,11 @@ export const TOOLS = [
    * 导致 agent 节点失败后无自愈路径，只能请用户去 WebUI 点「重试」。 */
   {
     name: 'grape_retry_event',
-    description: '重试一个失败或卡住的事件节点（不是整条流水线）。'
+    description: '⚠️ 用户决策层动作：重试事件前必须向用户确认目标 seq。'
+      + '重试一个失败或卡住的事件节点（不是整条流水线）。'
       + '什么时候用：某个节点事件 status=failed，或 running 超过 10 分钟无进展，且失败原因是上游瞬时抖动（网络/引擎/凭据临时不可用）——重跑该节点即可继续，流水线其余节点成果不动。'
       + '什么时候别用：① 整条 issue 已 cancelled/failed、要从终态整体拉回 → 用 grape_resume_issue；② 失败源于代码或技能内容本身（需要改代码）→ 重试只会再失败一次，先修内容；③ 想补发下游交接（上游已完成但没 handoff）→ 那是 a2a-redo，不是本工具。'
-      + '⚠️ 用户决策层动作：会真实消耗引擎并可能改变流水线状态，调用前必须向用户确认目标 seq。'
+      + '本工具会真实消耗引擎并可能改变流水线状态。'
       + '端点：POST /api/events/{seq}/redispatch。非终态任务（dispatched/running）重新排队；终态或缺失任务按原快照重新入队，事件状态回写 running。服务端对同一 seq 有 30s 幂等回放，重复调用回放上一次回执，不会重复建任务。'
       + '入参语义：seq 是事件序号（events 表全局单调），不是 issue 编号；用 grape_get_issue_events 或 grape_get_task_status 拿到失败节点的 seq。'
       + '选项：local_only 强制原机器重跑（原 runtime 不可用会 4xx，不自动换机）；refresh_binding 按场景当前 skill/引擎绑定重建载荷（改了场景绑定后用这个）；clear_self_loop 先清自循环标记再重派（需 reason，仅 owner/维护者）。'
@@ -1829,10 +1830,11 @@ export const TOOLS = [
   },
   {
     name: 'grape_switch_credential_scope',
-    description: '把一台设备（runtime 凭据）在「个人 ↔ 仓库」之间切换作用域。'
+    description: '⚠️ 用户决策层动作：切 scope 前必须向用户确认目标 cid 与目标 scope。'
+      + '把一台设备（runtime 凭据）在「个人 ↔ 仓库」之间切换作用域。'
       + '什么时候用：本机设备接入时选了个人级，但现在想让它只服务某个仓库的流水线（或反过来从仓库级收回个人级）。这是 Workers 设备页那个 scope 切换按钮的等价能力。'
       + '什么时候别用：想改的其实是「仓库归属组织」→ 用 grape_migrate_repo；想改技能作用域 → 用 grape_convert_skill。'
-      + '⚠️ 用户决策层动作：切 scope 会改变该设备的授权与派发边界（谁能用、能被哪些仓库派发），调用前必须向用户确认目标 cid 与目标 scope。'
+      + '切 scope 会改变该设备的授权与派发边界（谁能用、能被哪些仓库派发）。'
       + '端点：PUT /api/settings/runtime-credentials/{cid}/scope。仅凭据 owner、仅 active 凭据可改；不允许设为 global（服务端直接 400）。'
       + '入参语义：scope=repo 时 repo_keys 必填（至少一个仓库，逗号分隔或数组），且必须都在调用方可见仓库内，否则 403；scope=user 时不能带任何仓库键（服务端 400 repo_key_not_allowed，本工具会自动裁掉）。'
       + '回读判据：接口返回 {scope, repo_key, repo_keys} 是服务端回写的权威值；再用 grape_list_runtime_credentials 复核该 cid 的 scope 与 repo_keys。',
