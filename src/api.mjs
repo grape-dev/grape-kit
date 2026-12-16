@@ -454,6 +454,23 @@ export function normalizeTriggerAgent(agent) {
   return a
 }
 
+/**
+ * 凭据 scope 切换的请求体单源：api 直连与 tools 的 buildArgs（401 回退 CLI 通道）
+ * 共用，避免两通道字段漂移（CLI 子命令只收 --cid + --json，字段全在体里）。
+ * scope=repo 时带 repo_key（首值）+ 去重去空的 repo_keys；其它 scope 不带任何仓库键
+ * （服务端对非 repo scope 带仓库键直接 400 repo_key_not_allowed）。
+ */
+export function credentialScopePayload({ scope, repoKeys = [], repoKey = '' } = {}) {
+  const keys = [...new Set([...(repoKeys || []), ...(repoKey ? [repoKey] : [])]
+    .map((s) => String(s ?? '').trim()).filter(Boolean))]
+  const body = { scope }
+  if (scope === 'repo') {
+    body.repo_key = keys[0] || ''
+    body.repo_keys = keys
+  }
+  return body
+}
+
 export const api = {
   // 握手 / 能力发现（Issue #32）
   health: (opts) => health(opts),
@@ -625,25 +642,11 @@ export const api = {
    * 不把用户给的仓库键带给个人 scope。
    * 返回 {scope, repo_key, repo_keys}（服务端回写的权威值）。
    */
-  credentialScope: (cid, { scope, repoKeys = [], repoKey = '' } = {}) => {
-    const keys = [...new Set([...(repoKeys || []), ...(repoKey ? [repoKey] : [])]
-      .map((s) => String(s ?? '').trim()).filter(Boolean))]
-    const body = { scope }
-    if (scope === 'repo') {
-      body.repo_key = keys[0] || ''
-      body.repo_keys = keys
-    }
+  credentialScope: (cid, { scope, repoKeys = [], repoKey = '' } = {}) =>
     // 端点 x-token-scope=dual，但语义是 owner 级设置面：显式用户级凭据，
     // 让会话身份错配走 required_auth 而不是裸 403。
-    return apiRequest('PUT', `/api/settings/runtime-credentials/${encodeURIComponent(String(cid ?? '').trim())}/scope`,
-      { body, auth: AUTH_USER })
-  },
-
-  /** 仓库跨组织迁移（`POST /api/repos/migrate`，user_only）。 */
-  migrateRepo: (repoKey, targetOwner, targetRepo = '') =>
-    apiRequest('POST', '/api/repos/migrate', {
-      body: { repo_key: repoKey, target_owner: targetOwner, ...(targetRepo ? { target_repo: targetRepo } : {}) },
-    }),
+    apiRequest('PUT', `/api/settings/runtime-credentials/${encodeURIComponent(String(cid ?? '').trim())}/scope`,
+      { body: credentialScopePayload({ scope, repoKeys, repoKey }), auth: AUTH_USER }),
 
   // git 写回（Issue #31）：一次性本仓凭据 + PR 薄代理（tk_/tko_ 会话级通道；用户级 grape_ 403 属预期）
   gitCredential: (owner, repo, opts = {}) =>

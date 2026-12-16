@@ -1,5 +1,5 @@
 /**
- * 精选工具面 —— 随服务端最新契约刷新，人工筛选的 54 个工具（scope 硬门禁先行）。
+ * 精选工具面 —— 随服务端最新契约刷新，人工筛选的 57 个工具（scope 硬门禁先行）。
  *
  * 纳入原则（对齐设计文档 §11 + grape-dsh CLI-CAPABILITY-BOUNDARY / DESIGN-A-MCP）：
  * - 只触发、只观察、可推进（start/resume/cancel 属用户决策层，工具描述里强制「需用户确认」）；
@@ -23,7 +23,7 @@ import { execFileSync } from 'node:child_process'
 import { basename, join, resolve, dirname, isAbsolute, resolve as resolvePath } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { zipDirectory } from './zip.mjs'
-import { api, apiRequest, getBaseUrl, AGENT_TYPES, normalizeTriggerAgent, GrapeApiError, AUTH_SESSION, AUTH_USER, AUTH_ANY } from './api.mjs'
+import { api, apiRequest, getBaseUrl, AGENT_TYPES, normalizeTriggerAgent, GrapeApiError, AUTH_SESSION, AUTH_USER, AUTH_ANY, credentialScopePayload } from './api.mjs'
 import { materializeSkillAssets, materializeTakeoverScripts, materializeTakeoverToken, SKILL_ROOT_DIRNAME, SCRIPTS_DIRNAME, TAKEOVER_TOKEN_FILENAME } from './skill-materialize.mjs'
 import { getServerCapabilities, normalizeSkills, evaluateTakeoverGate } from './capabilities.mjs'
 
@@ -1684,7 +1684,7 @@ export const TOOLS = [
     description: '⚠️ 用户决策层动作：切 scope 前必须向用户确认目标 cid 与目标 scope。'
       + '把一台设备（runtime 凭据）在「个人 ↔ 仓库」之间切换作用域。'
       + '什么时候用：本机设备接入时选了个人级，但现在想让它只服务某个仓库的流水线（或反过来从仓库级收回个人级）。这是 Workers 设备页那个 scope 切换按钮的等价能力。'
-      + '什么时候别用：想改的其实是「仓库归属组织」→ 用 grape_migrate_repo；想改技能作用域 → 用 grape_convert_skill。'
+      + '什么时候别用：要改的是「仓库归属组织」（跨组织迁移）→ 不在本工具范围（kit 未提供该能力，去 WebUI 操作）；要改技能作用域 → 用 grape_convert_skill。'
       + '切 scope 会改变该设备的授权与派发边界（谁能用、能被哪些仓库派发）。'
       + '端点：PUT /api/settings/runtime-credentials/{cid}/scope。仅凭据 owner、仅 active 凭据可改；不允许设为 global（服务端直接 400）。'
       + '入参语义：scope=repo 时 repo_keys 必填（至少一个仓库，逗号分隔或数组），且必须都在调用方可见仓库内，否则 403；scope=user 时不能带任何仓库键（服务端 400 repo_key_not_allowed，本工具会自动裁掉）。'
@@ -1699,15 +1699,14 @@ export const TOOLS = [
       required: ['cid', 'scope'],
     },
     buildArgs(a) {
-      // 401 回退 CLI 通道；CLI 侧同名命令已支持字段级选项（--scope/--repo_keys）
-      const args = ['settings', 'runtime', 'credential', 'scope', '--cid', String(a.cid)]
+      // 401 回退 CLI 通道：该子命令只收 --cid + --json（实测 --scope/--repo_keys 报
+      // No such option），字段级语义全部走请求体，且与 api 直连共用同一体构造。
       const scope = String(a.scope || '').trim().toLowerCase()
-      if (scope) args.push('--scope', scope)
       const raw = a.repo_keys
       const keys = (Array.isArray(raw) ? raw : String(raw ?? '').split(','))
         .map((s) => String(s ?? '').trim()).filter(Boolean)
-      if (scope === 'repo' && keys.length) args.push('--repo_keys', keys.join(','))
-      return args
+      const body = credentialScopePayload({ scope, repoKeys: keys })
+      return ['settings', 'runtime', 'credential', 'scope', '--cid', String(a.cid), '--json', JSON.stringify(body)]
     },
     async native(a) {
       const scope = String(a.scope || '').trim().toLowerCase()
