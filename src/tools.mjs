@@ -2350,7 +2350,7 @@ export const TOOLS = [
       '发起接管会话（weekly-11+ 平台一等接管原语，替代「cancel 整链 + context 口述」的旧路径）。' +
       '原子动作：云端任务让渡给本地、签发 tko_ 接管凭据（12h 可续 24h）、返回完整接管上下文与按 host_os 渲染的脚本。' +
       '之后本地继续该节点工作，用 grape_takeover_progress 回报进度，完成用 grape_takeover_finish 携结构化产物交回，' +
-      '或用 grape_takeover_abort 让渡回流水线（当前节点重新派发，链不断）。' +
+      '或用 grape_takeover_abort 让渡回流水线（当前节点重新派发，链不断；需用户确认）。' +
       '⚠️ push 能力边界：tko_ 仅 repo_session 能力，**不含 git 凭据注入**；洁净机器用 `grape_git_credential` 以 tko_ 换一次性本仓券（600s → GIT_ASKPASS 0700）后 push，PR 用 `grape_create_pull`。' +
       `接管同时把平台下发的 bundle.assets.skill 物化到本地工作区 <cwd>/${SKILL_ROOT_DIRNAME}/<skill>/（SKILL.md + references/），渲染给出落盘路径；旧平台未下发技能包时显式提示未物化。` +
       `bundle.assets.scripts 物化到 <cwd>/${SCRIPTS_DIRNAME}/（目录 0700、普通脚本 0600、exec 脚本 0700）；` +
@@ -2839,14 +2839,15 @@ export const TOOLS = [
   {
     name: 'grape_takeover_abort',
     description:
+      '⚠️ 用户决策层动作：确认要放弃本地接管、让渡回流水线后再调用。' +
       '放弃接管、让渡回流水线：接管会话终止、凭据吊销，当前节点重新派发给云端引擎（redispatch=true，默认）。' +
       'redispatch=false 仅停止接管不重派（节点回到队列等待人工/调度）。' +
       '与旧路径 cancel 的区别：链完全不断，已完成节点保留、后续节点不动。',
     schema: {
       type: 'object',
       properties: {
-        session_id: str('接管会话 id'),
-        redispatch: bool('是否重新派发当前节点（默认 true）'),
+        session_id: str('接管会话 id（需用户确认后调用；调用即终止该会话并吊销 tko_）'),
+        redispatch: bool('true=当前节点重新派发给云端引擎（不可逆，可能重复执行该节点已做动作）；false=仅停止接管、不重派（节点回队列等待人工/调度）'),
         reason: str('放弃原因（写入审计事件）'),
         workspace: str('工作区路径（用于清理 askpass；缺省用本次进程写出的记录）'),
       },
@@ -2866,14 +2867,20 @@ export const TOOLS = [
       if (json.required_auth) return R.renderRequiredAuth(json)
       if (json.detail) return `让渡失败：${typeof json.detail === 'string' ? json.detail : JSON.stringify(json.detail)}`
       const lines = ['### 接管已让渡回流水线', '']
+      // 尾注拆「公共句 + 分支句」：公共句（用户确认 / 终止与吊销不可逆）三支都成立；
+      // 分支句只写该分支的实际结果——重派成功才可声称云端将重跑，否则与上文/#2517 告警互相抵消
+      const gateNote = '_（执行前应已获用户确认；已执行：会话终止与凭据吊销不可逆'
+      let outcomeNote = '；本次仅停止接管、节点回队列未重派）_'
       if (json.redispatched === false) {
         // 平台 #2517 修复后顶层披露：重派失败必须可见，否则链静默断裂
         lines.push('- 接管会话已终止、凭据已吊销')
         lines.push('', '**⚠️ 重派失败——链未自动恢复！**', '')
         lines.push(`原因: ${json.redispatch_error || (json.redispatch && json.redispatch.error) || '未知'}`)
         lines.push('', '请稍后手动重派该节点事件（`POST /api/events/{seq}/redispatch`），或联系平台方。')
+        outcomeNote = '；未重派——该节点需按上文手动重派）_'
       } else if (json.redispatched === true || json.redispatch) {
         lines.push('- 当前节点已重新派发，云端引擎将接手继续')
+        outcomeNote = '；重派后云端引擎将重新执行该节点）_'
       } else {
         lines.push('- 节点已回到队列（未重派）')
       }
@@ -2881,6 +2888,7 @@ export const TOOLS = [
       if (Array.isArray(json.askpass_cleanup) && json.askpass_cleanup.length) {
         lines.push(`- askpass 已清理: ${json.askpass_cleanup.join('、')}`)
       }
+      lines.push('', gateNote + outcomeNote)
       return lines.join('\n')
     },
   },

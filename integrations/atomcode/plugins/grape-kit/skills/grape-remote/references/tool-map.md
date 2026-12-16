@@ -48,7 +48,7 @@
 | grape_takeover_context | 取接管上下文（task_id/prompt/日志/env） |
 | grape_takeover_progress | 回报本地进度（云端面板可见） |
 | grape_takeover_finish | 两阶段交回（request-finish → 用户确认 → finish） |
-| grape_takeover_abort | 放弃接管、让渡回流水线（链不断） |
+| grape_takeover_abort | 放弃接管、让渡回流水线（链不断；需用户确认） |
 | grape_takeover_status | 会话状态/列表；单查带 renew 续期 |
 
 ## 本机生命周期
