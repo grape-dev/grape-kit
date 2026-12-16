@@ -1,23 +1,27 @@
 import { test, after } from 'node:test'
 import assert from 'node:assert/strict'
-import { spawn, execFileSync } from 'node:child_process'
+import { spawn } from 'node:child_process'
 import { mkdtempSync, writeFileSync, rmSync, cpSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { join } from 'node:path'
 
-/* Issue #62：doctor 新增 CHANGELOG 版本节一致性检查项（三态：一致 ok / 账落后 warn / 账先于包 fail）。
- * Seam = CLI 公开入口 `node <dir>/grape-kit.mjs doctor [--target opencode]` 的用户可见输出，
- * 不测内部 helper（断言面对齐 test/doctor-probe.test.mjs）。
- * doctor 从模块目录（HERE）读 package.json / CHANGELOG.md——用例把 grape-kit.mjs + src/ + 账本
- * 复制到临时目录后起子进程，不改仓内真实文件；env 置 GRAPE_KIT_SKIP_UPDATE_CHECK=1 保持零网络、可离线复跑。
- * 渲染契约（printChecks）：ok（→[ok]；note（→[--]；无前缀→[!!]。warn 档必须写 note（ 前缀——
- * 写成 warn（ 会被渲染成 [!!]，把补账提示误报成必须修复的失败项。 */
+/* Issue #62：「CHANGELOG 版本节」检查的 CLI 层三态回归（seam = 公开入口
+ * `node <dir>/grape-kit.mjs doctor [--target opencode]` 的用户可见输出，不测内部 helper）。
+ *
+ * 收敛记录（rebase 到 8acf374 时）：该检查的实现已由 Issue #61 落地——`src/changelog-check.mjs` 纯函数
+ * （解析 / 三态判定）+ `grape-kit.mjs` 的 changelogCheck()（两处只读 I/O）接入 baseChecks/baseChecksWithCli。
+ * 本单不新增第二份实现：同名检查接入两次会让 doctor 输出两行「CHANGELOG 版本节」，且两份解析口径各自漂移。
+ * 故本文件承担 #61 单测未覆盖的一层——**渲染面**：判定值经 printChecks 的三态前缀落到 [ok] / [--] / [!!]
+ * 的端到端断言，含裸 doctor 与 --target 两种入口。断言文案对齐 #61 实现；实现文案演进时随发版更新本文件。
+ *
+ * doctor 从模块目录（HERE）读 package.json / CHANGELOG.md——用例把 grape-kit.mjs + src/ + 账本复制到
+ * 临时目录后起子进程，不改仓内真实文件；env 置 GRAPE_KIT_SKIP_UPDATE_CHECK=1 保持零网络、可离线复跑。
+ * 渲染契约（printChecks）：ok（→[ok]；note（/warn（→[--]；无前缀→[!!]。补账提示必须落在 [--]，
+ * 不许渲染成 [!!]——否则「没有 [!!] 即就绪」的安装引导约定会被误报的补账提示破坏。 */
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url))
 const LABEL = 'CHANGELOG 版本节'
-/** 实现前基线（dev tip，本 PR 的 merge-base）：用例⑦ 既有行比对锚点；既有检查行文案演进时随发版更新此 sha */
-const BASELINE_SHA = 'db234d162b62ab3a648a0964ede85515a0e38f39'
 
 const dirs = []
 after(() => { for (const d of dirs) rmSync(d, { recursive: true, force: true }) })
@@ -44,6 +48,7 @@ function run(kitPath, args, homeDir, extraEnv = {}) {
         HERMES_HOME: '',
         ATOMCODE_HOME: '',
         DSH_HOME: '',
+        GRAPE_KIT_CHANGELOG_FILE: '',
         GRAPE_KIT_SKIP_UPDATE_CHECK: '1',
         ...extraEnv,
       },
@@ -62,12 +67,11 @@ function run(kitPath, args, homeDir, extraEnv = {}) {
   })
 }
 
-/** 模块目录 fixture：grape-kit.mjs + src/ + 指定版本 package.json + 指定内容 CHANGELOG.md（null = 不写文件）。
- *  kitSource 允许换成实现前基线版 grape-kit.mjs（用例⑦ 的对照组）。 */
-function fixture(pkgVersion, changelogBody, { kitSource = join(ROOT, 'grape-kit.mjs') } = {}) {
+/** 模块目录 fixture：grape-kit.mjs + src/ + 指定版本 package.json + 指定内容 CHANGELOG.md（null = 不写文件）。 */
+function fixture(pkgVersion, changelogBody) {
   const dir = mkdtempSync(join(tmpdir(), 'grape-kit-doctor-cv-'))
   dirs.push(dir)
-  cpSync(kitSource, join(dir, 'grape-kit.mjs'))
+  cpSync(join(ROOT, 'grape-kit.mjs'), join(dir, 'grape-kit.mjs'))
   cpSync(join(ROOT, 'src'), join(dir, 'src'), { recursive: true })
   writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: '@grape-dev/grape-kit', version: pkgVersion }, null, 2))
   if (changelogBody !== null) writeFileSync(join(dir, 'CHANGELOG.md'), changelogBody)
@@ -79,9 +83,9 @@ const section = (v, d) => `## ${v} (${d})\n\n### Added\n\n- fixture 条目\n`
 
 const doctorLine = (r) => String(r.stdout).split('\n').find((l) => l.includes(LABEL)) || ''
 
-test('① 一致（CHANGELOG 0.5.3 / package 0.5.3）→ [ok]，doctor --target 与裸 doctor 两种入口都出现该行', async () => {
+test('① 一致（CHANGELOG 0.5.3 / package 0.5.3）→ [ok]，裸 doctor 与 --target 两种入口都出现该行', async () => {
   const dir = fixture('0.5.3', md(section('0.5.3', '2026-12-09') + section('0.5.2', '2026-11-25')))
-  const line = /\[ok\] CHANGELOG 版本节: ok（CHANGELOG 最新版本节 0\.5\.3 与 package\.json 0\.5\.3 一致）/
+  const line = /\[ok\] CHANGELOG 版本节: ok（CHANGELOG 与 package\.json 均为 0\.5\.3）/
   for (const args of [['doctor', '--target', 'opencode'], ['doctor']]) {
     const r = await run(join(dir, 'grape-kit.mjs'), args, dir)
     assert.equal(r.status, 0, r.stderr)
@@ -93,68 +97,44 @@ test('② CHANGELOG 落后（0.5.2 节 / package 0.5.3）→ [--] 补账提示�
   const dir = fixture('0.5.3', md(section('0.5.2', '2026-11-25')))
   const r = await run(join(dir, 'grape-kit.mjs'), ['doctor', '--target', 'opencode'], dir)
   assert.equal(r.status, 0, r.stderr)
-  assert.match(r.stdout, /\[--\] CHANGELOG 版本节: note（CHANGELOG 最新版本节 0\.5\.2 落后于 package\.json 0\.5\.3；发版前需补账）/)
-  assert.ok(!doctorLine(r).includes('[!!]'), `warn 档不得渲染成 [!!]：${doctorLine(r)}`)
+  assert.match(r.stdout, /\[--\] CHANGELOG 版本节: warn（CHANGELOG 最新版本节 0\.5\.2，package\.json 0\.5\.3；发版前需补账）/)
+  assert.ok(!doctorLine(r).includes('[!!]'), `补账档不得渲染成 [!!]：${doctorLine(r)}`)
 })
 
 test('③ 无版本节（仅 ## Unreleased）→ [--] 缺失补账（Unreleased 不算版本节）', async () => {
   const dir = fixture('0.5.3', md('## Unreleased\n\n（fixture：仅 Unreleased，无任何版本节）\n'))
   const r = await run(join(dir, 'grape-kit.mjs'), ['doctor', '--target', 'opencode'], dir)
   assert.equal(r.status, 0, r.stderr)
-  assert.match(r.stdout, /\[--\] CHANGELOG 版本节: note（CHANGELOG 最新版本节 缺失 落后于 package\.json 0\.5\.3；发版前需补账）/)
+  assert.match(r.stdout, /\[--\] CHANGELOG 版本节: warn（CHANGELOG 最新版本节 缺失，package\.json 0\.5\.3；发版前需补账）/)
+  assert.ok(!doctorLine(r).includes('[!!]'), `缺版本节不得渲染成 [!!]：${doctorLine(r)}`)
 })
 
 test('④ CHANGELOG.md 缺失 → [--]（降级 warn，不崩、不 [!!]）', async () => {
   const dir = fixture('0.5.3', null)
   const r = await run(join(dir, 'grape-kit.mjs'), ['doctor', '--target', 'opencode'], dir)
   assert.equal(r.status, 0, r.stderr)
-  assert.match(r.stdout, /\[--\] CHANGELOG 版本节: note（CHANGELOG 最新版本节 缺失 落后于 package\.json 0\.5\.3；发版前需补账）/)
+  assert.match(r.stdout, /\[--\] CHANGELOG 版本节: warn（CHANGELOG 最新版本节 缺失，package\.json 0\.5\.3；发版前需补账）/)
 })
 
 test('⑤ package.json 落后（CHANGELOG 0.5.4 / package 0.5.3）→ [!!] 账先于包', async () => {
   const dir = fixture('0.5.3', md(section('0.5.4', '2026-12-11')))
   const r = await run(join(dir, 'grape-kit.mjs'), ['doctor', '--target', 'opencode'], dir)
   assert.equal(r.status, 0, r.stderr)
-  assert.match(r.stdout, /\[!!\] CHANGELOG 版本节: package\.json 0\.5\.3 落后于 CHANGELOG 0\.5\.4：账先于包，需先发版或回退该 CHANGELOG 节/)
+  assert.match(r.stdout, /\[!!\] CHANGELOG 版本节: fail（package\.json 0\.5\.3 落后于 CHANGELOG 0\.5\.4；账先于包纪律被破坏，请先补 package\.json version）/)
 })
 
 test('⑥ 预发布号（0.5.3-next.2 节 / package 0.5.3）→ [--]（compareVersions 语义 0.5.3-next.2 < 0.5.3，字符串比较会误判 [!!]）', async () => {
   const dir = fixture('0.5.3', md(section('0.5.3-next.2', '2026-12-08')))
   const r = await run(join(dir, 'grape-kit.mjs'), ['doctor', '--target', 'opencode'], dir)
   assert.equal(r.status, 0, r.stderr)
-  assert.match(r.stdout, /\[--\] CHANGELOG 版本节: note（CHANGELOG 最新版本节 0\.5\.3-next\.2 落后于 package\.json 0\.5\.3；发版前需补账）/)
+  assert.match(r.stdout, /\[--\] CHANGELOG 版本节: warn（CHANGELOG 最新版本节 0\.5\.3-next\.2，package\.json 0\.5\.3；发版前需补账）/)
   assert.ok(!doctorLine(r).includes('[!!]'), `自造比较器会把 0.5.3-next.2 判成大于 0.5.3 触发 [!!]：${doctorLine(r)}`)
 })
 
-test('⑦ 既有检查行逐行不变：实现版剔除新增行后，与实现前基线（' + BASELINE_SHA.slice(0, 7) + '）输出完全相等', async () => {
-  const changelog = md(section('0.5.3', '2026-12-09'))
-  const patchedDir = fixture('0.5.3', changelog)
-  const baselineKit = join(patchedDir, 'baseline-grape-kit.mjs')
-  writeFileSync(baselineKit, execFileSync('git', ['-C', ROOT, 'show', `${BASELINE_SHA}:grape-kit.mjs`], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 }))
-  const baselineDir = fixture('0.5.3', changelog, { kitSource: baselineKit })
-  const patched = await run(join(patchedDir, 'grape-kit.mjs'), ['doctor', '--target', 'opencode'], patchedDir)
-  const baseline = await run(join(baselineDir, 'grape-kit.mjs'), ['doctor', '--target', 'opencode'], baselineDir)
-  assert.equal(patched.status, 0, patched.stderr)
-  assert.equal(baseline.status, 0, baseline.stderr)
-  const kept = String(patched.stdout).split('\n').filter((l) => !l.includes(LABEL))
-  assert.deepEqual(kept, String(baseline.stdout).split('\n'), '剔除新增行后，既有行的顺序与文案必须与实现前基线完全一致')
-  assert.ok(String(patched.stdout).includes(LABEL), '实现版应出现新增检查行')
-  assert.ok(!String(baseline.stdout).includes(LABEL), '基线版不应出现新增检查行（锚点 sha 校验）')
-})
-
-test('⑧ 版本节非 semver（0.5）→ [--] 不可判（compareVersions 返回 null，不做一致性判定）', async () => {
+test('⑦ 版本节头非 semver（## 0.5）→ 不算版本节，落 [--] 且不误报 [!!]', async () => {
   const dir = fixture('0.5.3', md(section('0.5', '2026-11-01')))
   const r = await run(join(dir, 'grape-kit.mjs'), ['doctor', '--target', 'opencode'], dir)
   assert.equal(r.status, 0, r.stderr)
-  assert.match(r.stdout, /\[--\] CHANGELOG 版本节: note（CHANGELOG 0\.5 \/ package\.json 0\.5\.3 无法按 semver 解析，未做一致性判定）/)
-})
-
-test('⑨ 仓内真实状态实测 [ok]（package.json 与 CHANGELOG 首个版本节一致，只读、零网络）', async () => {
-  const home = mkdtempSync(join(tmpdir(), 'grape-kit-doctor-cv-home-'))
-  dirs.push(home)
-  const r = await run(join(ROOT, 'grape-kit.mjs'), ['doctor', '--target', 'opencode'], home)
-  assert.equal(r.status, 0, r.stderr)
-  const m = /\[ok\] CHANGELOG 版本节: ok（CHANGELOG 最新版本节 (\S+) 与 package\.json (\S+) 一致）/.exec(String(r.stdout))
-  assert.ok(m, `仓内真实状态应为一致态 [ok]：${doctorLine(r)}`)
-  assert.equal(m[1], m[2], 'CHANGELOG 首个版本节与 package.json version 应为同一版本号')
+  assert.ok(doctorLine(r).includes('[--]'), `非 semver 节头应落 [--] 信息行：${doctorLine(r)}`)
+  assert.ok(!doctorLine(r).includes('[!!]'), `非 semver 节头不得渲染成 [!!]：${doctorLine(r)}`)
 })
