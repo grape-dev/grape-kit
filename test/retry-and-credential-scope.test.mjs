@@ -60,6 +60,9 @@ test('R1 三个新工具齐备并登记到 TOOL_NAMES', () => {
 
 test('R2 retry_event 描述讲清「什么时候别用」+ 决策门在首句', () => {
   const d = findTool('grape_retry_event').description
+  const firstSentence = d.split('。')[0]
+  assert.match(firstSentence, /用户决策层动作/, '决策门必须是描述首句（AGENTS.md 规矩 4）')
+  assert.match(firstSentence, /必须向用户确认/, '决策门首句必须显式向用户确认')
   assert.match(d, /什么时候用/)
   assert.match(d, /什么时候别用/)
   assert.match(d, /grape_resume_issue/, '必须点明与 resume 的区别')
@@ -69,6 +72,9 @@ test('R2 retry_event 描述讲清「什么时候别用」+ 决策门在首句', 
 
 test('R3 switch_credential_scope 描述讲清与 migrate/convert 的边界', () => {
   const d = findTool('grape_switch_credential_scope').description
+  const firstSentence = d.split('。')[0]
+  assert.match(firstSentence, /用户决策层动作/, '决策门必须是描述首句（AGENTS.md 规矩 4）')
+  assert.match(firstSentence, /必须向用户确认/, '决策门首句必须显式向用户确认')
   assert.match(d, /什么时候用/)
   assert.match(d, /什么时候别用/)
   assert.match(d, /grape_migrate_repo/)

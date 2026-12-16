@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import { createServer, INSTRUCTIONS } from '../src/server.mjs'
+import { TOOL_NAMES } from '../src/tools.mjs'
 import { GrapeApiError, api } from '../src/api.mjs'
 import { GrapeCliError } from '../src/cli.mjs'
 
@@ -33,10 +34,10 @@ test('initialize 返回 instructions（零调用自举）', async () => {
   await client.close()
 })
 
-test('tools/list 返回 58 个精选工具', async () => {
+test('tools/list 返回全部精选工具（数量与 TOOL_NAMES 同源）', async () => {
   const client = await pair()
   const { tools } = await client.listTools()
-  assert.equal(tools.length, 58)
+  assert.equal(tools.length, TOOL_NAMES.size)
   assert.ok(tools.some((t) => t.name === 'grape_wait_task'))
   await client.close()
 })
@@ -285,4 +286,14 @@ test('INSTRUCTIONS 403 分类：confirm-done 属 user_only，不得列入 tk_ �
   assert.ok(userLine, '应单列 user_only 一类')
   assert.match(userLine, /confirm[-_]done/, 'user_only 一类应点名 confirm-done')
   assert.match(userLine, /grape_|Web JWT|GRAPE_CLI_MODE=USER/, '应给出用户级凭据下一步')
+})
+
+/* ── QA 复审（PR #81）S3：新增工具面必须同步 INSTRUCTIONS 路由指引 ──
+ * 事件重试 vs resume 的边界、设备凭据 scope 的入口，都要让模型在零调用自举时知道选哪个工具。 */
+
+test('INSTRUCTIONS 路由：事件重试（vs resume）与设备凭据 scope 入口', () => {
+  assert.match(INSTRUCTIONS, /grape_retry_event/, '应点名事件重试工具')
+  assert.match(INSTRUCTIONS, /grape_resume_issue/, '应写清与整条 issue 恢复的区别')
+  assert.match(INSTRUCTIONS, /grape_list_runtime_credentials/, '应点名设备凭据列表入口')
+  assert.match(INSTRUCTIONS, /grape_switch_credential_scope/, '应点名设备凭据 scope 切换工具')
 })
