@@ -65,6 +65,60 @@ export function formatEpoch(epoch) {
   return `${d.toISOString().replace('.000Z', 'Z')}（UTC）`
 }
 
+/**
+ * 单行化（Issue #71，与 #69 并行落点的同一 helper 语义对齐）：远端 / 不可信来源的标题类字段一律走这里——
+ * 逐行剥掉行首块级标记（`#` 标题 / `>` 引用 / `- * +` 列表 / `[ ]` 任务项）、压平换行与连续空白、
+ * 超长截断补省略号。返回值恒为单行，拼进 `### ${title}` 不会额外产生 heading / 列表行。
+ */
+export function sanitizeInline(value, max = 120) {
+  const lines = String(value ?? '').replace(/\r\n?/g, '\n').split('\n')
+  const cleaned = lines.map((line) => {
+    let l = line.replace(/^\s+/, '')
+    let prev
+    do {
+      prev = l
+      l = l
+        .replace(/^#{1,6}\s*/, '')
+        .replace(/^>\s*/, '')
+        .replace(/^[-*+]\s+/, '')
+        .replace(/^\[[ xX]\]\s*/, '')
+        .replace(/^\s+/, '')
+    } while (l !== prev)
+    return l
+  }).join(' ').replace(/\s+/g, ' ').trim()
+  const limit = Number.isFinite(max) && max > 0 ? Math.floor(max) : 0
+  if (!limit || cleaned.length <= limit) return cleaned
+  return `${cleaned.slice(0, limit)}…`
+}
+
+/** 围栏长度 = 内容里最长反引号串 + 1（最少 3）——原文自带的 ``` 无法击穿围栏 */
+export function fenceFor(text) {
+  let longest = 0
+  for (const m of String(text ?? '').matchAll(/`+/g)) longest = Math.max(longest, m[0].length)
+  return '`'.repeat(Math.max(3, longest + 1))
+}
+
+/**
+ * 远端文本渲染（Issue #71）：来源标注 + 动态长度围栏 + 超窗显式告警。
+ * 用途：知识条目正文 / issue 正文 / 接管 prompt 等「平台下发、宿主需当数据读」的文本。
+ * 语义：正文按纯文本放进 text 围栏（不渲染 heading / 任务列表），围栏外的标注与告警才是本工具自己的话；
+ * 原文超过 max 时显式告知「已截断」，不静默 slice。空内容返回空串（由调用方决定是否造围栏）。
+ */
+export function renderRemoteText(value, { max = 3000, notice = '' } = {}) {
+  const text = String(value ?? '')
+  if (!text.trim()) return ''
+  const limit = Number.isFinite(max) && max > 0 ? Math.floor(max) : 0
+  const window = limit ? text.slice(0, limit) : text
+  const fence = fenceFor(window)
+  const blocks = []
+  if (notice) blocks.push(`> ${notice}`)
+  blocks.push(`${fence}\n${window}\n${fence}`)
+  if (limit && text.length > limit) {
+    blocks.push(`> ⚠️ 正文已截断至 ${limit} 字（原文 ${text.length} 字，完整内容请在平台 WebUI 查看）。`)
+  }
+  return blocks.join('\n\n')
+}
+
 export function mdTable(rows, columns) {
   if (!rows || !rows.length) return '_（空）_'
   const head = `| ${columns.map((c) => c.h).join(' | ')} |`
