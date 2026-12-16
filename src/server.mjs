@@ -24,7 +24,7 @@ export const INSTRUCTIONS = `Grape DevOps 流水线遥控（多 agent：vod→is
 - 不替用户决策：建单、触发流水线、应用场景、设默认场景、取消/恢复/终止、上传/升级技能、正式交回（finish）之前，必须先在对话里拿到用户明确同意。
 - 遇到卡点（PR 未合入、审核未过、缺凭据）：停下来把事实和选项交给用户，不要自己想办法绕过。
 
-三条最容易搞错的语义：
+四条最容易搞错的语义：
 1. 场景三段式：市场模板（数字 id）→ \`grape_apply_scene\` 在仓库内创建副本（custom-xxxxxxxx）→ \`grape_set_repo_scene\` 设为仓库默认。
    「应用场景」≠「切换场景」：\`POST /api/scenes/apply/{owner}/{repo}\` 只把节点技能与引擎绑定刷进 agent_session，不改仓库归属，响应里也没有 scene_id。
    **只对新建生效**：已存在的 issue 保留自己的 scene_id 快照，切场景/设默认都不会追溯改动它——要换已建单的链，只能在建单时显式指定或重开一单。
@@ -32,6 +32,8 @@ export const INSTRUCTIONS = `Grape DevOps 流水线遥控（多 agent：vod→is
    上传/升级用 \`grape_upload_skill\` / \`grape_update_skill\`：本地预检 frontmatter 与 ZIP 顶层目录，服务端 errors 全量透出。
 3. 端云接管：\`takeover_start\` 只能对准**当前活跃节点**（409 agent_mismatch 时按 60-120s 轮询再试）。
    \`tko_\` 只覆盖 repo_session、**不含 git 凭据注入**；洁净机器用 \`grape_git_credential\` 换一次性本仓券（600s）写 GIT_ASKPASS（0600，过期自检提示重新换券，无静默回退）后 push，PR 用 \`grape_create_pull\`；request-finish 可用 tko_；正式 \`finish\` 必须用**用户级凭据**（\`grape_\`）且只在用户确认后执行；派发判据 = \`handoff.seq>0\` 或 \`handoff.reason=already_dispatched\`，\`next_seq\` 恒 0 仅辅助。
+4. 事件重试 vs issue 恢复：单个节点事件失败/卡住用 \`grape_retry_event(seq)\`（只重跑该事件、30s 幂等回放，不改整条流水线）；整条 issue 已到 cancelled/failed 要整体拉回才用 \`grape_resume_issue\`。
+   设备凭据「个人 ↔ 仓库」切换：先 \`grape_list_runtime_credentials\` 拿 cid，再 \`grape_switch_credential_scope(cid, scope)\`；scope=repo 需 repo_keys，不能用它改 global。
 
 执行纪律：
 - 触发后用 \`grape_wait_task\` 等终态（默认 300s）；长任务改 \`grape_get_task_status\` 复查，别死等。
