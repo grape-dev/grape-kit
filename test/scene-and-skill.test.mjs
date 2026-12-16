@@ -109,7 +109,7 @@ test('set_repo_scene：写默认场景并以回读 dev_scene 为准', async () =
 })
 
 test('set_repo_scene：clear=true 清空（回落智能推荐）', async () => {
-  stubApi({ setDefaultScene: async (owner, repo, sceneId) => ({ dev_scene: '', repo_key: `gitcode:${owner}/${repo}` }) })
+  stubApi({ setDefaultScene: async (owner, repo, _sceneId) => ({ dev_scene: '', repo_key: `gitcode:${owner}/${repo}` }) })
   const out = await findTool('grape_set_repo_scene').native({ owner: 'o', repo: 'r', clear: true })
   assert.equal(out.requested, '')
   assert.match(findTool('grape_set_repo_scene').render(out), /已清空/)

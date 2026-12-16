@@ -334,6 +334,8 @@ Full release notes: [CHANGELOG.md](CHANGELOG.md) — 28 条发布记录（含 0.
 ```bash
 npm install
 
+npm run lint    # static correctness gate (ESLint: undefined symbols, unused vars, dead expressions)
+
 npm test        # unit tests (fake-grape stub, no live server; count printed by the run)
 
 npm run smoke   # real stdio JSON-RPC round-trip: initialize → tools/list → tools/call

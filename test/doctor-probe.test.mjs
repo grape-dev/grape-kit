@@ -13,7 +13,6 @@ import { join } from 'node:path'
  * 200 / 401 / 网络错误 / 无 token 零请求 / 不带 --probe 零请求 / file 档 401。 */
 
 const SETUP = new URL('../grape-kit.mjs', import.meta.url).pathname
-const AUTH_LABEL = '凭据有效性（GET /api/auth/me）'
 
 const homes = []
 function home() {

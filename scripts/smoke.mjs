@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 /**
  * 冒烟：以真实 stdio 方式拉起 grape-kit-mcp.mjs，走完整 JSON-RPC 往返。
- * 验收：initialize 带 instructions → tools/list 48 个 → tools/call 返回 Markdown（含自管理只读工具）。
+ * 验收：initialize 带 instructions → tools/list 54 个 → tools/call 返回 Markdown（含自管理只读工具）。
  * 运行：GRAPE_CLI_BIN 指向 fake grape（默认），或指向真实 grape CLI + 真实服务端。
  */
 import { spawn } from 'node:child_process'
-import { readFileSync, writeFileSync, chmodSync, mkdtempSync, rmSync } from 'node:fs'
+import { writeFileSync, chmodSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -31,10 +31,8 @@ const proc = spawn(process.execPath, [SERVER], {
     GRAPE_AUTH_FILE: join(dir, 'no-such-auth.json'),
     // 自管理工具的 dismiss/缓存状态落临时 HOME，绝不触碰真实 ~/.grape（Issue #27）
     GRAPE_HOME: join(dir, 'grape-home'),
-    ...(process.env.GRAPE_API_TOKEN ? {} : {}),
   },
 })
-delete proc.env  // noop placeholder
 let buf = ''
 const pending = new Map()
 let nextId = 1
@@ -59,7 +57,6 @@ function rpc(method, params) {
   return new Promise((res, rej) => {
     pending.set(id, (msg) => (msg.error ? rej(new Error(JSON.stringify(msg.error))) : res(msg.result)))
     const timeout = setTimeout(() => rej(new Error(`RPC 超时: ${method}`)), 30_000)
-    pending.get(id) && null
     const orig = pending.get(id)
     pending.set(id, (msg) => { clearTimeout(timeout); orig(msg) })
     proc.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n')

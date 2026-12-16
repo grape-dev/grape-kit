@@ -19,7 +19,7 @@
  * 其余形态直出 zip 二进制），解析不出就 `failed()` 明示「需服务端转 inline/zip_url 下发」，
  * 绝不落 0 字节文件（旧实现 `?? ''` 兜底造成的静默误导）。
  */
-import { chmodSync, mkdirSync, lstatSync, realpathSync, rmSync, writeFileSync, existsSync, readFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, lstatSync, realpathSync, rmSync, writeFileSync, existsSync } from 'node:fs'
 import { dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import { inflateRawSync } from 'node:zlib'
 import { ensureIgnored, GitIgnoreError } from './git-ignore.mjs'

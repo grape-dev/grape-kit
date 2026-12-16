@@ -10,7 +10,7 @@ import {
   ListToolsRequestSchema,
   CallToolRequestSchema,
 } from '@modelcontextprotocol/sdk/types.js'
-import { runGrape, waitTask, GrapeCliError } from './cli.mjs'
+import { runGrape, GrapeCliError } from './cli.mjs'
 import { waitTaskNative, GrapeApiError, api } from './api.mjs'
 import { toolDefs, findTool } from './tools.mjs'
 import * as lifecycleModule from './lifecycle.mjs'

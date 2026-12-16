@@ -5,9 +5,10 @@
 ## 环境与命令
 
 - Node >= 20，零 Python 依赖：`npm install`
+- 静态门禁：`npm run lint`（ESLint correctness-only：未定义符号 / 未使用变量 / 无效表达式 / async Promise executor / 自比较；报错修代码，不改规则、不加 `eslint-disable`）
 - 测试：`npm test`（fake-grape 替身，不依赖真实服务端）
 - 冒烟：`npm run smoke`（真实 stdio JSON-RPC 往返）
-- 改动提交前必须 `npm test` 全绿
+- 改动提交前必须 `npm run lint && npm test` 全绿，CI 顺序同为 lint → test → smoke
 
 ## 约定
 

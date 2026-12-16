@@ -19,11 +19,11 @@ import {
   existsSync, mkdirSync, mkdtempSync, writeFileSync, chmodSync, rmSync, rmdirSync,
   readdirSync, readFileSync, lstatSync, realpathSync, statSync,
 } from 'node:fs'
-import { execFileSync } from 'node:child_process'
+
 import { basename, join, resolve, dirname, isAbsolute, resolve as resolvePath } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { zipDirectory } from './zip.mjs'
-import { api, apiRequest, getBaseUrl, AGENT_TYPES, normalizeTriggerAgent, GrapeApiError, AUTH_SESSION, AUTH_USER, AUTH_ANY } from './api.mjs'
+import { api, apiRequest, getBaseUrl, AGENT_TYPES, normalizeTriggerAgent, GrapeApiError, AUTH_SESSION, AUTH_ANY } from './api.mjs'
 import { materializeSkillAssets, materializeTakeoverScripts, materializeTakeoverToken, SKILL_ROOT_DIRNAME, SCRIPTS_DIRNAME, TAKEOVER_TOKEN_FILENAME } from './skill-materialize.mjs'
 import { ensureIgnored, GitIgnoreError } from './git-ignore.mjs'
 import { getServerCapabilities, normalizeSkills, evaluateTakeoverGate } from './capabilities.mjs'
@@ -510,12 +510,6 @@ function renderCapabilityRefusal(json) {
 
 /* ── Issue #19：交回后按场景链确保下一节点被派发（「链不断」不能只在描述里） ── */
 
-/**
- * 场景链缺省值：平台未在交回结果/会话里携带节点链时的兜底顺序。
- * #30 起客户端兜底不再硬编码 coding→qa，而是按**场景链 next** 推导（自定义链
- * coding→review→sre 同样可派发），未知节点名仍不改写、落 pending。
- */
-const DEFAULT_SCENE_CHAIN = ['vod', 'issue', 'coding', 'qa', 'sre']
 const DEPLOYMENT_NODES = new Set(['sre', 'deploy'])
 
 const normalizeNodeName = (v) => String(v ?? '').trim().toLowerCase()
@@ -598,12 +592,6 @@ function sceneChainOf(json = {}) {
     if (names.length) return names
   }
   return []
-}
-
-/** 场景链里 `current` 的下一节点；不在链中则返回空（不臆造） */
-function nextInSceneChain(chain, current) {
-  const at = chain.indexOf(normalizeNodeName(current))
-  return at < 0 ? '' : (chain[at + 1] || '')
 }
 
 /**
@@ -767,26 +755,6 @@ function resolveDispatchTarget(json = {}, args = {}) {
   return { owner, repo, issue_number: Number.isFinite(issue) && issue > 0 ? issue : 0 }
 }
 
-/** 补发前的平台事实核查：issue 事件里是否已有下一节点的 a2a 派发事件（seq 门槛避免拿历史事件当本次派发） */
-async function findDispatchedSeq(apiMod, target, agent, sinceSeq) {
-  if (!agent || !target?.owner || !target?.repo || !target?.issue_number) return 0
-  if (typeof apiMod?.issueEvents !== 'function') return 0
-  try {
-    const d = await apiMod.issueEvents(target.owner, target.repo, target.issue_number)
-    const evs = Array.isArray(d?.events) ? d.events : (Array.isArray(d) ? d : [])
-    const floor = Number(sinceSeq) || 0
-    const hits = evs
-      .filter((e) => asAgentType(e?.agent_type ?? e?.agent) === agent)
-      .filter((e) => String(e?.event_type ?? '').includes('a2a'))
-      .filter((e) => Number(e?.seq) >= floor)
-      .map((e) => Number(e?.seq) || 0)
-      .filter((s) => s > 0)
-    return hits.length ? Math.max(...hits) : 0
-  } catch {
-    return 0
-  }
-}
-
 /** 补发时的 A2A context：说清上一节点已完成，避免下一节点重复实现 */
 function dispatchContext(json, nextAgent) {
   const sid = String(json.session?.id || json.session_id || '').trim()
@@ -818,7 +786,7 @@ async function ensureNextNodeDispatched(json, args = {}, apiMod = api) {
   const sess = base.session || {}
   const scene = await resolveSceneChain(base, args, apiMod)
   const chain = scene.chain
-  const { agent: nextAgent, unknown: unknownNextAgent, derived, tail, notInChain } = resolveNextTarget(base, chain, scene.nextMap)
+  const { agent: nextAgent, unknown: unknownNextAgent, tail, notInChain } = resolveNextTarget(base, chain, scene.nextMap)
   const chainLabel = chain.length ? chain.join('→') : '未知（场景接口未返回节点链）'
   const evidence = dispatchEvidenceOf(base)
   const roundFloor = seqOf(base, 'handoff_seq')
@@ -1960,7 +1928,7 @@ export const TOOLS = [
       properties: OWNER_REPO_NUM,
       required: ['owner', 'repo', 'number'],
     },
-    async run(a, { runGrape, apiModule }) {
+    async run(a, { apiModule }) {
       const A = apiModule || (await import('./api.mjs')).api
       const det = await A.issueDetail(a.owner, a.repo, a.number)
       const id = det && (det.issue_id ?? det.id)
