@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
 import { api } from '../src/api.mjs'
-import { findTool, TOOL_NAMES } from '../src/tools.mjs'
+import { findTool, TOOL_NAMES, TOOLS } from '../src/tools.mjs'
 
 /* ── 事件级重试 + 设备凭据 scope：工具面此前完全没有这两类能力 ──
  *
@@ -70,16 +70,27 @@ test('R2 retry_event 描述讲清「什么时候别用」+ 决策门在首句', 
   assert.match(d, /回读判据/, '必须带回读判据')
 })
 
-test('R3 switch_credential_scope 描述讲清与 migrate/convert 的边界', () => {
+test('R3 switch_credential_scope 描述讲清与 convert 的边界，且不指路不存在的工具', () => {
   const d = findTool('grape_switch_credential_scope').description
   const firstSentence = d.split('。')[0]
   assert.match(firstSentence, /用户决策层动作/, '决策门必须是描述首句（AGENTS.md 规矩 4）')
   assert.match(firstSentence, /必须向用户确认/, '决策门首句必须显式向用户确认')
   assert.match(d, /什么时候用/)
   assert.match(d, /什么时候别用/)
-  assert.match(d, /grape_migrate_repo/)
   assert.match(d, /grape_convert_skill/)
+  assert.match(d, /仓库归属组织/, '必须讲明「改仓库归属组织」不在本工具范围')
+  assert.ok(!/grape_migrate_repo/.test(d), '不得指向不存在的工具 grape_migrate_repo（模型会调必败工具）')
   assert.match(d, /必须向用户确认/)
+})
+
+test('R3b 所有工具描述引用的 grape_* 工具名都必须登记在 TOOL_NAMES', () => {
+  const missing = []
+  for (const t of TOOLS) {
+    for (const ref of String(t.description || '').match(/grape_[a-z0-9_]+/g) || []) {
+      if (!TOOL_NAMES.has(ref)) missing.push(`${t.name} → ${ref}`)
+    }
+  }
+  assert.deepEqual(missing, [], `描述引用了不存在的工具：${missing.join(', ')}`)
 })
 
 /* ── api 端点封装 ── */
@@ -197,17 +208,20 @@ test('R13 retry_event buildArgs 产出 CLI 参数', () => {
   assert.equal(JSON.parse(withLoop[withLoop.indexOf('--json') + 1]).clear_self_loop, true)
 })
 
-test('R14 switch_credential_scope buildArgs 用字段级选项（CLI 已支持）', () => {
+test('R14 switch_credential_scope buildArgs 用 --cid + --json（CLI 无 --scope/--repo_keys 字段级选项）', () => {
   const t = findTool('grape_switch_credential_scope')
-  assert.deepEqual(
-    t.buildArgs({ cid: 3, scope: 'repo', repo_keys: 'gitcode:a/b,gitcode:c/d' }),
-    ['settings', 'runtime', 'credential', 'scope', '--cid', '3',
-      '--scope', 'repo', '--repo_keys', 'gitcode:a/b,gitcode:c/d'],
-  )
-  assert.deepEqual(
-    t.buildArgs({ cid: 3, scope: 'user' }),
-    ['settings', 'runtime', 'credential', 'scope', '--cid', '3', '--scope', 'user'],
-  )
+  const repo = t.buildArgs({ cid: 3, scope: 'repo', repo_keys: 'gitcode:a/b, gitcode:c/d,gitcode:a/b' })
+  assert.deepEqual(repo.slice(0, 7),
+    ['settings', 'runtime', 'credential', 'scope', '--cid', '3', '--json'])
+  assert.equal(repo.length, 8, '只允许 --cid + --json 两个选项（其余字段走请求体）')
+  assert.ok(!repo.includes('--scope') && !repo.includes('--repo_keys'), 'CLI 拒绝这两个选项')
+  // 请求体与服务端语义一致：scope=repo 带 repo_key 首值 + 去重后的 repo_keys
+  assert.deepEqual(JSON.parse(repo[7]), {
+    scope: 'repo', repo_key: 'gitcode:a/b', repo_keys: ['gitcode:a/b', 'gitcode:c/d'],
+  })
+  const user = t.buildArgs({ cid: 3, scope: 'user', repo_keys: 'gitcode:a/b' })
+  assert.deepEqual(user.slice(0, 7), ['settings', 'runtime', 'credential', 'scope', '--cid', '3', '--json'])
+  assert.deepEqual(JSON.parse(user[7]), { scope: 'user' }, 'user scope 不得带仓库键')
 })
 
 /* ── render：必须给下一步，不能只回显 JSON ── */
@@ -295,4 +309,11 @@ test('R21 三个工具在 required_auth 时返回可渲染结构而非抛异常'
       }
     })
   } finally { s.restore() }
+})
+
+/* ── 死代码清理（QA#N3）：migrateRepo 无工具消费者、无测试，超出三工具范围 ── */
+
+test('R22 api 不残留无消费者的 migrateRepo（工具面 57 项无 grape_migrate_repo）', () => {
+  assert.equal(TOOL_NAMES.has('grape_migrate_repo'), false)
+  assert.equal(typeof api.migrateRepo, 'undefined', 'migrateRepo 无工具消费者即死代码，应删除')
 })
