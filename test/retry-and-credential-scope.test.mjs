@@ -22,7 +22,7 @@ function stubFetch(responder) {
   globalThis.fetch = async (url, opts = {}) => {
     const u = String(url)
     const r = responder(u, opts)
-    calls.push({ url: u, method: opts.method, body: opts.body })
+    calls.push({ url: u, method: opts.method, body: opts.body, auth: opts.headers?.Authorization || '' })
     return new Response(JSON.stringify(r.body ?? {}), {
       status: r.status ?? 200, headers: { 'content-type': 'application/json' },
     })
@@ -234,4 +234,59 @@ test('R17 switch_credential_scope render 给出复核动作', () => {
 test('R18 list_runtime_credentials render 空态指路接入', () => {
   const out = findTool('grape_list_runtime_credentials').render({ credentials: [], total: 0 })
   assert.match(out, /grape_worker_onboard/)
+})
+
+/* ── 凭据通道边界：端点身份错配必须渲染 required_auth，不裸抛 403 ──
+ *
+ * 对比 grape-bot 的 feat/issue-74 实现时发现的真实缺陷：我原先的三个工具都没有
+ * 在 native 里捕获 required_auth，且 api 层没显式指定 AUTH_USER——会话级 tk_/tko_
+ * 调用 user_only 端点时会裸抛 403，渲染层拿到的是异常而不是可读的通道指引。
+ * 修复：api 层显式 auth: AUTH_USER；native 层 try/catch → requiredAuthOrThrow。 */
+
+test('R19 redispatchEvent 显式使用用户级凭据通道（AUTH_USER）', async () => {
+  // 端点 x-token-scope=user_only：api 层必须显式选身份，否则身份错配不会被识别
+  const s = stubFetch(() => ({ status: 200, body: { ok: true } }))
+  try {
+    await withEnv(USER_ENV, async () => { await api.redispatchEvent(9) })
+    assert.equal(s.calls[0].auth, 'Bearer grape_test_token', '必须走用户级 grape_ 通道')
+  } finally { s.restore() }
+})
+
+test('R20 runtimeCredentials / credentialScope 显式使用用户级凭据通道', async () => {
+  const s = stubFetch(() => ({ status: 200, body: { credentials: [] } }))
+  try {
+    await withEnv(USER_ENV, async () => {
+      await api.runtimeCredentials()
+      await api.credentialScope(3, { scope: 'user' })
+    })
+    assert.equal(s.calls[0].auth, 'Bearer grape_test_token')
+    assert.equal(s.calls[1].auth, 'Bearer grape_test_token')
+  } finally { s.restore() }
+})
+
+test('R21 三个工具在 required_auth 时返回可渲染结构而非抛异常', async () => {
+  // 构造客户端身份错配：只有会话级 tk_，被要求用户级
+  const s = stubFetch(() => ({ status: 403, body: { error_code: 'FORBIDDEN' } }))
+  try {
+    await withEnv({ ...ISO, GRAPE_SESSION_TOKEN: 'tk_session_only', GRAPE_API_TOKEN: undefined }, async () => {
+      for (const [name, args] of [
+        ['grape_retry_event', { seq: 9 }],
+        ['grape_list_runtime_credentials', {}],
+        ['grape_switch_credential_scope', { cid: 3, scope: 'user' }],
+      ]) {
+        let out
+        try {
+          out = await findTool(name).native(args)
+        } catch (e) {
+          // 身份错配未被识别 → 裸抛，说明通道声明缺失
+          assert.fail(`${name} 应返回 required_auth 结构，实际抛出: ${e.message}`)
+        }
+        assert.ok(out && out.required_auth, `${name} 应返回 required_auth 结构`)
+        assert.equal(out.required_auth.code, 'required_auth')
+        // 渲染必须给下一步而不是回显 JSON
+        const text = findTool(name).render(out)
+        assert.match(text, /凭据|credential|GRAPE_API_TOKEN/i, `${name} 渲染应给通道指引`)
+      }
+    })
+  } finally { s.restore() }
 })
