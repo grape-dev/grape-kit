@@ -21,6 +21,7 @@
 - **pipeline 5 节点与业务态口径（#54）**：`grape_get_pipeline_info` 在 pipeline 响应只含 `segments` 时，客户端经 issue detail 取 `scene_id`、再取场景节点链补齐 `scene_nodes`（进程内成功缓存 300s、失败 60s 后重试）。渲染按完整场景链计数——未派发节点显示 `[WAIT]`、不再出现 4/4 与 4/5 两套口径；页脚展示 `issue_stage` / `issue_task_status` / `review_status` / `sre_result`，并在节点态与业务态不一致时给出一句「审核闸门等待决策」解释（不自动改写状态）；场景链获取失败降级为事件流渲染并显式提示，不抛错。
 - **review 决策通道 405→403（#54）**：`grape_review_pass` / `grape_review_reject` / `grape_confirm_done` 在用户级凭据下若服务端回 `405`，客户端按通道边界归一为 `403`、错误码 `E_REVIEW_CHANNEL`、`details.original_status=405`；hint 指向「由持有 `tk_` 会话的宿主执行，或 Grape WebUI 审核」——`tko_` 不可审核，与双语权限矩阵一致；`GrapeApiError` 新增可选 `details`（向后兼容），403 重包保留原始 `details`。
 - **review 权限矩阵（#54）**：双语 README 增 `tk_` / `tko_` / `grape_` 三种凭据对 review-pass/reject、confirm-done 与读取的权限矩阵。
+- **接管 Prompt 不再裸插值（#70）**：`grape_takeover_context`（原 `json.prompt` 尾部 4000 字）与 `grape_takeover_start`（`bundle.instructions.prompt` 尾部 3000 字）的远端任务 Prompt 由「取尾部直接拼进 Markdown」改为「来源标注 + `text` 围栏块」——Prompt 是注入面里最接近执行的一条（正文即给 agent 照做的任务指令），裸插值时其中的指令性语句会以独立行直达 agent。新增共享纯函数 `src/sanitize.mjs`（`REMOTE_NOTICE` + `fenceRemote`，供 #69/#71 同一实现复用）：保留原尾部窗口语义并对截断显式标注「尾部 N 字窗口，已截断」；剔除正文中以 ≥3 连续反引号起首的行（防内嵌 ``` 提前闭合围栏导致后续内容逃逸）并按剩余正文最长反引号串 +1（下限 3）自适应围栏长度；空/非字符串 Prompt 不产出空围栏块。渲染标题改为 `原始任务 Prompt（尾部，远端内容）` / `接管任务 Prompt（尾部，远端内容）`，**不改变**任何工具名、入参 schema 与决策门。单测 660→674（净增 14；rebase 至 ff3777a 基线后全量实测）。
 
 ## 0.5.3 (2026-12-09)
 
