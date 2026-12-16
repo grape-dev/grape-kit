@@ -1546,9 +1546,190 @@ export const TOOLS = [
     async native(a) { return api.issueEvents(a.owner, a.repo, a.number) },
     render: R.renderEventTimeline,
   },
+  /* ── 事件级重试（失败节点重跑）──────────────────────────────────────────────
+   * 端点 POST /api/events/{seq}/redispatch（x-token-scope=user_only）。
+   * 与 issues resume 的区别是使用者最容易踩的坑：resume 拉回整条 issue，
+   * redispatch 只重跑一个事件任务。工具面此前完全没有重试入口（kit 只观察不推进），
+   * 导致 agent 节点失败后无自愈路径，只能请用户去 WebUI 点「重试」。 */
   {
-    name: 'grape_create_issue',
-    description: '⚠️ 用户决策层动作：建单前必须向用户确认标题与描述。' +
+    name: 'grape_retry_event',
+    description: '重试一个失败或卡住的事件节点（不是整条流水线）。'
+      + '什么时候用：某个节点事件 status=failed，或 running 超过 10 分钟无进展，且失败原因是上游瞬时抖动（网络/引擎/凭据临时不可用）——重跑该节点即可继续，流水线其余节点成果不动。'
+      + '什么时候别用：① 整条 issue 已 cancelled/failed、要从终态整体拉回 → 用 grape_resume_issue；② 失败源于代码或技能内容本身（需要改代码）→ 重试只会再失败一次，先修内容；③ 想补发下游交接（上游已完成但没 handoff）→ 那是 a2a-redo，不是本工具。'
+      + '⚠️ 用户决策层动作：会真实消耗引擎并可能改变流水线状态，调用前必须向用户确认目标 seq。'
+      + '端点：POST /api/events/{seq}/redispatch。非终态任务（dispatched/running）重新排队；终态或缺失任务按原快照重新入队，事件状态回写 running。服务端对同一 seq 有 30s 幂等回放，重复调用回放上一次回执，不会重复建任务。'
+      + '入参语义：seq 是事件序号（events 表全局单调），不是 issue 编号；用 grape_get_issue_events 或 grape_get_task_status 拿到失败节点的 seq。'
+      + '选项：local_only 强制原机器重跑（原 runtime 不可用会 4xx，不自动换机）；refresh_binding 按场景当前 skill/引擎绑定重建载荷（改了场景绑定后用这个）；clear_self_loop 先清自循环标记再重派（需 reason，仅 owner/维护者）。'
+      + '回读判据：接口成功不等于节点已恢复——用 grape_get_task_status(seq) 或 grape_get_issue_events 复核事件状态是否离开 failed。',
+    schema: {
+      type: 'object',
+      properties: {
+        seq: num('事件序号（events 表的 seq，不是 issue 编号）'),
+        local_only: bool('只在原机器重跑（跳过引擎重选）；原 runtime 下线/不健康时返回错误，不会切机器'),
+        refresh_binding: bool('按场景当前 skill/引擎绑定重建载荷；默认沿用原事件载荷'),
+        clear_self_loop: bool('先清除自循环拦截标记再重派（需 reason；仅仓库 owner/维护者可清）'),
+        reason: str('clear_self_loop 时的清除原因（写入审计，留空会被服务端拒绝）'),
+      },
+      required: ['seq'],
+    },
+    buildArgs(a) {
+      // 401 回退 CLI 通道（server.mjs 的 native→CLI 兜底依赖此函数）
+      const args = ['events', 'redispatch', '--seq', String(a.seq)]
+      if (a.local_only === true) args.push('--local_only', 'true')
+      if (a.refresh_binding === true) args.push('--refresh_binding', 'true')
+      if (a.clear_self_loop === true) {
+        args.push('--json', JSON.stringify({
+          clear_self_loop: true, ...(a.reason ? { reason: String(a.reason) } : {}),
+        }))
+      }
+      return args
+    },
+    async native(a) {
+      const seq = Number(a.seq)
+      if (!Number.isFinite(seq) || seq <= 0) {
+        throw new GrapeApiError(`seq 必须是正整数（收到 '${a.seq}'）`, {
+          status: 400,
+          hint: 'seq 是事件序号，不是 issue 编号。先调 grape_get_issue_events(owner, repo, number) 拿到失败节点的 seq。',
+        })
+      }
+      if (a.clear_self_loop && !String(a.reason || '').trim()) {
+        throw new GrapeApiError('clear_self_loop 需要 reason（服务端写入审计并做 owner/维护者权限校验）', { status: 400 })
+      }
+      const json = await api.redispatchEvent(seq, {
+        localOnly: a.local_only === true,
+        refreshBinding: a.refresh_binding === true,
+        clearSelfLoop: a.clear_self_loop === true,
+        reason: String(a.reason || '').trim(),
+      })
+      // 回读事实：重派回执 200 不代表节点已恢复，补一次事件详情
+      let verify = null
+      try { verify = await api.eventDetail(seq) } catch { verify = null }
+      return { ...(json || {}), seq, verified_status: verify?.status ?? 'unknown', verified: verify }
+    },
+    render(json) {
+      if (json && typeof json === 'object' && json.required_auth) return R.renderRequiredAuth(json)
+      if (!json || typeof json !== 'object') return R.fallbackJson(json)
+      const seq = json.seq ?? json.event_seq ?? '-'
+      const taskId = json.task_id ?? json.task?.id ?? '-'
+      const st = json.verified_status || 'unknown'
+      const lines = [
+        `已重派事件 #${seq}（task_id=${taskId}）`,
+        '',
+        `- 事件状态（回读）：${st}`,
+        json.local_only ? '- 模式：本机重试（原 runtime，不换机器）' : '',
+        json.refresh_binding ? '- 绑定：已按场景当前 skill/引擎重建' : '',
+        json.self_loop_cleared ? `- 自循环标记：已清除（${json.self_loop_cleared}）` : '',
+      ].filter(Boolean)
+      if (st === 'failed') {
+        lines.push('', '_回读仍是 failed：重派未生效或该节点立即再次失败。先看失败原因（grape_get_task_status），'
+          + '代码/技能内容问题需修复后重试，不要连续重派。_')
+      } else if (st === 'running' || st === 'dispatched' || st === 'queued') {
+        lines.push('', '_节点已重新进入执行队列，用 grape_get_task_status 或 grape_get_issue_events 跟进；'
+          + '同一 seq 30s 内重复调用会回放上次回执，不要据此判断重复派发。_')
+      } else if (st === 'unknown') {
+        lines.push('', '_状态回读失败：用 grape_get_task_status(seq) 人工确认节点是否恢复。_')
+      }
+      return lines.join('\n')
+    },
+  },
+  /* ── 设备 / 凭据 scope（Workers 设备页「个人 ↔ 仓库」的 CLI 等价能力）─────
+   * 端点 GET /api/settings/runtime-credentials + PUT .../{cid}/scope。 */
+  {
+    name: 'grape_list_runtime_credentials',
+    description: '列出本账号可见的 runtime 凭据（设备），用于拿到切换 scope 所需的 cid。'
+      + '什么时候用：要调 grape_switch_credential_scope 但不知道 cid；或排查「某仓库为什么没有可用引擎」。'
+      + '只读，无副作用。返回 id / name / scope(global|repo|user) / owner / status / repo_keys。',
+    schema: { type: 'object', properties: { scope: str('按 scope 过滤：global / repo / user（可选）') } },
+    buildArgs() { return ['settings', 'runtime', 'credentials'] },
+    async native(a) {
+      const json = await api.runtimeCredentials()
+      const rows = Array.isArray(json) ? json : (json?.credentials || json?.items || [])
+      const want = String(a.scope || '').trim()
+      const filtered = want ? rows.filter((r) => String(r.scope || '') === want) : rows
+      return { credentials: filtered, total: rows.length }
+    },
+    render(json) {
+      if (json && typeof json === 'object' && json.required_auth) return R.renderRequiredAuth(json)
+      const rows = json?.credentials || []
+      if (!rows.length) return '_没有可见的 runtime 凭据。用 grape_worker_onboard 把本机接入为执行引擎。_'
+      const body = rows.map((r) => [
+        r.id ?? '-', r.name ?? '-', r.scope ?? '-', r.owner ?? '-',
+        r.status ?? '-', (r.repo_keys || []).join(', ') || (r.repo_key || '-'),
+      ])
+      return [
+        `共 ${rows.length} 个凭据（总可见 ${json.total ?? rows.length}）`,
+        '',
+        R.mdTable(body, ['id', 'name', 'scope', 'owner', 'status', 'repo_keys']),
+        '',
+        '_切 scope 用 `grape_switch_credential_scope(cid, scope)`。_',
+      ].join('\n')
+    },
+  },
+  {
+    name: 'grape_switch_credential_scope',
+    description: '把一台设备（runtime 凭据）在「个人 ↔ 仓库」之间切换作用域。'
+      + '什么时候用：本机设备接入时选了个人级，但现在想让它只服务某个仓库的流水线（或反过来从仓库级收回个人级）。这是 Workers 设备页那个 scope 切换按钮的等价能力。'
+      + '什么时候别用：想改的其实是「仓库归属组织」→ 用 grape_migrate_repo；想改技能作用域 → 用 grape_convert_skill。'
+      + '⚠️ 用户决策层动作：切 scope 会改变该设备的授权与派发边界（谁能用、能被哪些仓库派发），调用前必须向用户确认目标 cid 与目标 scope。'
+      + '端点：PUT /api/settings/runtime-credentials/{cid}/scope。仅凭据 owner、仅 active 凭据可改；不允许设为 global（服务端直接 400）。'
+      + '入参语义：scope=repo 时 repo_keys 必填（至少一个仓库，逗号分隔或数组），且必须都在调用方可见仓库内，否则 403；scope=user 时不能带任何仓库键（服务端 400 repo_key_not_allowed，本工具会自动裁掉）。'
+      + '回读判据：接口返回 {scope, repo_key, repo_keys} 是服务端回写的权威值；再用 grape_list_runtime_credentials 复核该 cid 的 scope 与 repo_keys。',
+    schema: {
+      type: 'object',
+      properties: {
+        cid: num('凭据 id（grape_list_runtime_credentials 返回的 id）'),
+        scope: str('目标作用域：user（个人）或 repo（仓库）'),
+        repo_keys: str('scope=repo 时必填：仓库键，逗号分隔，如 "gitcode:owner/repo,gitcode:owner2/repo2"'),
+      },
+      required: ['cid', 'scope'],
+    },
+    buildArgs(a) {
+      // 401 回退 CLI 通道；CLI 侧同名命令已支持字段级选项（--scope/--repo_keys）
+      const args = ['settings', 'runtime', 'credential', 'scope', '--cid', String(a.cid)]
+      const scope = String(a.scope || '').trim().toLowerCase()
+      if (scope) args.push('--scope', scope)
+      const raw = a.repo_keys
+      const keys = (Array.isArray(raw) ? raw : String(raw ?? '').split(','))
+        .map((s) => String(s ?? '').trim()).filter(Boolean)
+      if (scope === 'repo' && keys.length) args.push('--repo_keys', keys.join(','))
+      return args
+    },
+    async native(a) {
+      const scope = String(a.scope || '').trim().toLowerCase()
+      if (!['user', 'repo'].includes(scope)) {
+        throw new GrapeApiError(`scope 只能是 user 或 repo（收到 '${a.scope}'）`, {
+          status: 400,
+          hint: 'global 不允许通过本工具设置（服务端同样拒绝）。个人级用 scope=user，仓库级用 scope=repo + repo_keys。',
+        })
+      }
+      const raw = a.repo_keys
+      const keys = (Array.isArray(raw) ? raw : String(raw ?? '').split(','))
+        .map((s) => String(s ?? '').trim()).filter(Boolean)
+      if (scope === 'repo' && !keys.length) {
+        throw new GrapeApiError('scope=repo 必须给 repo_keys（至少一个仓库）', {
+          status: 400,
+          hint: '形如 repo_keys="gitcode:owner/repo"。仓库必须在你的可见仓库内，否则服务端 403。',
+        })
+      }
+      const json = await api.credentialScope(a.cid, { scope, repoKeys: keys })
+      return { ...(json || {}), cid: a.cid, requested_scope: scope }
+    },
+    render(json) {
+      if (json && typeof json === 'object' && json.required_auth) return R.renderRequiredAuth(json)
+      if (!json || typeof json !== 'object') return R.fallbackJson(json)
+      const keys = json.repo_keys || []
+      return [
+        `凭据 ${json.cid ?? '-'} 已切换为 ${json.scope ?? '-'} 作用域`,
+        '',
+        `- scope: ${json.scope ?? '-'}`,
+        `- repo_keys: ${keys.length ? keys.join(', ') : '(无)'}`,
+        '',
+        '_已生效。用 grape_list_runtime_credentials 复核；若设备此前绑了引擎，重新派发一次任务确认新作用域下能被调度。_',
+      ].join('\n')
+    },
+  },
+  {
+    name: 'grape_create_issue',    description: '⚠️ 用户决策层动作：建单前必须向用户确认标题与描述。' +
       '在托管仓库创建 issue（可选同时触发流水线——由服务端场景配置决定）。' +
       '`description` 是**必填**：服务端缺正文直接 400「任务描述必填」，只有标题会建单失败。' +
       '正文请写清目标、验收标准、涉及模块；字段名是 description（不是 body）。',

@@ -228,7 +228,11 @@ const LIFECYCLE_TOOL_NAMES = ['grape_kit_version', 'grape_kit_check_update', 'gr
 
 test('Issue #27 README 双语：工具数与当前口径一致 + 自管理五工具逐个点名 + 写操作决策门口径', () => {
   for (const [name, md] of [['README.md', read('README.md')], ['README.zh.md', read('README.zh.md')]]) {
-    assert.match(md, /54 tools|54 工具/, `${name} 能力总览应为 54 工具（50→54，Issue #53 只读工具）`)
+    // 工具数取实际注册数（非硬编码）：增删工具时只需同步 README，测试自动跟随
+    const n = String(TOOL_NAMES.size)
+    assert.ok(
+      md.includes(`${n} tools`) || md.includes(`${n} 工具`),
+      `${name} 能力总览应为 ${n} 工具（当前注册数）`)
     for (const tool of LIFECYCLE_TOOL_NAMES) {
       assert.ok(md.includes(tool), `${name} 应点名 ${tool}`)
     }
@@ -258,9 +262,10 @@ test('Issue #27 CHANGELOG 0.5.0 发布节覆盖自管理五工具（Added/Change
   }
 })
 
-test('Issue #27 冒烟/巡检脚本的工具数断言同步为 54', () => {
-  assert.match(read('scripts/smoke.mjs'), /!== 54/, 'smoke 应断言 54 个工具')
-  assert.match(read('scripts/sweep-0.2.mjs'), /=== 54/, 'sweep 应断言 54 个工具')
+test('Issue #27 冒烟/巡检脚本的工具数断言与 TOOL_NAMES 同源', () => {
+  const n = String(TOOL_NAMES.size)
+  assert.ok(read('scripts/smoke.mjs').includes(`!== ${n}`), `smoke 应断言 ${n} 个工具`)
+  assert.ok(read('scripts/sweep-0.2.mjs').includes(`=== ${n}`), `sweep 应断言 ${n} 个工具`)
 })
 
 /* ── QA 复审（PR #21）S1：CONTRIBUTING 自身也是工具面口径载体，必须与 TOOL_NAMES 实际数量同源 ──
@@ -316,9 +321,10 @@ test('README 双语 --clean-global 说明：Windows 为注册表 + Git Bash rc �
 
 const ISSUE53_TOOLS = ['grape_list_pulls', 'grape_get_pull', 'grape_get_pull_files', 'grape_get_issue_review_result']
 
-test('Issue #53 README 双语：只读四工具逐个点名 + required_auth + 脚本/token 落盘 + 工具数 54', () => {
+test('Issue #53 README 双语：只读四工具逐个点名 + required_auth + 脚本/token 落盘 + 工具数同源', () => {
+  const n = String(TOOL_NAMES.size)
   for (const [name, md] of [['README.md', read('README.md')], ['README.zh.md', read('README.zh.md')]]) {
-    assert.match(md, /54 tools|54 工具/, `${name} 能力总览应为 54 工具（50→54，Issue #53）`)
+    assert.ok(md.includes(`${n} tools`) || md.includes(`${n} 工具`), `${name} 能力总览应为 ${n} 工具（当前注册数）`)
     for (const tool of ISSUE53_TOOLS) assert.ok(md.includes(tool), `${name} 应点名 ${tool}`)
     assert.match(md, /required_auth/, `${name} 应载明身份错配输出 required_auth`)
     assert.match(md, /\.grape-takeover-token/, `${name} 应载明接管凭据落盘文件`)

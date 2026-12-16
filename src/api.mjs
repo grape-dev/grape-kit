@@ -586,6 +586,59 @@ export const api = {
   workerCredentialCreate: (name, scope = 'user', repoKey = '') =>
     apiRequest('POST', '/api/settings/runtime-credentials', { body: { name, scope, ...(repoKey ? { repo_key: repoKey } : {}) } }),
 
+  /**
+   * 事件级重派（重试失败节点）。端点 `POST /api/events/{seq}/redispatch`，x-token-scope=user_only。
+   *
+   * 与 `issues resume` 语义不同：resume 把**整条 issue** 从终态（failed/cancelled）拉回
+   * processing 并重派最后一个完成节点的下一跳；redispatch 只重跑**一个** failed/stuck 的
+   * 事件任务，流水线其余部分不动。节点重试一律走这里，不要用 resume。
+   *
+   * - local_only：强制原 runtime 同机重跑，跳过引擎重选（原机不可用 → 4xx，不切换）；
+   * - refresh_binding：按场景当前 skill/engine 绑定重建 payload（默认沿用原载荷）；
+   * - clear_self_loop：先清自循环标记再重派（需 reason，服务端做 owner/维护者权限强校验）。
+   * 服务端对同一 seq 有 30s 幂等回放（重复调用回放上一次回执）。
+   */
+  redispatchEvent: (seq, { localOnly = false, refreshBinding = false, clearSelfLoop = false, reason = '' } = {}) =>
+    apiRequest('POST', `/api/events/${encodeURIComponent(String(seq ?? '').trim())}/redispatch`, {
+      query: {
+        ...(localOnly ? { local_only: true } : {}),
+        ...(refreshBinding ? { refresh_binding: true } : {}),
+      },
+      body: clearSelfLoop ? { clear_self_loop: true, ...(reason ? { reason } : {}) } : undefined,
+    }),
+
+  /** 事件详情（含 status/agent_type/失败原因）——重派前后回读事实用。 */
+  eventDetail: (seq) => apiRequest('GET', `/api/events/detail/${encodeURIComponent(String(seq ?? '').trim())}`),
+
+  // 设备 / 凭据 scope（Workers 设备页「个人 ↔ 仓库」切换的 CLI 等价能力）
+  /** 凭据列表（id/name/scope/owner/status）——切 scope 前解析 cid 的唯一事实源。 */
+  runtimeCredentials: () => apiRequest('GET', '/api/settings/runtime-credentials'),
+  /**
+   * 切换凭据 scope（个人 ↔ 仓库）。端点 `PUT /api/settings/runtime-credentials/{cid}/scope`。
+   *
+   * 服务端语义（`settings.py::change_credential_scope`）：仅 owner、仅 active、不允许 global；
+   * scope=repo 时 repo_keys 必填且必须在调用方可见仓库内（否则 403）；非 repo scope 传
+   * repo_key/repo_keys 直接 400（`repo_key_not_allowed`）——所以这里按 scope 裁剪字段，
+   * 不把用户给的仓库键带给个人 scope。
+   * 返回 {scope, repo_key, repo_keys}（服务端回写的权威值）。
+   */
+  credentialScope: (cid, { scope, repoKeys = [], repoKey = '' } = {}) => {
+    const keys = [...new Set([...(repoKeys || []), ...(repoKey ? [repoKey] : [])]
+      .map((s) => String(s ?? '').trim()).filter(Boolean))]
+    const body = { scope }
+    if (scope === 'repo') {
+      body.repo_key = keys[0] || ''
+      body.repo_keys = keys
+    }
+    return apiRequest('PUT', `/api/settings/runtime-credentials/${encodeURIComponent(String(cid ?? '').trim())}/scope`, { body })
+  },
+
+  /** 仓库跨组织迁移（`POST /api/repos/migrate`，user_only）。 */
+  migrateRepo: (repoKey, targetOwner, targetRepo = '') =>
+    apiRequest('POST', '/api/repos/migrate', {
+      body: { repo_key: repoKey, target_owner: targetOwner, ...(targetRepo ? { target_repo: targetRepo } : {}) },
+    }),
+
   // git 写回（Issue #31）：一次性本仓凭据 + PR 薄代理（tk_/tko_ 会话级通道；用户级 grape_ 403 属预期）
   gitCredential: (owner, repo, opts = {}) =>
     apiRequest('GET', `/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/git-credential`, { auth: AUTH_SESSION, env: opts.env }),
