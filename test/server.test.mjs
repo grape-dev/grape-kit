@@ -4,6 +4,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import { createServer, INSTRUCTIONS } from '../src/server.mjs'
 import { GrapeApiError, api } from '../src/api.mjs'
+import { TOOL_NAMES } from '../src/tools.mjs'
 import { GrapeCliError } from '../src/cli.mjs'
 
 async function pair(deps) {
@@ -33,10 +34,10 @@ test('initialize 返回 instructions（零调用自举）', async () => {
   await client.close()
 })
 
-test('tools/list 返回 54 个精选工具', async () => {
+test('tools/list 返回与 TOOL_NAMES 同源的精选工具', async () => {
   const client = await pair()
   const { tools } = await client.listTools()
-  assert.equal(tools.length, 54)
+  assert.equal(tools.length, TOOL_NAMES.size)
   assert.ok(tools.some((t) => t.name === 'grape_wait_task'))
   await client.close()
 })

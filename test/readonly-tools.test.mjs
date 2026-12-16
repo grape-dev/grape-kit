@@ -516,3 +516,30 @@ test('R12 review_result verdict=unknown 时下一步是动作而非原因复述�
   assert.match(out, /grape_get_issue_events/, 'unknown 的下一步应指向直读事件流')
   assert.match(out, /等.{0,20}QA|QA.{0,20}决定/, 'unknown 的下一步应说明等 QA 节点产出决定后重读')
 })
+
+/* ── Issue #74：设备凭据 scope 面——list_runtime_credentials 属只读集合，两个写工具不得混入 ── */
+test('T1c 只读集合纳入 grape_list_runtime_credentials，两个写工具排除', () => {
+  const ro = findTool('grape_list_runtime_credentials')
+  assert.ok(ro, '缺 grape_list_runtime_credentials')
+  assert.match(ro.description, /只读/, 'list_runtime_credentials 描述必须声明只读')
+  assert.deepEqual(Object.keys(ro.schema.properties || {}), [], '只读端点不接受写参数')
+  assert.ok(!ro.native.name.includes('scope') && !ro.render.name.includes('scope'), '只读工具不得复用切换实现')
+
+  for (const name of ['grape_retry_event', 'grape_switch_credential_scope']) {
+    const t = findTool(name)
+    assert.ok(t, `缺 ${name}`)
+    assert.doesNotMatch(t.description, /只读/, `${name} 是写动作，不得标为只读`)
+  }
+})
+
+test('T1d list_runtime_credentials 只发 GET（不写任何凭据状态）', async () => {
+  const s = stubFetch(() => ({ status: 200, body: { credentials: [] } }))
+  try {
+    await withEnv({ GRAPE_API_TOKEN: 'grape_user', GRAPE_AUTH_FILE: '/nonexistent/gk-test-auth.json' }, async () => {
+      await findTool('grape_list_runtime_credentials').native({})
+    })
+    assert.equal(s.calls.length, 1)
+    assert.equal(s.calls[0].method, 'GET')
+    assert.match(s.calls[0].url, /\/api\/settings\/runtime-credentials$/)
+  } finally { s.restore() }
+})

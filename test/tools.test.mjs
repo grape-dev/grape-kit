@@ -2,17 +2,18 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { TOOLS, toolDefs, findTool } from '../src/tools.mjs'
+import { TOOLS, TOOL_NAMES, toolDefs, findTool } from '../src/tools.mjs'
 import * as R from '../src/render.mjs'
 
-test('工具面共 54 个且命名规范', () => {
-  assert.equal(TOOLS.length, 54)
+test('工具面数量与 TOOL_NAMES 动态同源且命名规范', () => {
+  const n = TOOL_NAMES.size
+  assert.equal(TOOLS.length, n)
   for (const t of TOOLS) {
     assert.match(t.name, /^grape_[a-z_]+$/)
     assert.ok(t.description.length >= 12, `${t.name} 描述过短`)
     assert.equal(t.schema.type, 'object')
   }
-  assert.equal(toolDefs().length, 54)
+  assert.equal(toolDefs().length, n)
   assert.ok(findTool('grape_trigger_pipeline'))
   assert.equal(findTool('nope'), null)
 })
@@ -1060,4 +1061,125 @@ test('#70 takeover_context：空/非字符串 prompt 不产围栏块', () => {
     const out = t.render({ task_id: 't72', prompt })
     assert.ok(!out.includes('```text'), `${JSON.stringify(prompt)} 不应产出空围栏块`)
   }
+})
+
+/* ── Issue #74：事件级重试 + 设备凭据 scope 切换（新增 3 工具，工具面 +3） ── */
+
+const jsonOk74 = (o) => new Response(JSON.stringify(o), { status: 200, headers: { 'content-type': 'application/json' } })
+
+test('#74 retry_event 打 POST /api/events/<seq>/redispatch：local_only/refresh_binding 走 query，clear_self_loop/reason 走 body，render 给回读', async () => {
+  const calls = []
+  await withFakeFetch(async (url, opts) => {
+    calls.push({ url: String(url), method: opts.method, body: opts.body ? JSON.parse(opts.body) : null })
+    return jsonOk74({ seq: 42, agent: 'coding', status: 'queued', redispatched: true })
+  }, async () => {
+    const t = findTool('grape_retry_event')
+    const json = await t.native({ seq: 42, local_only: true, refresh_binding: true, clear_self_loop: true, reason: '节点卡死重试' })
+    const c = calls.find((x) => x.method === 'POST')
+    assert.ok(c, '应发出 POST')
+    assert.match(c.url, /\/api\/events\/42\/redispatch$/, '端点路径为 /api/events/<seq>/redispatch')
+    const u = new URL(c.url)
+    assert.equal(u.searchParams.get('local_only'), 'true', 'local_only 走 query')
+    assert.equal(u.searchParams.get('refresh_binding'), 'true', 'refresh_binding 走 query')
+    assert.deepEqual(c.body, { clear_self_loop: true, reason: '节点卡死重试' }, 'clear_self_loop/reason 走 body')
+    const out = t.render(json)
+    assert.match(out, /redispatch|重派|重试/i)
+    assert.match(out, /回读/, 'render 必须给回读判据（200 ≠ 节点已恢复）')
+    assert.match(out, /grape_get_issue_events/, '回读指向 grape_get_issue_events')
+    assert.match(out, /200/, '说明 200 不等于节点已恢复')
+  })
+})
+
+test('#74 retry_event 非法 seq / clear_self_loop 缺 reason 均本地拒绝且零请求', async () => {
+  const calls = []
+  await withFakeFetch(async (url, opts) => {
+    calls.push({ url: String(url), method: opts.method })
+    return jsonOk74({})
+  }, async () => {
+    const t = findTool('grape_retry_event')
+    for (const bad of [0, -1, 1.5, 'abc', null, undefined]) {
+      await assert.rejects(
+        t.native({ seq: bad }),
+        (e) => e.status === 400 && /seq|grape_get_issue_events/.test(`${e.message} ${e.hint || ''}`),
+        `seq=${String(bad)} 应本地拒绝并指路 grape_get_issue_events`,
+      )
+    }
+    await assert.rejects(
+      t.native({ seq: 5, clear_self_loop: true }),
+      (e) => e.status === 400 && /reason/.test(`${e.message} ${e.hint || ''}`),
+      'clear_self_loop=true 缺 reason 应本地拒绝',
+    )
+    assert.equal(calls.length, 0, '本地拒绝不得发出任何请求')
+  })
+})
+
+test('#74 list_runtime_credentials 只读 GET，渲染 cid/scope 表并给下一步', async () => {
+  const calls = []
+  await withFakeFetch(async (url, opts) => {
+    calls.push({ url: String(url), method: opts.method })
+    return jsonOk74({ credentials: [
+      { cid: 'c1', name: 'dev-a', scope: 'user', repo_key: '', active: true },
+      { cid: 'c2', name: 'dev-b', scope: 'repo', repo_key: 'gitcode:o/r', repo_keys: ['gitcode:o/r'], active: true },
+    ] })
+  }, async () => {
+    const t = findTool('grape_list_runtime_credentials')
+    const json = await t.native({})
+    assert.equal(calls.length, 1)
+    assert.equal(calls[0].method, 'GET', '只读端点必须 GET')
+    assert.match(calls[0].url, /\/api\/settings\/runtime-credentials$/)
+    const out = t.render(json)
+    assert.match(out, /c1/, '应渲染 cid')
+    assert.match(out, /dev-b/, '应渲染凭据名')
+    assert.match(out, /\|.*scope.*\|/i, '应渲染 scope 列')
+    assert.match(out, /下一步/, 'render 必须给下一步')
+    assert.match(out, /grape_switch_credential_scope/, '下一步指向切换工具')
+  })
+})
+
+test('#74 switch_credential_scope repo：body {scope,repo_key,repo_keys}（去重去空、首项写 repo_key）', async () => {
+  const calls = []
+  await withFakeFetch(async (url, opts) => {
+    calls.push({ url: String(url), method: opts.method, body: opts.body ? JSON.parse(opts.body) : null })
+    return jsonOk74({ cid: 'c2', scope: 'repo', repo_key: 'a', repo_keys: ['a', 'b'] })
+  }, async () => {
+    const t = findTool('grape_switch_credential_scope')
+    await t.native({ cid: 'c2', scope: 'repo', repo_keys: 'a, b ,a,,c' })
+    const c = calls.find((x) => x.method === 'PUT')
+    assert.ok(c, '应发出 PUT')
+    assert.match(c.url, /\/api\/settings\/runtime-credentials\/c2\/scope$/)
+    assert.deepEqual(c.body, { scope: 'repo', repo_key: 'a', repo_keys: ['a', 'b', 'c'] })
+  })
+})
+
+test('#74 switch_credential_scope user 裁掉仓库键；global 本地拒绝且零请求', async () => {
+  const calls = []
+  await withFakeFetch(async (url, opts) => {
+    calls.push({ url: String(url), method: opts.method, body: opts.body ? JSON.parse(opts.body) : null })
+    return jsonOk74({ cid: 'c1', scope: 'user' })
+  }, async () => {
+    const t = findTool('grape_switch_credential_scope')
+    await t.native({ cid: 'c1', scope: 'user', repo_keys: 'a,b' })
+    const c = calls.find((x) => x.method === 'PUT')
+    assert.ok(c, '应发出 PUT')
+    assert.deepEqual(c.body, { scope: 'user' }, 'user scope 不得带任何仓库键（服务端 400 repo_key_not_allowed）')
+
+    const before = calls.length
+    await assert.rejects(
+      t.native({ cid: 'c1', scope: 'global' }),
+      (e) => e.status === 400 && /global/.test(`${e.message} ${e.hint || ''}`),
+      'global scope 服务端不允许，应本地拒绝',
+    )
+    assert.equal(calls.length, before, 'global 本地拒绝不得发出请求')
+  })
+})
+
+test('#74 凭据 scope 端点 403 渲染 required_auth（用户级通道，不静默换身份）', async () => {
+  await withFakeFetch(async () => new Response(JSON.stringify({ detail: 'forbidden' }), { status: 403, headers: { 'content-type': 'application/json' } }), async () => {
+    const t = findTool('grape_switch_credential_scope')
+    const json = await t.native({ cid: 'c1', scope: 'user' })
+    assert.ok(json.required_auth, '403 应输出 required_auth')
+    const out = t.render(json)
+    assert.match(out, /required_auth/)
+    assert.match(out, /用户级|grape_/)
+  })
 })
