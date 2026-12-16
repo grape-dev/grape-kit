@@ -21,8 +21,8 @@
  */
 import { chmodSync, mkdirSync, lstatSync, realpathSync, rmSync, writeFileSync, existsSync, readFileSync } from 'node:fs'
 import { dirname, isAbsolute, join, resolve, sep } from 'node:path'
-import { execFileSync } from 'node:child_process'
 import { inflateRawSync } from 'node:zlib'
+import { ensureIgnored, GitIgnoreError } from './git-ignore.mjs'
 
 /** 物化根目录名（工作区相对路径；与 `.skills/` 刻意区分——后者会被 worker 清理） */
 export const SKILL_ROOT_DIRNAME = '.grape-takeover-skills'
@@ -715,36 +715,21 @@ export async function materializeTakeoverScripts(scripts, cwd) {
 }
 
 /**
- * 把工作区本地产物（凭据文件 / 脚本目录）写入 `.git/info/exclude` 并 `check-ignore` 复核，
+ * 把工作区本地产物（凭据文件 / 脚本目录）按仓根锚定写入 git exclude 并 `check-ignore` 复核，
  * 不得被 `git add -A` 带进提交（与 #31 的 askpass 同一安全口径）。非 git 工作区跳过。
- * `strict`：凭据写盘必须能确认排除（失败即抛错）；脚本目录不带凭据，失败降级为告警。
+ * 判据/规则锚定/exclude 定位/复核统一委托 `src/git-ignore.mjs`（与 tools.mjs 单源）。
+ * `strict`：凭据写盘必须能确认排除（失败即抛 MaterializeError）；脚本目录不带凭据，失败降级为告警。
  */
 function ensureLocalOnlyIgnored(baseDir, rel, { strict = true } = {}) {
-  if (!existsSync(join(baseDir, '.git'))) return { is_git: false, excluded: false }
-  let excludeRel = join('.git', 'info', 'exclude')
-  try {
-    excludeRel = execFileSync('git', ['rev-parse', '--git-path', 'info/exclude'], { cwd: baseDir, encoding: 'utf8' }).trim() || excludeRel
-  } catch { /* 保持默认 exclude 路径 */ }
-  const excludePath = resolve(baseDir, excludeRel)
   const localRel = String(rel || '').replace(/\/+$/, '')
-  const rule = `/${localRel}${rel === localRel ? '' : '/'}`
-  const cur = existsSync(excludePath) ? readFileSync(excludePath, 'utf8') : ''
-  const hasRule = cur.split(/\r?\n/).some((line) => {
-    const t = line.trim()
-    return t === rule || t === `/${localRel}` || t === localRel
-  })
-  if (!hasRule) {
-    mkdirSync(dirname(excludePath), { recursive: true })
-    const sep0 = cur && !cur.endsWith('\n') ? '\n' : ''
-    writeFileSync(excludePath, `${cur}${sep0}${rule}\n`)
-  }
   try {
-    execFileSync('git', ['check-ignore', '--no-index', '-q', localRel], { cwd: baseDir })
+    const result = ensureIgnored(baseDir, rel, { strict })
+    if (result?.warning) return { ...result, warning: `无法确认 ${localRel} 已被 git 排除（${result.warning}）` }
+    return result
   } catch (e) {
-    if (strict) throw new MaterializeError(`无法确认 ${localRel} 已被 git 排除（${toReason(e)}），拒绝落盘凭据`)
-    return { is_git: true, excluded: false, exclude_path: excludePath, rule, warning: `无法确认 ${localRel} 已被 git 排除（${toReason(e)}）` }
+    if (!(e instanceof GitIgnoreError)) throw e
+    throw new MaterializeError(`无法确认 ${localRel} 已被 git 排除（${e.message}），拒绝落盘凭据`)
   }
-  return { is_git: true, excluded: true, exclude_path: excludePath, rule }
 }
 
 /** 自定义 GRAPE_AUTH_FILE 的中间目录逐段校验：已存在段必须是真实目录（拒符号链接/落盘逃逸） */
