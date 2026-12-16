@@ -2,17 +2,17 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { TOOLS, toolDefs, findTool } from '../src/tools.mjs'
+import { TOOLS, TOOL_NAMES, toolDefs, findTool } from '../src/tools.mjs'
 import * as R from '../src/render.mjs'
 
-test('工具面共 57 个且命名规范', () => {
-  assert.equal(TOOLS.length, 57)
+test('工具面数量与 TOOL_NAMES 同源且命名规范', () => {
+  assert.equal(TOOLS.length, TOOL_NAMES.size)
   for (const t of TOOLS) {
     assert.match(t.name, /^grape_[a-z_]+$/)
     assert.ok(t.description.length >= 12, `${t.name} 描述过短`)
     assert.equal(t.schema.type, 'object')
   }
-  assert.equal(toolDefs().length, 57)
+  assert.equal(toolDefs().length, TOOL_NAMES.size)
   assert.ok(findTool('grape_trigger_pipeline'))
   assert.equal(findTool('nope'), null)
 })
