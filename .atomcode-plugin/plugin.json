@@ -1,7 +1,7 @@
 {
   "name": "grape-kit",
   "version": "0.5.2",
-  "description": "Remote control for Grape DevOps pipelines: trigger and track multi-agent workflows (vod→issue→coding→qa→sre), manage issues end-to-end, and take over running cloud tasks into the local session. MCP wiring: after install, run `atomcode mcp add --global grape-kit npx -- -y -p @grape-dev/grape-kit grape-kit-mcp` to register the 50-tool MCP server.",
+  "description": "Remote control for Grape DevOps pipelines: trigger and track multi-agent workflows (vod→issue→coding→qa→sre), manage issues end-to-end, and take over running cloud tasks into the local session. MCP wiring: after install, run `atomcode mcp add --global grape-kit npx -- -y -p @grape-dev/grape-kit grape-kit-mcp` to register the 57-tool MCP server.",
   "author": {
     "name": "grape-dev",
     "url": "https://github.com/grape-dev"

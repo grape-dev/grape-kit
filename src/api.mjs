@@ -587,6 +587,38 @@ export const api = {
   workerCredentialCreate: (name, scope = 'user', repoKey = '') =>
     apiRequest('POST', '/api/settings/runtime-credentials', { body: { name, scope, ...(repoKey ? { repo_key: repoKey } : {}) } }),
 
+  /**
+   * 事件级重派（Issue #74）：只重跑单个事件，不拉回整条 issue 流水线。
+   * 端点 scope=user_only（tk_ 会 403，属通道边界，不重试）。参数分流：
+   * local_only / refresh_binding 走 query；clear_self_loop / reason 走 body（reason 随重派留痕）。
+   */
+  eventRedispatch: (seq, { localOnly, refreshBinding, clearSelfLoop, reason } = {}, opts = {}) =>
+    apiRequest('POST', `/api/events/${encodeURIComponent(String(seq ?? '').trim())}/redispatch`, {
+      query: { ...(localOnly ? { local_only: true } : {}), ...(refreshBinding ? { refresh_binding: true } : {}) },
+      body: { ...(clearSelfLoop ? { clear_self_loop: true } : {}), ...(reason ? { reason } : {}) },
+      auth: AUTH_USER,
+      env: opts.env,
+    }),
+
+  /** 设备凭据列表（Issue #74）：只读，用于解析 cid；不含 token_hash / 明文 */
+  runtimeCredentials: (opts = {}) =>
+    apiRequest('GET', '/api/settings/runtime-credentials', { auth: AUTH_USER, env: opts.env }),
+
+  /**
+   * 切换设备凭据 scope（Issue #74）：Owner-only / active-only；scope=user 不带仓库键，
+   * scope=repo 由调用方传 repo_key + repo_keys（服务端对非 repo scope 带仓库键直接 400）。
+   */
+  credentialScope: (cid, { scope, repoKey, repoKeys } = {}, opts = {}) =>
+    apiRequest('PUT', `/api/settings/runtime-credentials/${encodeURIComponent(String(cid ?? '').trim())}/scope`, {
+      body: {
+        scope,
+        ...(repoKey ? { repo_key: repoKey } : {}),
+        ...(Array.isArray(repoKeys) && repoKeys.length ? { repo_keys: repoKeys } : {}),
+      },
+      auth: AUTH_USER,
+      env: opts.env,
+    }),
+
   // git 写回（Issue #31）：一次性本仓凭据 + PR 薄代理（tk_/tko_ 会话级通道；用户级 grape_ 403 属预期）
   gitCredential: (owner, repo, opts = {}) =>
     apiRequest('GET', `/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/git-credential`, { auth: AUTH_SESSION, env: opts.env }),

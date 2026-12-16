@@ -570,3 +570,67 @@ export function renderReviewResult(data) {
   lines.push('', `_下一步：${reviewNextStep(v)}_`)
   return lines.join('\n')
 }
+
+/* ── Issue #74：事件级重派 / 设备凭据 scope 渲染 ───────────────────── */
+
+/**
+ * 事件重派结果（#74）：200 只代表请求被接受，节点是否恢复必须回读事件/流水线。
+ * 结尾固定给回读判据，避免把「接口 200」当「节点已恢复」。
+ */
+export function renderRetryEvent(data) {
+  if (data && typeof data === 'object' && data.required_auth) return renderRequiredAuth(data)
+  if (!data || typeof data !== 'object') {
+    return fallbackWithNext(data, '先 grape_get_issue_events 取失败事件的真实 seq，再重试；重试后同样要回读该 seq 状态。')
+  }
+  const seq = data.seq ?? data.event_seq ?? '?'
+  const agent = data.agent_type ?? data.agent ?? '-'
+  const status = data.status ?? '-'
+  const lines = ['### 事件重派结果', '']
+  lines.push(`- seq: ${seq}`)
+  lines.push(`- 节点: ${agent}`)
+  lines.push(`- 回执状态: ${status}`)
+  if (data.redispatched !== undefined) lines.push(`- 已重派: ${data.redispatched}`)
+  for (const k of ['local_only', 'refresh_binding', 'clear_self_loop']) {
+    if (data[k] !== undefined) lines.push(`- ${k}: ${data[k]}`)
+  }
+  lines.push('', `_回读：POST redispatch 返回 200 不等于节点已恢复——用 \`grape_get_issue_events\`（owner/repo/number）或 \`grape_get_pipeline_info\` 复核 seq=${seq} 的状态变化；仍失败再定位。_`)
+  return lines.join('\n')
+}
+
+/** 设备凭据表（#74）：列 cid / 名称 / scope / 仓库键 / 活跃；cid 是切换 scope 的入参。 */
+export function renderRuntimeCredentials(data) {
+  if (data && typeof data === 'object' && data.required_auth) return renderRequiredAuth(data)
+  if (!data || typeof data !== 'object') {
+    return fallbackWithNext(data, '核对用户级凭据通道后重试；新建设备凭据用 grape_worker_onboard。')
+  }
+  const rows = Array.isArray(data) ? data : (Array.isArray(data.credentials) ? data.credentials : (asArray(data) || []))
+  if (!rows.length) {
+    return ['_（无设备凭据）_', '', '_下一步：用 `grape_worker_onboard` 新建设备凭据。_'].join('\n')
+  }
+  const table = mdTable(rows, [
+    { h: 'cid（切换用）', v: (r) => r.cid ?? r.id ?? '' },
+    { h: '名称', v: (r) => r.name ?? '' },
+    { h: 'scope', v: (r) => r.scope ?? '' },
+    { h: 'repo_key', v: (r) => r.repo_key ?? '' },
+    { h: 'repo_keys', v: (r) => (Array.isArray(r.repo_keys) ? r.repo_keys.join(', ') : (r.repo_keys ?? '')) },
+    { h: '活跃', v: (r) => (r.active === undefined ? '' : r.active) },
+  ])
+  return [table, '', '_只读：本工具只列凭据，不含 token_hash / 明文。_', '',
+    '_下一步：切换 scope 用 `grape_switch_credential_scope`（传上表 cid 与目标 scope；repo 需 repo_keys）；新建设备凭据用 `grape_worker_onboard`。_'].join('\n')
+}
+
+/** 凭据 scope 切换回执（#74）：200 不等于已生效，必须回读 list_runtime_credentials。 */
+export function renderCredentialScope(data) {
+  if (data && typeof data === 'object' && data.required_auth) return renderRequiredAuth(data)
+  if (!data || typeof data !== 'object') {
+    return fallbackWithNext(data, '用 `grape_list_runtime_credentials` 取到 cid 后重试；403 换用户级凭据或走 WebUI。')
+  }
+  const lines = ['### 设备凭据 scope 已提交', '']
+  if (data.cid) lines.push(`- cid: ${data.cid}`)
+  if (data.scope) lines.push(`- scope: ${data.scope}`)
+  if (data.repo_key) lines.push(`- repo_key: ${data.repo_key}`)
+  if (Array.isArray(data.repo_keys)) lines.push(`- repo_keys: ${data.repo_keys.join(', ') || '（空）'}`)
+  if (data.ok !== undefined) lines.push(`- ok: ${data.ok}`)
+  lines.push('', '_回读：切换后必须用 `grape_list_runtime_credentials` 复核 scope / repo_key 已落（200 不等于已生效）。_')
+  return lines.join('\n')
+}

@@ -1,5 +1,5 @@
 /**
- * 精选工具面 —— 随服务端最新契约刷新，人工筛选的 54 个工具（scope 硬门禁先行）。
+ * 精选工具面 —— 随服务端最新契约刷新，人工筛选的 57 个工具（scope 硬门禁先行）。
  *
  * 纳入原则（对齐设计文档 §11 + grape-dsh CLI-CAPABILITY-BOUNDARY / DESIGN-A-MCP）：
  * - 只触发、只观察、可推进（start/resume/cancel 属用户决策层，工具描述里强制「需用户确认」）；
@@ -1569,6 +1569,52 @@ export const TOOLS = [
     buildArgs(a) { return ['issues', 'events', '--owner', a.owner, '--repo', a.repo, '--number', String(a.number)] },
     async native(a) { return api.issueEvents(a.owner, a.repo, a.number) },
     render: R.renderEventTimeline,
+  },
+  {
+    name: 'grape_retry_event',
+    description:
+      '⚠️ 用户决策层动作：必须先向用户确认目标事件 seq 与重试意图（clear_self_loop=true 会清自环并可能重复执行节点已做动作）。' +
+      '何时用：单个节点事件失败/卡住，只重跑该事件；何时别用：要拉回整条 issue 流水线用 grape_resume_issue（从断点续跑整链），改仓库组织归属用 grape_migrate_repo，改技能作用域用 grape_convert_skill。' +
+      '端点：POST /api/events/{seq}/redispatch（scope=user_only，需用户级 grape_；tk_ 会 403 属通道边界，不重试）。local_only / refresh_binding 走 query；clear_self_loop / reason 走 body。' +
+      '回读：返回 200 不等于节点已恢复——重试后用 grape_get_issue_events 或 grape_get_pipeline_info 复核该 seq 状态。' +
+      '失败：非法 seq 先 grape_get_issue_events 取真实 seq；403 换用户级凭据（GRAPE_API_TOKEN / GRAPE_CLI_MODE=USER）或 WebUI。',
+    schema: {
+      type: 'object',
+      properties: {
+        seq: num('失败事件的序列号（正整数，取自 grape_get_issue_events）'),
+        local_only: bool('仅本地重派（走 query）'),
+        refresh_binding: bool('重派前刷新节点绑定（走 query）'),
+        clear_self_loop: bool('清除自环后重派（走 body；必须同时给 reason）'),
+        reason: str('重派原因（clear_self_loop=true 时必填；随 body 留痕）'),
+      },
+      required: ['seq'],
+    },
+    async native(a) {
+      const seq = Number(a.seq)
+      if (!Number.isInteger(seq) || seq <= 0) {
+        throw new GrapeApiError(`非法 seq：${a.seq ?? '(空)'}（需正整数）`, {
+          status: 400,
+          hint: '用 grape_get_issue_events 查该 issue 的真实事件序列号，取失败节点的 seq 后重试；不要猜测 seq。',
+        })
+      }
+      if (a.clear_self_loop === true && !String(a.reason ?? '').trim()) {
+        throw new GrapeApiError('clear_self_loop=true 必须提供 reason（清除自环会重置节点，需留痕）', {
+          status: 400,
+          hint: '补上 reason 说明为何清自环重派；若只需普通重试，去掉 clear_self_loop。',
+        })
+      }
+      try {
+        return await api.eventRedispatch(seq, {
+          localOnly: a.local_only === true,
+          refreshBinding: a.refresh_binding === true,
+          clearSelfLoop: a.clear_self_loop === true,
+          reason: String(a.reason ?? '').trim(),
+        })
+      } catch (e) {
+        return requiredAuthOrThrow(e, 'redispatch')
+      }
+    },
+    render: R.renderRetryEvent,
   },
   {
     name: 'grape_create_issue',
@@ -3286,6 +3332,81 @@ curl -sSL ${base}/api/runtime/install | bash -s -- --token <TOKEN> --server ${ba
   },
 
   
+{
+    name: 'grape_list_runtime_credentials',
+    description:
+      '何时用：需要解析设备凭据的 cid（切换 scope 前必读），或核对 scope / repo_key 是否已落。何时别用：新建设备凭据用 grape_worker_onboard；改技能作用域用 grape_convert_skill；改仓库归属用 grape_migrate_repo。' +
+      '端点：GET /api/settings/runtime-credentials（scope=user_only，只读；不含 token_hash / 明文）。' +
+      '下一步：切换 scope 用 grape_switch_credential_scope（传本表 cid 与目标 scope，repo 需 repo_keys）。' +
+      '失败：403 说明需要用户级凭据（grape_ / Web JWT），换用户级通道或 WebUI，不要换 token 重试。',
+    schema: { type: 'object', properties: {} },
+    async native() {
+      try {
+        return await api.runtimeCredentials()
+      } catch (e) {
+        return requiredAuthOrThrow(e, 'runtime_credentials')
+      }
+    },
+    render: R.renderRuntimeCredentials,
+  },
+
+  {
+    name: 'grape_switch_credential_scope',
+    description:
+      '⚠️ 用户决策层动作：必须先向用户确认要切换的凭据 cid 与目标 scope（改成 repo 会改变该设备凭据可见的仓库范围）。' +
+      '何时用：把设备凭据在个人级（user）与仓库级（repo）之间切换；何时别用：改仓库组织归属用 grape_migrate_repo，改技能作用域用 grape_convert_skill，新建设备凭据用 grape_worker_onboard。' +
+      '端点：PUT /api/settings/runtime-credentials/{cid}/scope（scope=user_only；Owner-only, active-only；global 不允许，本地拒绝）。' +
+      'body 仅 scope / repo_key / repo_keys：scope=user 不带任何仓库键（否则服务端 400 repo_key_not_allowed）；scope=repo 时 repo_keys 去重去空且首项写 repo_key。' +
+      '回读：切换后用 grape_list_runtime_credentials 复核 scope / repo_key 已落（200 不等于已生效）。' +
+      '失败：400 repo_key_not_allowed 说明 scope 与仓库键不匹配；403 换用户级凭据（GRAPE_API_TOKEN / GRAPE_CLI_MODE=USER）或 WebUI。',
+    schema: {
+      type: 'object',
+      properties: {
+        cid: str('设备凭据 cid（取自 grape_list_runtime_credentials）'),
+        scope: { type: 'string', enum: ['user', 'repo', 'global'], description: '目标 scope：user（个人级）/ repo（仓库级）；global 服务端不允许，本地拒绝' },
+        repo_keys: str('scope=repo 时的仓库键列表（逗号分隔，如 gitcode:owner/repo；首项写入 repo_key，可数组）'),
+      },
+      required: ['cid', 'scope'],
+    },
+    async native(a) {
+      const cid = String(a.cid ?? '').trim()
+      if (!cid) {
+        throw new GrapeApiError('缺少 cid：请先 grape_list_runtime_credentials 取设备凭据 cid', { status: 400 })
+      }
+      const scope = String(a.scope ?? '').trim().toLowerCase()
+      if (scope === 'global') {
+        throw new GrapeApiError('global scope 服务端不允许（Owner-only, active-only; global is not allowed），已本地拒绝', {
+          status: 400,
+          hint: '只能切换 user / repo：个人级用 scope=user；仓库级用 scope=repo 并传 repo_keys（逗号分隔）。',
+        })
+      }
+      if (scope !== 'user' && scope !== 'repo') {
+        throw new GrapeApiError(`非法 scope：${a.scope ?? '(空)'}（可用值：user / repo）`, { status: 400 })
+      }
+      let repoKeys = []
+      if (scope === 'repo') {
+        const raw = Array.isArray(a.repo_keys) ? a.repo_keys : String(a.repo_keys ?? '').split(',')
+        repoKeys = [...new Set(raw.map((k) => String(k ?? '').trim()).filter(Boolean))]
+        if (!repoKeys.length) {
+          throw new GrapeApiError('scope=repo 需要 repo_keys（至少一个仓库键）', {
+            status: 400,
+            hint: '先 grape_list_runtime_credentials 确认目标仓库键，再以逗号分隔传入 repo_keys（如 gitcode:owner/repo）。',
+          })
+        }
+      }
+      try {
+        return await api.credentialScope(cid, {
+          scope,
+          repoKey: repoKeys[0] || '',
+          repoKeys,
+        })
+      } catch (e) {
+        return requiredAuthOrThrow(e, 'credential_scope')
+      }
+    },
+    render: R.renderCredentialScope,
+  },
+
 /* ── Issue #27：自管理五工具（读直执行 / 写只生成命令） ──
    * 公共红线（Spec §3.6）：三个写工具**绝不**执行任何变更，只返回可复制命令块 + 决策门文案；
    * run() 不触碰 runGrape / api 通道（无静默执行路径），服务端契约与 CLI 红线都不受影响。 */
