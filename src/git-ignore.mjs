@@ -261,7 +261,13 @@ export function ensureIgnored(baseDir, rel, { strict = true, probe = '' } = {}) 
   } catch (e) {
     const detail = reasonOf(e)
     const message = `check-ignore 复核未通过（目标 ${checkPath}${detail ? `；${detail}` : ''}）`
-    if (strict) throw new GitIgnoreError(message, { rule, excludePath, target: checkPath, toplevel: top })
+    if (strict) {
+      const err = new GitIgnoreError(message, { rule, excludePath, target: checkPath, toplevel: top })
+      // 失败分支与上方 fail() 同形挂元数据：调用方（materialize / 换券）据此披露 is_git / rule /
+      // exclude_path，不得把「位于 git 工作树内但无法确认排除」误报成非 git 工作区。
+      err.gitIgnore = { is_git: true, excluded: false, rule, exclude_path: excludePath }
+      throw err
+    }
     return { is_git: true, excluded: false, exclude_path: excludePath, rule, warning: message }
   }
   return { is_git: true, excluded: true, exclude_path: excludePath, rule }
