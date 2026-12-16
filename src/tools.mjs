@@ -1744,12 +1744,19 @@ export const TOOLS = [
       if (a.clear_self_loop && !String(a.reason || '').trim()) {
         throw new GrapeApiError('clear_self_loop 需要 reason（服务端写入审计并做 owner/维护者权限校验）', { status: 400 })
       }
-      const json = await api.redispatchEvent(seq, {
-        localOnly: a.local_only === true,
-        refreshBinding: a.refresh_binding === true,
-        clearSelfLoop: a.clear_self_loop === true,
-        reason: String(a.reason || '').trim(),
-      })
+      let json
+      try {
+        json = await api.redispatchEvent(seq, {
+          localOnly: a.local_only === true,
+          refreshBinding: a.refresh_binding === true,
+          clearSelfLoop: a.clear_self_loop === true,
+          reason: String(a.reason || '').trim(),
+        })
+      } catch (e) {
+        // 端点 scope=user_only：tk_/tko_ 调用 403 属通道边界（不是权限缺失），
+        // 统一渲染 required_auth 并给下一步，不重试、不静默降级。
+        return requiredAuthOrThrow(e, 'redispatch')
+      }
       // 回读事实：重派回执 200 不代表节点已恢复，补一次事件详情
       let verify = null
       try { verify = await api.eventDetail(seq) } catch { verify = null }
@@ -1791,7 +1798,13 @@ export const TOOLS = [
     schema: { type: 'object', properties: { scope: str('按 scope 过滤：global / repo / user（可选）') } },
     buildArgs() { return ['settings', 'runtime', 'credentials'] },
     async native(a) {
-      const json = await api.runtimeCredentials()
+      let json
+      try {
+        json = await api.runtimeCredentials()
+      } catch (e) {
+        // 端点显式用户级通道：会话级 tk_/tko_ 身份错配走 required_auth（不裸抛 403）
+        return requiredAuthOrThrow(e, 'runtime_credentials')
+      }
       const rows = Array.isArray(json) ? json : (json?.credentials || json?.items || [])
       const want = String(a.scope || '').trim()
       const filtered = want ? rows.filter((r) => String(r.scope || '') === want) : rows
@@ -1860,7 +1873,14 @@ export const TOOLS = [
           hint: '形如 repo_keys="gitcode:owner/repo"。仓库必须在你的可见仓库内，否则服务端 403。',
         })
       }
-      const json = await api.credentialScope(a.cid, { scope, repoKeys: keys })
+      let json
+      try {
+        json = await api.credentialScope(a.cid, { scope, repoKeys: keys })
+      } catch (e) {
+        // 端点 scope=dual：tk_/tko_ 会话凭据 403 属通道边界；owner/active/可见仓库
+        // 三类业务 403 也走同一出口（required_auth 保留服务端原始 message 与下一步）。
+        return requiredAuthOrThrow(e, 'credential_scope')
+      }
       return { ...(json || {}), cid: a.cid, requested_scope: scope }
     },
     render(json) {

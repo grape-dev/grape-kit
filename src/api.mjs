@@ -705,6 +705,9 @@ export const api = {
         ...(refreshBinding ? { refresh_binding: true } : {}),
       },
       body: clearSelfLoop ? { clear_self_loop: true, ...(reason ? { reason } : {}) } : undefined,
+      // 端点 x-token-scope=user_only：显式用户级凭据。tk_/tko_ 会话身份在此**必 403**，
+      // 显式选身份才能让客户端按 required_auth 报错（而不是把身份错配当权限缺失）。
+      auth: AUTH_USER,
     }),
 
   /** 事件详情（含 status/agent_type/失败原因）——重派前后回读事实用。 */
@@ -712,7 +715,7 @@ export const api = {
 
   // 设备 / 凭据 scope（Workers 设备页「个人 ↔ 仓库」切换的 CLI 等价能力）
   /** 凭据列表（id/name/scope/owner/status）——切 scope 前解析 cid 的唯一事实源。 */
-  runtimeCredentials: () => apiRequest('GET', '/api/settings/runtime-credentials'),
+  runtimeCredentials: () => apiRequest('GET', '/api/settings/runtime-credentials', { auth: AUTH_USER }),
   /**
    * 切换凭据 scope（个人 ↔ 仓库）。端点 `PUT /api/settings/runtime-credentials/{cid}/scope`。
    *
@@ -730,7 +733,10 @@ export const api = {
       body.repo_key = keys[0] || ''
       body.repo_keys = keys
     }
-    return apiRequest('PUT', `/api/settings/runtime-credentials/${encodeURIComponent(String(cid ?? '').trim())}/scope`, { body })
+    // 端点 x-token-scope=dual，但语义是 owner 级设置面：显式用户级凭据，
+    // 让会话身份错配走 required_auth 而不是裸 403。
+    return apiRequest('PUT', `/api/settings/runtime-credentials/${encodeURIComponent(String(cid ?? '').trim())}/scope`,
+      { body, auth: AUTH_USER })
   },
 
   /** 仓库跨组织迁移（`POST /api/repos/migrate`，user_only）。 */
