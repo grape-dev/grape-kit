@@ -223,6 +223,21 @@ test('T4d 符号链接工作区（逻辑路径经链接、工作树根为物理�
   } finally { drop(real); drop(linkParent) }
 })
 
+test('T4e `.gitignore` 取反覆盖排除规则（check-ignore 复核失败）：fail-closed 拒写且元数据仍报 is_git:true（Issue #67）', async () => {
+  const cwd = tmp()
+  try {
+    execFileSync('git', ['init', '-q'], { cwd })
+    // 取反规则优先级高于 info/exclude：真实语义 check-ignore 判「未忽略」→ 复核失败分支触发
+    writeFileSync(join(cwd, '.gitignore'), `!/${TAKEOVER_TOKEN_FILENAME}\n`)
+    const r = await materializeTakeoverToken('tko_recheck', cwd)
+    assert.equal(r.status, 'failed', '无法确认排除必须 fail-closed 拒写')
+    assert.equal(r.git_ignore?.is_git, true, '位于 git 工作树内但复核失败，不得误报 is_git:false')
+    assert.notEqual(r.git_ignore?.excluded, true, '复核失败不得返回 excluded:true 假象')
+    assert.match(String(r.reason), /check-ignore|排除/, '失败原因必须指向排除复核')
+    assert.ok(!existsSync(join(cwd, TAKEOVER_TOKEN_FILENAME)), '复核失败不得落盘 token')
+  } finally { drop(cwd) }
+})
+
 test('T6 平台下发的 bundle.env.GRAPE_AUTH_FILE 在工作区内时沿用该路径（{{CWD}} 渲染），越界退回默认文件名', async () => {
   const cwd = tmp()
   try {
