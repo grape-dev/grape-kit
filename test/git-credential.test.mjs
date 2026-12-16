@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync, existsSync, readFileSync, writeFileSync, statSync,
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { spawnSync, execFileSync } from 'node:child_process'
-import { findTool, TOOLS } from '../src/tools.mjs'
+import { findTool, TOOLS, TOOL_NAMES } from '../src/tools.mjs'
 import { api } from '../src/api.mjs'
 
 /* Issue #31：git 写回（tko_ 换券 + GIT_ASKPASS + PR 薄代理） */
@@ -32,8 +32,8 @@ const tmpWs = () => mkdtempSync(join(tmpdir(), 'gk-cred-'))
 const askpassOf = (ws) => join(ws, '.grape', POSIX ? 'git-askpass.sh' : 'git-askpass.cmd')
 const runCred = (args, deps = {}) => findTool('grape_git_credential').run(args, deps)
 
-test('工具面 54：新增 git 写回两工具', () => {
-  assert.equal(TOOLS.length, 54)
+test('工具面与 TOOL_NAMES 动态同源：新增 git 写回两工具仍在', () => {
+  assert.equal(TOOLS.length, TOOL_NAMES.size)
   for (const name of ['grape_git_credential', 'grape_create_pull']) assert.ok(findTool(name), `缺 ${name}`)
 })
 
