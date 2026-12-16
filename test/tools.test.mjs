@@ -23,9 +23,12 @@ test('高危/越权命令不在工具面', () => {
   for (const banned of ['terminate', 'delete', 'remove', 'git_repo', 'token']) {
     assert.ok(![...names].some((n) => n.includes(banned)), `工具面不应含 ${banned}`)
   }
-  // Issue #31：credential 收窄为「一次性本仓券」单一入口，其它 credential 形态仍不得暴露
+  // Issue #31：credential 收窄为「一次性本仓券」单一入口；Issue #74 另开放设备凭据 scope 管理三件套
+  const allowedCredentialTools = new Set(['grape_git_credential', 'grape_list_runtime_credentials', 'grape_switch_credential_scope'])
   for (const n of names) {
-    if (n.includes('credential')) assert.equal(n, 'grape_git_credential', `credential 只允许 grape_git_credential，实际 ${n}`)
+    if (n.includes('credential')) {
+      assert.ok(allowedCredentialTools.has(n), `credential 仅允许 ${[...allowedCredentialTools].join(' / ')}，实际 ${n}`)
+    }
   }
 })
 
@@ -1077,8 +1080,8 @@ test('#74 retry_event 打 POST /api/events/<seq>/redispatch：local_only/refresh
     const json = await t.native({ seq: 42, local_only: true, refresh_binding: true, clear_self_loop: true, reason: '节点卡死重试' })
     const c = calls.find((x) => x.method === 'POST')
     assert.ok(c, '应发出 POST')
-    assert.match(c.url, /\/api\/events\/42\/redispatch$/, '端点路径为 /api/events/<seq>/redispatch')
     const u = new URL(c.url)
+    assert.equal(u.pathname, '/api/events/42/redispatch', '端点路径为 /api/events/<seq>/redispatch')
     assert.equal(u.searchParams.get('local_only'), 'true', 'local_only 走 query')
     assert.equal(u.searchParams.get('refresh_binding'), 'true', 'refresh_binding 走 query')
     assert.deepEqual(c.body, { clear_self_loop: true, reason: '节点卡死重试' }, 'clear_self_loop/reason 走 body')
