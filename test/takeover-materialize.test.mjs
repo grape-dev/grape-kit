@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  existsSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync,
+  existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -169,6 +169,72 @@ test('T4 git 工作区：token 文件写入 .git/info/exclude 并通过 check-ig
     assert.equal(r.git_ignore.excluded, true)
     assert.ok(readFileSync(r.git_ignore.exclude_path, 'utf8').includes(`/${TAKEOVER_TOKEN_FILENAME}`))
     execFileSync('git', ['check-ignore', '--no-index', '-q', TAKEOVER_TOKEN_FILENAME], { cwd })
+  } finally { drop(cwd) }
+})
+
+test('T4b 已跟踪 token 文件：fail-closed 拒绝落盘、不含 excluded:true，并指引 git rm --cached（Issue #67）', async () => {
+  const cwd = tmp()
+  try {
+    execFileSync('git', ['init', '-q'], { cwd })
+    const target = join(cwd, TAKEOVER_TOKEN_FILENAME)
+    writeFileSync(target, 'old-plaintext')
+    execFileSync('git', ['add', TAKEOVER_TOKEN_FILENAME], { cwd })
+    const r = await materializeTakeoverToken('tko_new', cwd)
+    assert.equal(r.status, 'failed')
+    assert.equal(r.git_ignore?.is_git, true, '已跟踪路径位于 git 工作区内，元数据不得误报 is_git:false')
+    assert.notEqual(r.git_ignore?.excluded, true, '已跟踪路径不得返回 excluded:true 假象')
+    assert.match(r.reason, /已跟踪/)
+    assert.match(r.reason, /git rm --cached/)
+    assert.equal(readFileSync(target, 'utf8'), 'old-plaintext', '已跟踪文件不得被新 token 覆盖')
+  } finally { drop(cwd) }
+})
+
+test('T4c 子目录工作区（父仓 git 根）：token 落盘并按相对 toplevel 规则排除（与 #66 共享判据）', async () => {
+  const root = tmp()
+  const sub = join(root, 'sub')
+  try {
+    mkdirSync(sub, { recursive: true })
+    execFileSync('git', ['init', '-q'], { cwd: root })
+    const r = await materializeTakeoverToken('tko_sub', sub)
+    assert.equal(r.status, 'ok', r.reason)
+    assert.equal(r.git_ignore.is_git, true)
+    assert.equal(r.git_ignore.excluded, true)
+    assert.match(String(r.git_ignore.rule || ''), /\/sub\/\.grape-takeover-token$/)
+    execFileSync('git', ['check-ignore', '-q', `sub/${TAKEOVER_TOKEN_FILENAME}`], { cwd: root })
+  } finally { drop(root) }
+})
+
+test('T4d 符号链接工作区（逻辑路径经链接、工作树根为物理路径）：token 仍能按相对 toplevel 规则排除', async () => {
+  if (!POSIX) return
+  const real = tmp()
+  const linkParent = tmp()
+  const link = join(linkParent, 'link')
+  try {
+    const sub = join(real, 'sub')
+    mkdirSync(sub, { recursive: true })
+    execFileSync('git', ['init', '-q'], { cwd: real })
+    symlinkSync(real, link, 'dir')
+    const r = await materializeTakeoverToken('tko_link', join(link, 'sub'))
+    assert.equal(r.status, 'ok', r.reason)
+    assert.equal(r.git_ignore.is_git, true)
+    assert.equal(r.git_ignore.excluded, true)
+    assert.match(String(r.git_ignore.rule || ''), /\/sub\/\.grape-takeover-token$/)
+    execFileSync('git', ['check-ignore', '-q', `sub/${TAKEOVER_TOKEN_FILENAME}`], { cwd: real })
+  } finally { drop(real); drop(linkParent) }
+})
+
+test('T4e `.gitignore` 取反覆盖排除规则（check-ignore 复核失败）：fail-closed 拒写且元数据仍报 is_git:true（Issue #67）', async () => {
+  const cwd = tmp()
+  try {
+    execFileSync('git', ['init', '-q'], { cwd })
+    // 取反规则优先级高于 info/exclude：真实语义 check-ignore 判「未忽略」→ 复核失败分支触发
+    writeFileSync(join(cwd, '.gitignore'), `!/${TAKEOVER_TOKEN_FILENAME}\n`)
+    const r = await materializeTakeoverToken('tko_recheck', cwd)
+    assert.equal(r.status, 'failed', '无法确认排除必须 fail-closed 拒写')
+    assert.equal(r.git_ignore?.is_git, true, '位于 git 工作树内但复核失败，不得误报 is_git:false')
+    assert.notEqual(r.git_ignore?.excluded, true, '复核失败不得返回 excluded:true 假象')
+    assert.match(String(r.reason), /check-ignore|排除/, '失败原因必须指向排除复核')
+    assert.ok(!existsSync(join(cwd, TAKEOVER_TOKEN_FILENAME)), '复核失败不得落盘 token')
   } finally { drop(cwd) }
 })
 

@@ -695,7 +695,7 @@ export async function materializeTakeoverScripts(scripts, cwd) {
   try {
     gitIgnore = ensureLocalOnlyIgnored(baseDir, `${SCRIPTS_DIRNAME}/`, { strict: false })
   } catch (e) {
-    gitIgnore = { is_git: false, excluded: false, warning: toReason(e) }
+    gitIgnore = { is_git: false, excluded: false, warning: toReason(e), ...(e?.gitIgnore || {}) }
   }
   const files = []
   try {
@@ -715,9 +715,10 @@ export async function materializeTakeoverScripts(scripts, cwd) {
 }
 
 /**
- * 把工作区本地产物（凭据文件 / 脚本目录）按仓根锚定写入 git exclude 并 `check-ignore` 复核，
+ * 把工作区本地产物（凭据文件 / 脚本目录）按仓根锚定写入 git exclude 并用真实语义 `check-ignore` 复核，
  * 不得被 `git add -A` 带进提交（与 #31 的 askpass 同一安全口径）。非 git 工作区跳过。
- * 判据/规则锚定/exclude 定位/复核统一委托 `src/git-ignore.mjs`（与 tools.mjs 单源）。
+ * 判据/规则锚定/已跟踪检测/exclude 定位/复核统一委托 `src/git-ignore.mjs`（与 tools.mjs 单源）：
+ * 已跟踪路径（ignore 规则不保护）→ fail-closed，提示 `git rm --cached`。
  * `strict`：凭据写盘必须能确认排除（失败即抛 MaterializeError）；脚本目录不带凭据，失败降级为告警。
  */
 function ensureLocalOnlyIgnored(baseDir, rel, { strict = true } = {}) {
@@ -728,7 +729,10 @@ function ensureLocalOnlyIgnored(baseDir, rel, { strict = true } = {}) {
     return result
   } catch (e) {
     if (!(e instanceof GitIgnoreError)) throw e
-    throw new MaterializeError(`无法确认 ${localRel} 已被 git 排除（${e.message}），拒绝落盘凭据`)
+    const err = new MaterializeError(`无法确认 ${localRel} 已被 git 排除（${e.message}），拒绝落盘凭据`)
+    // 保留排除门元数据（is_git / rule / exclude_path）：失败结果不得误报 is_git:false
+    if (e.gitIgnore) err.gitIgnore = e.gitIgnore
+    throw err
   }
 }
 
@@ -779,7 +783,7 @@ export async function materializeTakeoverToken(token, cwd, options = {}) {
       tokenRel = abs.slice(resolve(baseDir).length + 1).split(sep).join('/')
     }
   }
-  const fail = (reason) => ({ status: 'failed', path: '', mode: '', env: {}, git_ignore: { is_git: false, excluded: false }, reason })
+  const fail = (reason, gitMeta = {}) => ({ status: 'failed', path: '', mode: '', env: {}, git_ignore: { is_git: false, excluded: false, ...gitMeta }, reason })
   try {
     if (existsSync(baseDir) && !lstatOrNull(baseDir)?.isDirectory()) {
       return fail(`工作区 "${baseDir}" 已存在但不是目录，拒绝落盘凭据`)
@@ -794,7 +798,7 @@ export async function materializeTakeoverToken(token, cwd, options = {}) {
     try {
       gitIgnore = ensureLocalOnlyIgnored(baseDir, tokenRel)
     } catch (e) {
-      return fail(toReason(e))
+      return fail(toReason(e), e?.gitIgnore || {})
     }
     mkdirSync(baseDir, { recursive: true })
     mkdirSync(dirname(target), { recursive: true })
