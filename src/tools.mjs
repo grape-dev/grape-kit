@@ -1559,6 +1559,169 @@ function sceneConflictHint(owner, repo, copies) {
   const firstId = first.id ?? first.scene_id ?? ''
   return `可复用已有副本：\`grape_set_repo_scene(owner="${owner}", repo="${repo}", scene_id="${firstId}")\`（需用户确认）；`
     + '或换名重试：`grape_apply_scene(..., display_name="<新名字>")`。'
+/* ── Issue #80：Coding 交付校验三态与交叉取证（PR 列表 + Issue 关联，有界短重试） ── */
+
+export const DELIVERY_VERIFY_MAX_RETRIES = 2
+export const DELIVERY_VERIFY_BACKOFF_MS = 1000
+
+const defaultDeliverySleep = (ms) => new Promise((r) => setTimeout(r, ms))
+const deliveryTextOf = (json) => String(json?.result ?? json?.result_text ?? json?.summary ?? '')
+
+/** 是否为 Coding 交付校验失败事件（保留 CODING_DELIVERY_UNVERIFIED 原错误码语义） */
+export function isDeliveryVerificationFailure(json) {
+  if (!json || typeof json !== 'object') return false
+  const fi = (json.failure_info && typeof json.failure_info === 'object') ? json.failure_info : {}
+  const code = String(fi.error_code ?? json.error_code ?? '')
+  const type = String(fi.error_type ?? json.error_type ?? '')
+  if (code === 'CODING_DELIVERY_UNVERIFIED' || type === 'DeliveryVerificationUnverified') return true
+  const status = String(json.status ?? '').toLowerCase()
+  return (status === 'failed' || status === 'error') && /(?:零交付|未交付|无关联\s*PR)/.test(deliveryTextOf(json))
+}
+
+/** 从事件/任务 json 提取交叉取证所需上下文（owner/repo/issue_number） */
+export function extractDeliveryContext(json) {
+  const repoRaw = String(json?.repository ?? json?.repo_full_name ?? json?.repo_key ?? '')
+  let owner = String(json?.owner ?? json?.payload?.owner ?? '')
+  let repo = String(json?.repo ?? json?.payload?.repo ?? '')
+  if (!owner || !repo) {
+    const cleaned = repoRaw.replace(/^gitcode:/, '')
+    const parts = cleaned.split('/').filter(Boolean)
+    if (parts.length >= 2) {
+      owner = owner || parts[0]
+      repo = repo || parts[1]
+    } else if (!repo && parts.length === 1 && !cleaned.includes('/')) {
+      repo = parts[0]
+    }
+  }
+  let issueNumber = json?.issue_number ?? json?.issueNumber ?? json?.issue?.number ?? json?.issue?.issue_number ?? json?.payload?.issue_number ?? json?.context?.issue_number ?? 0
+  issueNumber = Number(issueNumber)
+  if (!Number.isFinite(issueNumber) || issueNumber <= 0) issueNumber = 0
+  return { owner, repo, issueNumber }
+}
+
+/** 从结果文本提取 PR 线索（URL 或 PR #N）；无编号的「无关联 PR」不算线索 */
+export function extractPrClue(text) {
+  const s = String(text ?? '')
+  const url = s.match(/https?:\/\/[^\s)]+\/(?:merge_requests|pull)\/\d+/i)
+  if (url) {
+    const numMatch = url[0].match(/\/(\d+)$/)
+    return { url: url[0], number: numMatch ? Number(numMatch[1]) : 0, clue: url[0] }
+  }
+  const m = s.match(/(?:PR|MR)\s*#?(\d+)/i)
+  if (m) return { url: '', number: Number(m[1]), clue: m[0] }
+  return null
+}
+
+function pullRows(data) {
+  if (!data) return []
+  if (Array.isArray(data)) return data
+  for (const k of ['pulls', 'pull_requests', 'related_pulls', 'items', 'results', 'list']) {
+    if (Array.isArray(data[k])) return data[k]
+  }
+  if (data.pull_request && typeof data.pull_request === 'object') return [data.pull_request]
+  return []
+}
+
+const pullNumberOf = (p) => Number(p?.number ?? p?.iid ?? p?.id ?? 0) || 0
+const pullUrlOf = (p) => String(p?.html_url ?? p?.web_url ?? p?.url ?? '')
+const pullBranchOf = (p) => {
+  const h = p?.head
+  if (typeof h === 'string') return h
+  return String(h?.ref ?? h?.branch ?? p?.source_branch ?? p?.head_branch ?? '')
+}
+
+function pullAssociatedWithIssue(p, issueNumber) {
+  if (!issueNumber) return false
+  for (const k of ['related_issue_nums', 'issue_numbers', 'issues']) {
+    const f = p?.[k]
+    if (Array.isArray(f) && f.map((v) => Number(v)).includes(issueNumber)) return true
+    if (typeof f === 'string' && new RegExp(`(?:^|[^0-9])${issueNumber}(?:[^0-9]|$)`).test(f)) return true
+  }
+  for (const k of ['issue_number', 'related_issue_num']) {
+    if (Number(p?.[k]) === issueNumber) return true
+  }
+  const text = `${p?.title ?? ''} ${p?.body ?? ''} ${p?.description ?? ''}`
+  return new RegExp(`(?:#|issues/)${issueNumber}(?:[^0-9]|$)`).test(text)
+}
+
+/** 双向匹配：head 分支 feat/issue-N（或以 /issue-N 结尾）或 Issue 关联字段命中 */
+export function matchLinkedPr(pulls, issueNumber) {
+  const rows = pullRows(pulls)
+  for (const p of rows) {
+    const head = pullBranchOf(p)
+    const branchHit = issueNumber > 0 && (head === `feat/issue-${issueNumber}` || new RegExp(`(?:^|/)issue-${issueNumber}$`).test(head))
+    const assocHit = pullAssociatedWithIssue(p, issueNumber)
+    if (branchHit || assocHit) {
+      return {
+        number: pullNumberOf(p),
+        url: pullUrlOf(p),
+        branch: head,
+        source: branchHit ? 'head-branch' : 'issue-association',
+      }
+    }
+  }
+  return null
+}
+
+/**
+ * 交叉核验 Coding 交付：查询 PR 列表 + Issue 关联，有界短重试（≤ maxRetries 次退避）。
+ * 任一取数失败 fail-open 到 unverified；查询成功且双向无命中才判 missing。
+ * 结果文本自带 PR 线索但列表/关联尚未回写时判 unverified（带线索），不判零交付。
+ */
+export async function verifyCodingDelivery(json, options = {}) {
+  const apiModule = options.apiModule || api
+  const sleepFn = options.sleep || defaultDeliverySleep
+  const maxRetries = Number.isInteger(options.maxRetries) ? Math.max(0, options.maxRetries) : DELIVERY_VERIFY_MAX_RETRIES
+  const backoffMs = Number.isFinite(options.backoffMs) ? Math.max(0, options.backoffMs) : DELIVERY_VERIFY_BACKOFF_MS
+  const clue = extractPrClue(deliveryTextOf(json))
+  const { owner, repo, issueNumber } = extractDeliveryContext(json)
+  if (!owner || !repo || !issueNumber) {
+    return { state: R.DELIVERY_STATES.UNVERIFIED, pr: null, clue, reason: '缺少 owner/repo/issue 信息，无法交叉核验 PR' }
+  }
+  let listError = ''
+  let issueError = false
+  for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+    const [pullsRes, issueRes] = await Promise.allSettled([
+      apiModule.listPulls(owner, repo, { state: 'all' }),
+      typeof apiModule.issueDetail === 'function' ? apiModule.issueDetail(owner, repo, issueNumber) : Promise.resolve(null),
+    ])
+    if (pullsRes.status === 'rejected') {
+      listError = String(pullsRes.reason?.message ?? pullsRes.reason ?? 'PR 查询失败')
+    }
+    if (issueRes.status === 'rejected') issueError = true
+    const rows = [
+      ...pullRows(pullsRes.status === 'fulfilled' ? pullsRes.value : null),
+      ...pullRows(issueRes.status === 'fulfilled' ? issueRes.value : null),
+    ]
+    const matched = matchLinkedPr(rows, issueNumber)
+    if (matched) return { state: R.DELIVERY_STATES.DELIVERED, pr: matched, clue, reason: '' }
+    if (attempt < maxRetries) await sleepFn(backoffMs)
+  }
+  if (listError) return { state: R.DELIVERY_STATES.UNVERIFIED, pr: null, clue, reason: `PR 查询失败：${listError}` }
+  if (issueError) return { state: R.DELIVERY_STATES.UNVERIFIED, pr: null, clue, reason: 'Issue 关联查询失败，无法确认是否零交付' }
+  if (clue) return { state: R.DELIVERY_STATES.UNVERIFIED, pr: null, clue, reason: '事件文本提及 PR，但列表/关联尚未回写证实' }
+  return { state: R.DELIVERY_STATES.MISSING, pr: null, clue: null, reason: 'PR 列表与 Issue 关联均无命中' }
+}
+
+/** 把交付结论写回任务 json：保留原错误码，仅叠加 delivery/severity（unverified 不置 failed） */
+export function applyDeliveryVerdict(json, delivery) {
+  const state = R.normalizeDeliveryState(delivery?.state)
+  const severity = R.deliverySeverity(state)
+  const out = {
+    ...json,
+    delivery: {
+      state,
+      severity,
+      pr: delivery?.pr || null,
+      clue: delivery?.clue || null,
+      reason: delivery?.reason || '',
+    },
+    delivery_state: state,
+    severity,
+  }
+  if (state === R.DELIVERY_STATES.DELIVERED) out.status = 'completed'
+  else if (state === R.DELIVERY_STATES.UNVERIFIED) out.status = 'warning'
+  return out
 }
 
 export const TOOLS = [
@@ -1608,8 +1771,10 @@ export const TOOLS = [
   {
     name: 'grape_wait_task',
     description:
-      '阻塞等待流水线任务到终态（completed/failed/cancelled）或超时。每 interval 秒轮询一次。' +
-      '默认上限 300 秒；长流水线建议由用户稍后用 get_task_status 复查，而不是无限等待。',
+      '阻塞等待流水线任务到终态（completed/failed/cancelled）或超时；长任务先看 `grape_get_task_status` 当前位置，超时后改用 `grape_get_task_status` 复查而非无限等待。' +
+      '默认上限 300 秒。当 Coding 终态命中 CODING_DELIVERY_UNVERIFIED 时，先交叉查询 PR 列表（head 分支 feat/issue-N）与 Issue 关联并做 ≤2 次秒级退避重试，' +
+      '归一为 delivered / unverified / missing 三态：delivered 附 PR 链接；unverified 仅输出 warning + 线索，不置 failed、不派生 runtime_blocked，' +
+      '输出含复查方式；仅双向核验均无命中的 missing 才渲染「零交付」；PR 查询失败 fail-open 到 unverified。',
     schema: {
       type: 'object',
       properties: {
@@ -1619,8 +1784,12 @@ export const TOOLS = [
       },
       required: ['seq'],
     },
-    async run(a, { waitTask }) {
+    async run(a, { waitTask, apiModule = api, sleep, deliveryOptions } = {}) {
       const r = await waitTask(a.seq, { timeoutSec: a.timeout ?? 300, intervalSec: a.interval ?? 3 })
+      if (r && r.json && isDeliveryVerificationFailure(r.json)) {
+        const delivery = await verifyCodingDelivery(r.json, { apiModule, sleep, ...(deliveryOptions || {}) })
+        r.json = applyDeliveryVerdict(r.json, delivery)
+      }
       return r
     },
     waitBased: true,
