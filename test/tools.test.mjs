@@ -153,6 +153,142 @@ test('交付校验三态：PR 查询失败（403/超时）→ unverified，fail-
   assert.doesNotMatch(text, /零交付|未交付/, '取数失败不得渲染零交付/未交付')
 })
 
+test('交付校验三态：delivered + 结果文本含零交付措辞 → 同口径清洗，输出不含零交付/未交付', async () => {
+  const json = codingDeliveryFailure({
+    result: 'PR #7 待 QA 审查；已确认无关联 PR，Coding 未交付（零交付）',
+    summary: 'Coding 未交付（零交付）',
+  })
+  const pr = {
+    number: 7,
+    state: 'open',
+    head: { ref: 'feat/issue-80' },
+    related_issue_nums: [80],
+    html_url: 'https://gitcode.com/acme/demo/merge_requests/7',
+  }
+  const apiModule = {
+    listPulls: async () => ({ pulls: [pr] }),
+    issueDetail: async () => ({ number: 80, pulls: [pr] }),
+  }
+  const r = await runWaitTask(apiModule, json)
+  assert.equal(r.json.delivery_state, 'delivered')
+  const text = findTool('grape_wait_task').render(r.json)
+  assert.match(text, /交付: delivered/)
+  assert.doesNotMatch(text, /零交付|未交付/, 'delivered 输出也不得残留零交付/未交付措辞')
+})
+
+test('交付校验三态：非 coding 节点失败不被归一改写（sre 失败仍是 failed）', async () => {
+  const json = {
+    seq: 502,
+    status: 'failed',
+    agent_type: 'sre',
+    repository: 'acme/demo',
+    issue_number: 80,
+    result: '发版未交付：npm publish 失败（权限不足）',
+  }
+  const pr = {
+    number: 7,
+    state: 'open',
+    head: { ref: 'feat/issue-80' },
+    related_issue_nums: [80],
+    html_url: 'https://gitcode.com/acme/demo/merge_requests/7',
+  }
+  const apiModule = {
+    listPulls: async () => ({ pulls: [pr] }),
+    issueDetail: async () => ({ number: 80, pulls: [pr] }),
+  }
+  const r = await runWaitTask(apiModule, json)
+  assert.equal(r.json.status, 'failed', 'sre 失败不得被洗成 completed')
+  assert.equal(r.json.delivery_state, undefined, '非 coding 节点不得叠加 delivery_state')
+  const text = findTool('grape_wait_task').render(r.json)
+  assert.match(text, /sre/)
+  assert.match(text, /❌|\[FAIL\]/, '渲染应保留失败状态')
+  assert.doesNotMatch(text, /已完成|\[OK\]/, '不得渲染为完成')
+})
+
+test('交付校验三态：历史事件无结构化三态且未交叉核验 → 兜底 unverified（不直接判 missing）', () => {
+  const text = R.renderTaskStatus({
+    seq: 503,
+    status: 'failed',
+    agent_type: 'coding',
+    result: '已确认无关联 PR，Coding 未交付（零交付）',
+    failure_info: { error_code: 'CODING_DELIVERY_UNVERIFIED', error_type: 'DeliveryVerificationUnverified' },
+  })
+  assert.match(text, /unverified|未证实/, '未查询时应兜底 unverified')
+  assert.match(text, /grape_get_task_status/, '应给出复查入口')
+  assert.doesNotMatch(text, /零交付|未交付/, '未核验不得渲染零交付/未交付')
+})
+
+test('交付校验三态：grape_get_task_status 复查走同一归一口径（不退回 failed + 零交付）', async () => {
+  const t = findTool('grape_get_task_status')
+  const pr = {
+    number: 7,
+    state: 'open',
+    head: { ref: 'feat/issue-80' },
+    related_issue_nums: [80],
+    html_url: 'https://gitcode.com/acme/demo/merge_requests/7',
+  }
+  const hit = await t.run({ seq: 501 }, {
+    apiModule: {
+      taskStatus: async () => ({ ...codingDeliveryFailure() }),
+      listPulls: async () => ({ pulls: [pr] }),
+      issueDetail: async () => ({ number: 80, pulls: [pr] }),
+    },
+    sleep: async () => {},
+    deliveryOptions: { backoffMs: 0 },
+  })
+  assert.equal(hit.delivery_state, 'delivered', '复查命中 PR 应归一为 delivered')
+  assert.notEqual(hit.status, 'failed')
+  const miss = await t.run({ seq: 501 }, {
+    apiModule: {
+      taskStatus: async () => ({ ...codingDeliveryFailure() }),
+      listPulls: async () => ({ pulls: [] }),
+      issueDetail: async () => ({ number: 80, pulls: [] }),
+    },
+    sleep: async () => {},
+    deliveryOptions: { backoffMs: 0 },
+  })
+  assert.equal(miss.delivery_state, 'missing', '复查双向无命中才判 missing')
+})
+
+test('交付校验三态：仅自由文本提及 #80 的 PR 只作低置信线索（unverified+clue，不判 delivered）', async () => {
+  const json = codingDeliveryFailure()
+  const pr = {
+    number: 9,
+    state: 'open',
+    head: { ref: 'feat/unrelated' },
+    title: 'docs: 补充 #80 说明',
+    body: '顺带提及 #80',
+    html_url: 'https://gitcode.com/acme/demo/merge_requests/9',
+  }
+  const apiModule = {
+    listPulls: async () => ({ pulls: [pr] }),
+    issueDetail: async () => ({ number: 80, pulls: [] }),
+  }
+  const r = await runWaitTask(apiModule, json)
+  assert.equal(r.json.delivery_state, 'unverified', '自由文本提及只能给 unverified')
+  const text = findTool('grape_wait_task').render(r.json)
+  assert.match(text, /unverified|未证实/)
+  assert.match(text, /merge_requests\/9/, '应把该 PR 作为线索展示')
+})
+
+test('交付校验三态：已关闭未合并的 feat/issue-80 PR 只给 unverified+clue（不判 delivered）', async () => {
+  const json = codingDeliveryFailure()
+  const pr = {
+    number: 10,
+    state: 'closed',
+    head: { ref: 'feat/issue-80' },
+    html_url: 'https://gitcode.com/acme/demo/merge_requests/10',
+  }
+  const apiModule = {
+    listPulls: async () => ({ pulls: [pr] }),
+    issueDetail: async () => ({ number: 80, pulls: [] }),
+  }
+  const r = await runWaitTask(apiModule, json)
+  assert.equal(r.json.delivery_state, 'unverified', '关闭未合并 PR 不能判 delivered')
+  const text = findTool('grape_wait_task').render(r.json)
+  assert.match(text, /merge_requests\/10/, '应把关闭 PR 作为线索展示')
+})
+
 test('交付校验三态：unverified 与 missing 渲染文案可区分（同一任务两态输出文本不同）', () => {
   const base = { seq: 501, agent_type: 'coding', status: 'failed', result: '已确认无关联 PR' }
   const unverified = R.renderTaskStatus({
