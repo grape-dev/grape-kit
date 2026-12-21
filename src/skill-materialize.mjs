@@ -82,6 +82,24 @@ const failed = (reason, skill = '') => emptyResult('failed', { skill, reason: St
 const toReason = (e) => (e && e.message ? e.message : String(e))
 
 /**
+ * 物化失败原因码（Issue #84）：把底层异常归一为稳定码，由 render 映射为用户可执行的修复命令，
+ * 不改变 fail-closed 判定本身（拒写条件与文案保持原样）。
+ * 码表：git_missing / git_check_ignore_failed / path_not_writable / token_path_symlink /
+ *      token_path_is_dir / unclassified。
+ */
+export function failureReasonCode(e) {
+  if (e instanceof GitIgnoreError) return 'git_check_ignore_failed'
+  const code = String(e?.code || '')
+  const msg = String(e?.message || e || '')
+  if (code === 'ENOENT' && /git/i.test(msg)) return 'git_missing'
+  if (/(?:spawnSync|execFileSync)\s+git\s+ENOENT|git[^\n]*ENOENT/i.test(msg)) return 'git_missing'
+  if (['EACCES', 'EPERM', 'EROFS', 'ENOTDIR'].includes(code)) return 'path_not_writable'
+  if (/符号链接/.test(msg)) return 'token_path_symlink'
+  if (/同名目录|已存在且不是目录/.test(msg)) return 'token_path_is_dir'
+  return 'unclassified'
+}
+
+/**
  * Issue #39 · 引用形态降级话术（稳定文案，渲染行直接展示给用户）。
  * 语义：不是客户端的兼容 bug，而是下发格式需要服务端转换——用户据此去改平台侧，而不是重试客户端。
  */
@@ -657,7 +675,7 @@ export async function materializeTakeoverScripts(scripts, cwd) {
   }
   const missingName = collected.find((e) => !e.filename.trim())
   if (missingName) {
-    return { status: 'failed', dir: '', files: [], fileCount: 0, reason: '脚本条目缺少 filename/name，无法确定落盘文件名，拒绝物化' }
+    return { status: 'failed', dir: '', files: [], fileCount: 0, reason: '脚本条目缺少 filename/name，无法确定落盘文件名，拒绝物化', reason_code: 'scripts_path_invalid' }
   }
   const baseDir = resolve(String(cwd || process.cwd()))
   const checked = []
@@ -667,18 +685,19 @@ export async function materializeTakeoverScripts(scripts, cwd) {
       return {
         status: 'failed', dir: '', files: [], fileCount: 0,
         reason: chk.ok ? `脚本条目 "${entry.filename}" 是目录条目，拒绝物化` : chk.reason,
+        reason_code: 'scripts_path_invalid',
       }
     }
     if (!hasBody(entry.content)) {
-      return { status: 'failed', dir: '', files: [], fileCount: 0, reason: `脚本条目 "${entry.filename}" 无内容，拒绝物化成空文件` }
+      return { status: 'failed', dir: '', files: [], fileCount: 0, reason: `脚本条目 "${entry.filename}" 无内容，拒绝物化成空文件`, reason_code: 'scripts_path_invalid' }
     }
     const rendered = fillCwd(Buffer.isBuffer(entry.content) ? entry.content.toString('utf8') : String(entry.content), baseDir)
     if (/\{\{CWD\}\}/.test(rendered)) {
-      return { status: 'failed', dir: '', files: [], fileCount: 0, reason: `脚本条目 "${entry.filename}" 残留未渲染的 {{CWD}} 占位符，拒绝落盘` }
+      return { status: 'failed', dir: '', files: [], fileCount: 0, reason: `脚本条目 "${entry.filename}" 残留未渲染的 {{CWD}} 占位符，拒绝落盘`, reason_code: 'scripts_path_invalid' }
     }
     const content = Buffer.from(rendered, 'utf8')
     if (content.length > MAX_SCRIPT_BYTES) {
-      return { status: 'failed', dir: '', files: [], fileCount: 0, reason: `脚本条目 "${entry.filename}" 超过 ${MAX_SCRIPT_BYTES} 字节上限` }
+      return { status: 'failed', dir: '', files: [], fileCount: 0, reason: `脚本条目 "${entry.filename}" 超过 ${MAX_SCRIPT_BYTES} 字节上限`, reason_code: 'scripts_path_invalid' }
     }
     checked.push({ ...entry, rel: chk.rel, content })
   }
@@ -687,7 +706,7 @@ export async function materializeTakeoverScripts(scripts, cwd) {
   try {
     root = prepareRoot(baseDir, SCRIPTS_DIRNAME)
   } catch (e) {
-    return { status: 'failed', dir: '', files: [], fileCount: 0, reason: toReason(e) }
+    return { status: 'failed', dir: '', files: [], fileCount: 0, reason: toReason(e), reason_code: 'scripts_dir_conflict' }
   }
   const dir = root.rootReal
   // 脚本不含凭据，但同样不该被 `git add -A` 带进提交：与 token 同一排除通道，失败仅告警。
@@ -709,7 +728,7 @@ export async function materializeTakeoverScripts(scripts, cwd) {
     if (root.created) {
       try { rmSync(dir, { recursive: true, force: true }) } catch { /* 清理失败不改变失败结论 */ }
     }
-    return { status: 'failed', dir: '', files: [], fileCount: 0, reason: toReason(e) }
+    return { status: 'failed', dir: '', files: [], fileCount: 0, reason: toReason(e), reason_code: failureReasonCode(e) }
   }
   return { status: 'ok', dir, files, fileCount: files.length, git_ignore: gitIgnore, reason: '' }
 }
@@ -783,32 +802,36 @@ export async function materializeTakeoverToken(token, cwd, options = {}) {
       tokenRel = abs.slice(resolve(baseDir).length + 1).split(sep).join('/')
     }
   }
-  const fail = (reason, gitMeta = {}) => ({ status: 'failed', path: '', mode: '', env: {}, git_ignore: { is_git: false, excluded: false, ...gitMeta }, reason })
+  const fail = (reason, gitMeta = {}, reasonCode = 'unclassified') => ({ status: 'failed', path: '', mode: '', env: {}, git_ignore: { is_git: false, excluded: false, ...gitMeta }, reason, reason_code: reasonCode })
   try {
     if (existsSync(baseDir) && !lstatOrNull(baseDir)?.isDirectory()) {
-      return fail(`工作区 "${baseDir}" 已存在但不是目录，拒绝落盘凭据`)
+      return fail(`工作区 "${baseDir}" 已存在但不是目录，拒绝落盘凭据`, {}, 'path_not_writable')
     }
     const st = lstatOrNull(target)
     if (st) {
-      if (st.isSymbolicLink()) return fail(`凭据文件 "${target}" 是符号链接，拒绝写入（逃逸防护）`)
-      if (st.isDirectory()) return fail(`凭据文件 "${target}" 已被同名目录占用`)
+      if (st.isSymbolicLink()) return fail(`凭据文件 "${target}" 是符号链接，拒绝写入（逃逸防护）`, {}, 'token_path_symlink')
+      if (st.isDirectory()) return fail(`凭据文件 "${target}" 已被同名目录占用`, {}, 'token_path_is_dir')
     }
     assertNoSymlinkParents(baseDir, tokenRel)
     let gitIgnore
     try {
       gitIgnore = ensureLocalOnlyIgnored(baseDir, tokenRel)
     } catch (e) {
-      return fail(toReason(e), e?.gitIgnore || {})
+      return fail(toReason(e), e?.gitIgnore || {}, failureReasonCode(e))
     }
     mkdirSync(baseDir, { recursive: true })
     mkdirSync(dirname(target), { recursive: true })
     const payload = `${JSON.stringify({ token: value, base_url: String(opts.baseUrl ?? '').trim() })}\n`
     writeFileSync(target, payload, { mode: 0o600 })
-    try { chmodSync(target, 0o600) } catch { /* win32 无 POSIX mode */ }
+    let permNote = ''
+    try { chmodSync(target, 0o600) } catch {
+      // win32 无 POSIX 权限位：0600 无法落地，降级为可执行 ACL 说明（不改变 ok 结论）
+      if (process.platform === 'win32') permNote = `win32 无 POSIX 权限位：用 icacls "${target}" /inheritance:r /grant:r "%USERNAME%:F" 限制为仅当前用户可读写`
+    }
     return {
-      status: 'ok', path: target, mode: '0600', env: { GRAPE_AUTH_FILE: target }, git_ignore: gitIgnore, reason: '',
+      status: 'ok', path: target, mode: '0600', env: { GRAPE_AUTH_FILE: target }, git_ignore: gitIgnore, reason: '', perm_note: permNote,
     }
   } catch (e) {
-    return fail(toReason(e))
+    return fail(toReason(e), {}, failureReasonCode(e))
   }
 }

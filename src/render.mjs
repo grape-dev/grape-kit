@@ -21,6 +21,7 @@ export function asArray(data) {
 /**
  * required_auth 统一渲染（Issue #53）：身份错配不是「权限不足」，也不是可重试故障——
  * 必须给出该端点需要的凭据类与下一步，并明确「不会静默改用另一身份」。
+ * Issue #84：追加固定「现象 → 原因 → 修复步骤」段，区分「会话凭据缺失」与「身份不满足端点」。
  */
 export function renderRequiredAuth(data) {
   const ra = (data && data.required_auth) || {}
@@ -31,8 +32,100 @@ export function renderRequiredAuth(data) {
     `- 原因: ${ra.message || '缺少该端点所需的凭据'}`,
   ]
   if (ra.hint) lines.push(`- 下一步: ${ra.hint}`)
+  const scope = ra.scope || requiredScopeOf(ra.message)
+  lines.push('', '**现象 → 原因 → 修复步骤**', '')
+  lines.push(`- 现象：${ra.endpoint || '该端点'} 返回 required_auth（身份/凭据不满足，不是临时故障，重试无效）`)
+  lines.push(`- 原因：${scopeCause(scope)}`)
+  lines.push('- 修复步骤：')
+  for (const step of scopeSteps(scope)) lines.push(`  ${step}`)
   lines.push('', '_不会静默改用另一身份重试；请切换到正确凭据的会话后重试。_')
   return lines.join('\n')
+}
+
+/** required_auth 的凭据类（scope 字段缺省时按 message 语义兜底；顺序：any → user → session） */
+function requiredScopeOf(message) {
+  const m = String(message ?? '')
+  if (/可用凭据/.test(m) || (/会话级/.test(m) && /用户级/.test(m))) return 'any'
+  if (/用户级/.test(m)) return 'user'
+  if (/会话级/.test(m)) return 'session'
+  return 'unknown'
+}
+
+function scopeCause(scope) {
+  if (scope === 'session') return '缺少会话级接管凭据 tko_（env.GRAPE_SESSION_TOKEN，或 GRAPE_AUTH_FILE 指向 takeover_start 落盘的 .grape-takeover-token）'
+  if (scope === 'user') return '缺少用户级凭据 grape_（GRAPE_API_TOKEN / GRAPE_AUTH_FILE / ~/.grape/config.json；tko_ 不能替代 finish/abort 身份）'
+  if (scope === 'any') return '既无会话级 tko_ 也无用户级 grape_，该端点两种身份都未提供'
+  return '当前凭据身份与该端点所需身份不匹配'
+}
+
+function scopeSteps(scope) {
+  const first = '运行 `grape_takeover_doctor`（只读）复检六类摩擦点：git PATH / GCM / token 路径 / 会话凭据 / 运行环境 / 权限。'
+  if (scope === 'user') {
+    return [
+      first,
+      '用户级端点（finish / abort / status）：在用户级凭据会话执行 —— `export GRAPE_API_TOKEN=<grape_ 你的Key>`，或写 `~/.grape/config.json`。',
+      'tko_ 调 finish 必 403（角色分工，不是权限缺失）：标准路径 request-finish → 用户确认 → 用户级会话 finish。',
+    ]
+  }
+  if (scope === 'any') {
+    return [
+      first,
+      '接管会话内：`export GRAPE_SESSION_TOKEN=<tko_…>`（或 `GRAPE_AUTH_FILE` 指向落盘 `.grape-takeover-token`）。',
+      '交回时改用用户级 grape_（见 grape_takeover_finish 的决策门）。',
+    ]
+  }
+  return [
+    first,
+    '会话级端点（progress / request-finish / 只读 pulls）：用 `grape_takeover_start` 取得 tko_，并 `export GRAPE_SESSION_TOKEN=<tko_…>`（或 `export GRAPE_AUTH_FILE=<workspace>/.grape-takeover-token`）。',
+    'token 文件必须是 `{"token":"tko_…","base_url":"https://…"}` JSON（只取 token 字段，不要填整段 JSON）。',
+  ]
+}
+
+/* ── Issue #84：接管前自检渲染 + 物化失败原因码 → 修复命令 ───────────── */
+
+const DOCTOR_MARK = { ok: '[ok]', warn: '[--]', fail: '[!!]', unknown: '[??]' }
+
+export function renderTakeoverDoctor(result) {
+  if (!result || typeof result !== 'object' || !Array.isArray(result.checks)) {
+    return fallbackWithNext(result, '用 `grape_takeover_doctor` 复检，或 `node grape-kit.mjs doctor --takeover` 在 shell 内跑同一检查。')
+  }
+  const lines = ['### 接管前自检（doctor --takeover / grape_takeover_doctor）', '']
+  lines.push(`- 工作区: ${result.workspace || '-'}`)
+  const s = result.summary || {}
+  lines.push(`- 结论: ${result.verdict === 'fail' ? '存在必须修复项（不阻断接管，但对应步骤会失败）' : result.verdict === 'warn' ? '有告警项（接管可继续，建议先按修复命令处理）' : '通过'}`)
+  lines.push(`- 计数: ok ${s.ok ?? 0} · warn ${s.warn ?? 0} · fail ${s.fail ?? 0} · unknown ${s.unknown ?? 0}`)
+  lines.push('', mdTable(result.checks, [
+    { h: '检查', v: (c) => c.id },
+    { h: '状态', v: (c) => `${DOCTOR_MARK[c.status] || ''} ${c.status}` },
+    { h: '详情', v: (c) => c.detail },
+    { h: '修复', v: (c) => (c.repair ? '⚠️ 见下' : '—') },
+  ]))
+  const repairs = result.checks.filter((c) => c.repair)
+  if (repairs.length) {
+    lines.push('', '**修复命令 / 步骤（逐条复制执行；预检不自动改配置）**', '')
+    for (const c of repairs) lines.push(`- \`${c.id}\`：${c.repair}`)
+  }
+  lines.push('', '_只读：本检查不改配置、不写文件、零网络；失败只告警，不阻断接管。_')
+  lines.push('', `_下一步：${repairs.length ? '按上方修复命令处理后重跑本检查；接管中仍失败时看 takeover_start 回执的原因码。' : '直接 grape_takeover_start 开始接管。'}_`)
+  return lines.join('\n')
+}
+
+/** 物化失败原因码 → 可执行修复步骤（fail-closed 行为不变，只把「底层术语」翻译成用户动作） */
+const MATERIALIZE_REPAIRS = {
+  git_missing: 'git 不在 MCP 进程 PATH：安装 git 并把 bin 目录加入宿主进程 PATH（Windows 用 Git for Windows），重启宿主后重开接管；应急可让 GRAPE_AUTH_FILE 指向已落盘 token。',
+  git_check_ignore_failed: 'git 排除无法确认（fail-closed）：在工作区跑 `git check-ignore -v .grape-takeover-token` 复核；已跟踪则 `git rm --cached .grape-takeover-token` 后重开接管；或选非 git 安全目录并传 workspace=<路径>。',
+  path_not_writable: '工作区不可写：传可写路径 `grape_takeover_start workspace=<可写目录>`，或修正目录权限后重开接管。',
+  token_path_symlink: '凭据目标路径是符号链接（拒写）：删除该链接，或让 GRAPE_AUTH_FILE 指向工作区内普通文件后重开接管。',
+  token_path_is_dir: '凭据目标路径被同名目录占用：移走该目录后重开接管。',
+  scripts_path_invalid: '脚本条目路径非法（绝对路径/盘符/上跳/反斜杠）：改平台下发脚本的 filename 后重开接管。',
+  scripts_dir_conflict: '脚本目录被同名文件占用或为符号链接：清掉该路径后重开接管。',
+  auth_file_parse_failed: 'auth 文件不是 `{token, base_url}` JSON：用 grape_takeover_start 重新落盘，或手写 `{"token":"tko_…","base_url":"https://…"}`（不要填整段 JSON）。',
+  unclassified: '按原因文案修正后重开接管；仍失败请把原因码交给平台排查（客户端不猜底层细节）。',
+}
+
+export function materializeRepair(code) {
+  const key = String(code ?? '').trim()
+  return MATERIALIZE_REPAIRS[key] || MATERIALIZE_REPAIRS.unclassified
 }
 
 export function fallbackJson(data) {
