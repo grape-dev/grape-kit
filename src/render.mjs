@@ -42,8 +42,11 @@ export function renderRequiredAuth(data) {
   return lines.join('\n')
 }
 
-/** required_auth 的凭据类（scope 字段缺省时按 message 语义兜底；顺序：any → user → session） */
-function requiredScopeOf(message) {
+/**
+ * required_auth 的凭据类单源（tools 写入 scope 字段与 render 展示层共用，禁止再复制一份：
+ * 两份实现的优先级曾漂移成 any→session→user vs any→user→session）。顺序：any → user → session。
+ */
+export function requiredScopeOf(message) {
   const m = String(message ?? '')
   if (/可用凭据/.test(m) || (/会话级/.test(m) && /用户级/.test(m))) return 'any'
   if (/用户级/.test(m)) return 'user'
