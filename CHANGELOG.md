@@ -6,6 +6,15 @@
 
 ## Unreleased
 
+### Added
+
+- **仓库同步的过滤 / 分页 / 截断标记（#83）**：`grape_sync_repos` 新增 `repo`（owner/repo 或名字片段）、`page`、`page_size`（默认 50、上限 200）入参，结果按仓库表格渲染（仓库 / can_host / 来源），不再用 8KB JSON 兜底静默截断。超过本页条目时显式输出「已截断：共 N 个，本页 M 条」并给出 `repo=` 过滤或 `page=` 取后续的可执行下一步；服务端只回同步数量而无明细时明说并指向 `grape_list_managed_repos` / `grape_list_repos_member`。
+
+### Changed
+
+- **纳管/成员列表的缺失字段与角色口径（#83）**：`grape_list_managed_repos` 的场景/分支（以及可选角色）该端点未下发时显示「（接口未返回）」而非空白；`grape_list_managed_repos` / `grape_list_repos_member` / `grape_get_repo_dashboard` 的角色统一经 `normalizeRole` 归一到 Member / Maintainer / Admin（兼容大小写、`_`/`-`/空格变体与 `project_*` 前缀），空列表补下一步查看入口。
+- **`grape_apply_scene` 撞名预检（#83）**：创建副本前先读仓库场景，已有同名副本且节点链非同一模板时短路返回 409 语义错误，列出已有副本 `display_name` 并给「`grape_set_repo_scene` 复用副本 / 换 `display_name` 重试」两条建议，不发创建请求；服务端仍回 409 时同样回读补全建议。同模板（节点链一致或模板链字段相等）重复应用保持幂等复用。
+
 ## 0.5.4 (2026-12-21)
 
 > **stable 发版（latest）**：dev 52 非合并提交批次直发 stable（无 next 通道先行）。版本号 **0.5.4（patch）为用户明裁**：评估建议 0.6.0（因本批含 3 处行为面变化），用户裁定取 patch 号——版本号与行为变化并存，以此口径为准。载荷：3 条安全加固（**#71 知识条目正文注入防线 / #70 接管 Prompt 围栏化 / #67 已跟踪凭据路径 fail-closed**）+功能新增（#61 doctor CHANGELOG 版本节检查、#63 帮助末行文档链接、#68 takeover_abort 决策门、#72 ESLint correctness 门禁、存量清理 7 处）+收敛修复（#54 pipeline 口径、#67 排除门/符号链接）。**3 处行为变化如实标注**：① review 通道 405→403 归一（`E_REVIEW_CHANNEL`，#54）；② 已跟踪凭据路径写入 fail-closed 拒绝（#67，防 `git add -A` 假安全）；③ `<子命令> --help` 按帮助查询处理、不再执行（#63）。无 API / 工具 / schema 级破坏。0.5.3 保持历史。

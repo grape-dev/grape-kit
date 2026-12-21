@@ -523,7 +523,7 @@ export const api = {
   memberRepos: () => apiRequest('GET', '/api/repos/member'),
   projectInfo: (owner, repo) => apiRequest('GET', `/api/repos/${owner}/${repo}/project-info`),
   hostRepo: (fullName, provider) => apiRequest('POST', '/api/repos/host', { body: { full_name: fullName }, query: provider ? { provider } : {} }),
-  syncRepos: () => apiRequest('POST', '/api/repos/sync'),
+  syncRepos: (query = {}) => apiRequest('POST', '/api/repos/sync', { query }),
   globalSearch: (q, type) => apiRequest('GET', '/api/search', { query: { q, ...(type ? { type } : {}) } }),
   repoDashboard: (owner, repo) => apiRequest('GET', `/api/dashboard/${owner}/${repo}`),
 
