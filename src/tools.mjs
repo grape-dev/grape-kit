@@ -1,5 +1,5 @@
 /**
- * 精选工具面 —— 随服务端最新契约刷新，人工筛选的 54 个工具（scope 硬门禁先行）。
+ * 精选工具面 —— 随服务端最新契约刷新，人工筛选的 55 个工具（scope 硬门禁先行）。
  *
  * 纳入原则（对齐设计文档 §11 + grape-dsh CLI-CAPABILITY-BOUNDARY / DESIGN-A-MCP）：
  * - 只触发、只观察、可推进（start/resume/cancel 属用户决策层，工具描述里强制「需用户确认」）；
@@ -2373,13 +2373,16 @@ export const TOOLS = [
       }
       const gate = evaluateTakeoverGate(skills, caps)
       if (!gate.allowed) return gate.payload
-      // Issue #84：接管前自检（只读、零网络）——失败只并入回执摘要，不阻断接管
-      const preflight = runTakeoverDoctor({
-        cwd: resolveLocalWorkspace({ workspace: a.workspace, bundle: supplied?.bundle ?? a.bundle }),
-        env: process.env,
-      })
       const r = await api.takeoverStart(a.owner, a.repo, a.number, a.agent_type)
       const out = await attachTakeoverArtifacts(r && typeof r === 'object' ? r : { result: r }, { workspace: a.workspace, repo: `${a.owner}/${a.repo}` })
+      // Issue #84（QA P2）：接管前自检必须**在凭据/脚本物化之后**执行——预检早于物化会把「刚落盘的
+      // tko_」判成缺失，同一回执自证矛盾。这里用物化后的有效 child env（bundle.env 已回填
+      // GRAPE_AUTH_FILE）与本地工作区重算，与运行时口径同源。
+      const effectiveEnv = { ...process.env, ...((out && out.bundle && out.bundle.env) || {}) }
+      const preflight = runTakeoverDoctor({
+        cwd: resolveLocalWorkspace({ workspace: a.workspace, bundle: out?.bundle ?? supplied?.bundle ?? a.bundle }),
+        env: effectiveEnv,
+      })
       // 判据可追溯：render 需要 version + capabilities + source + handshake_at
       return {
         ...out,
@@ -2494,7 +2497,7 @@ export const TOOLS = [
       }
       if (sid) {
         const scriptDir = `${KIT_ROOT}/skills/grape-remote/scripts/takeover`
-        lines.push('', '**内置 Node 接管脚本（Node ≥20，Windows/Linux 通用；token 从 env 读取，不进 argv）**', '', '```bash')
+        lines.push('', '**内置 Node 接管脚本（Node ≥20，Windows/Linux 通用；token 从 env 或 GRAPE_AUTH_FILE 的 token 字段读取，不进 argv）**', '', '```bash')
         lines.push('# 回报进度（tko_ 即可）')
         lines.push(`node "${scriptDir}/report.mjs" --session ${sid} --summary "完成 <动作>，测试通过"`)
         lines.push('# 报告完成（request-finish，tko_ 即可；之后等用户对话确认）')
@@ -2534,7 +2537,7 @@ export const TOOLS = [
       '什么时候用：开始接管前预检——一次检出 git 是否在 MCP 进程 PATH、credential.helper/GCM、token 文件路径与 `{token, base_url}` 解析（只取 token 字段）、会话凭据（tko_）是否命中、node/工作区/MSYS 运行环境、token 权限；' +
       '接管中某一步报 `required_auth` 或脚本 `spawnSync git ENOENT` 时也先跑本工具。' +
       '什么时候别用：不查接管会话状态（用 grape_takeover_status）、不读 PR/QA（用只读 PR 工具）、不做宿主装配检查（用安装器 `doctor`）。' +
-      '输出：六类检查逐项 ok/warn/fail/unknown + 可复制修复命令（安装 git / `git config --local credential.helper ""` / `chmod 600` / `export GRAPE_AUTH_FILE` 等）。' +
+      '输出：六类检查逐项 ok/warn/fail/unknown + 可复制修复命令（安装 git / `git config --local credential.helper ""` / `chmod 600` / `export GRAPE_AUTH_FILE` 等）。未开始接管（无 `GRAPE_SESSION_TOKEN`、无 token 文件）时 session-credential 为 unknown，不是故障；`GRAPE_AUTH_FILE` 指向工作区之外只降级 warn 并照常解析（与运行时同口径）。' +
       '预检失败只告警、**不阻断接管**；本工具不改配置、不写文件、不发请求。复检即回读判据：修复后重跑本工具，对应项应为 ok。' +
       '失败给下一步：git 缺失 → 按修复命令装 git 并重启宿主；无 tko_ → grape_takeover_start 重开接管；仍报错 → 把检查 id + detail 交给用户裁决。',
     schema: {

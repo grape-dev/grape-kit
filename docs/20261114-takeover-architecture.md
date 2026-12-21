@@ -177,10 +177,10 @@ sequenceDiagram
 ### 3.6 接管前自检（Issue #84）
 
 - 入口两个、检查模块一个：MCP 只读工具 `grape_takeover_doctor` 与安装器 `doctor --takeover` 共用 `src/takeover-doctor.mjs`；只读、零网络、零写盘。
-- 六类检查：`git-on-path`（MCP 进程 PATH 的 git，ENOENT 即可修复项）、`credential-helper`（GCM/helper 探测）、`token-file`（`GRAPE_AUTH_FILE` 优先、缺省 `<workspace>/.grape-takeover-token`；JSON 只取 `token` 字段，纯 token 文本兼容）、`session-credential`（tko_ 三态）、`runtime-env`（node ≥ 20 / 工作区可写 / win32 Git Bash-MSYS / git 工作区提示）、`token-perm`（POSIX 0600；win32 降级 `icacls` 说明，不误报 FAIL）。
-- 每项 `{id, status: ok|warn|fail|unknown, detail, repair}`；预检失败只并入 `grape_takeover_start` 回执摘要并给替代路径，**不阻断接管**。
-- 回执翻译：物化失败带稳定 `reason_code`（`git_missing` / `git_check_ignore_failed` / `path_not_writable` / `token_path_symlink` 等）映射为可执行修复命令；`required_auth` 固定输出「现象 → 原因 → 修复步骤」，区分会话级凭据缺失与用户级身份不满足。fail-closed 与 tko_ 协议不变（#53 已交付部分不重做）。
-- Windows token 路径统一：脚本与检查都以 `GRAPE_AUTH_FILE`（缺省工作区 `.grape-takeover-token`）解析，不按脚本目录相对路径拼接；`{token, base_url}` JSON 只读 `token` 字段。
+- 六类检查：`git-on-path`（MCP 进程 PATH 的 git，ENOENT 即可修复项）、`credential-helper`（GCM/helper 探测）、`token-file`（`GRAPE_AUTH_FILE` 优先、缺省 `<workspace>/.grape-takeover-token`；JSON 只取 `token` 字段，纯 token 文本兼容；越界路径只降级 `warn` 并照常解析）、`session-credential`（四态：命中 / 已落盘未指向 `warn` / 文件解析失败 `fail` / 未开始接管 `unknown`——判据直接复用运行时 `resolveSessionCredentials`，非接管场景不判 FAIL）、`runtime-env`（node ≥ 20 / 工作区可写 / 工作区不存在 `unknown` / win32 Git Bash-MSYS / GUI-CLI 形态 / git 工作区提示）、`token-perm`（POSIX 0600；win32 降级 `icacls` 说明，不误报 FAIL）。
+- 每项 `{id, status: ok|warn|fail|unknown, detail, repair}`；预检失败只并入 `grape_takeover_start` 回执摘要并给替代路径，**不阻断接管**；回执里的预检在凭据/脚本物化**之后**用物化后的有效 env 重算（不自证矛盾）。
+- 回执翻译：物化失败带稳定 `reason_code`（`git_missing` / `git_check_ignore_failed` / `path_not_writable` / `token_path_symlink` / `scripts_path_invalid` / `scripts_body_missing` / `scripts_cwd_unrendered` / `scripts_too_large` 等）**逐码**映射为可执行修复命令（内容类失败不复用路径类文案）；`required_auth` 固定输出「现象 → 原因 → 修复步骤」，区分会话级凭据缺失与用户级身份不满足。fail-closed 与 tko_ 协议不变（#53 已交付部分不重做）。
+- Windows token 路径统一：脚本与检查都以 `GRAPE_AUTH_FILE`（缺省工作区 `.grape-takeover-token` / `<GRAPE_HOME>/config.json`）解析 `token` 字段，不按脚本目录相对路径拼接；随包 `skills/grape-remote/scripts/takeover/_lib.mjs` 的 `resolveCreds()`（会话级）与 `resolveUserToken()`（`finish` 用户级）已按此口径实现。
 
 ## 4. 验证矩阵（全部真机）
 
