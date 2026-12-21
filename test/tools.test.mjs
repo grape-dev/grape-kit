@@ -305,6 +305,75 @@ test('交付校验三态：unverified 与 missing 渲染文案可区分（同一
   assert.match(missing, /零交付/)
 })
 
+test('交付校验三态：首轮 PR 查询瞬断 → 次轮成功空结果 → missing（错误按轮重置）', async () => {
+  const json = codingDeliveryFailure()
+  let calls = 0
+  const apiModule = {
+    listPulls: async () => {
+      calls += 1
+      if (calls === 1) throw new Error('ECONNRESET')
+      return { pulls: [] }
+    },
+    issueDetail: async () => ({ number: 80, pulls: [] }),
+  }
+  const t = findTool('grape_wait_task')
+  const r = await t.run({ seq: json.seq }, {
+    waitTask: async () => ({ json: { ...json }, polls: 1, elapsedMs: 10 }),
+    apiModule,
+    sleep: async () => {},
+    deliveryOptions: { backoffMs: 0, maxRetries: 1 },
+  })
+  assert.equal(calls, 2, '应执行到次轮重试')
+  assert.equal(r.json.delivery_state, 'missing', '末轮成功且双向无命中应判 missing')
+  assert.equal(r.json.status, 'failed', '末轮确认为零交付仍为 failed')
+})
+
+test('交付校验三态：首轮成功空结果 → 次轮 PR 查询失败 → unverified', async () => {
+  const json = codingDeliveryFailure()
+  let calls = 0
+  const apiModule = {
+    listPulls: async () => {
+      calls += 1
+      if (calls === 1) return { pulls: [] }
+      throw new Error('503 service unavailable')
+    },
+    issueDetail: async () => ({ number: 80, pulls: [] }),
+  }
+  const t = findTool('grape_wait_task')
+  const r = await t.run({ seq: json.seq }, {
+    waitTask: async () => ({ json: { ...json }, polls: 1, elapsedMs: 10 }),
+    apiModule,
+    sleep: async () => {},
+    deliveryOptions: { backoffMs: 0, maxRetries: 1 },
+  })
+  assert.equal(calls, 2, '应执行到次轮重试')
+  assert.equal(r.json.delivery_state, 'unverified', '末轮取数失败应 fail-open 到 unverified')
+  assert.equal(r.json.severity, 'warning')
+  assert.match(r.json.delivery.reason, /PR 查询失败/)
+})
+
+test('交付校验三态：首轮 Issue 关联查询失败 → 次轮成功空结果 → missing（issueError 按轮重置）', async () => {
+  const json = codingDeliveryFailure()
+  let calls = 0
+  const apiModule = {
+    listPulls: async () => ({ pulls: [] }),
+    issueDetail: async () => {
+      calls += 1
+      if (calls === 1) throw new Error('timeout')
+      return { number: 80, pulls: [] }
+    },
+  }
+  const t = findTool('grape_wait_task')
+  const r = await t.run({ seq: json.seq }, {
+    waitTask: async () => ({ json: { ...json }, polls: 1, elapsedMs: 10 }),
+    apiModule,
+    sleep: async () => {},
+    deliveryOptions: { backoffMs: 0, maxRetries: 1 },
+  })
+  assert.equal(calls, 2, '应执行到次轮重试')
+  assert.equal(r.json.delivery_state, 'missing', '末轮成功且双向无命中应判 missing')
+})
+
 test('render: issues 表格 / pipeline 节点链 / 打回事件', () => {
   const issues = R.renderIssues([{ number: 23, title: '实现登录', state: 'open', pipeline_status: 'coding' }])
   assert.match(issues, /\| # \| 仓库 \| 标题 \| 状态 \| 进度 \| 节点 \|/, 'issues 表含仓库/进度/节点列')
