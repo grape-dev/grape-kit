@@ -494,3 +494,35 @@ test('Issue #84 docs/ 架构文档记录 takeover_doctor 与 doctor --takeover',
   assert.ok(arch.includes('grape_takeover_doctor'), '架构文档应记录 takeover_doctor 工具')
   assert.ok(arch.includes('doctor --takeover'), '架构文档应记录 doctor --takeover 入口')
 })
+
+/* ── Issue #84 QA 第 1 轮返修：口径单源（工具数 / 会话凭据三态 / 脚本侧 token / 原因码枚举） ── */
+
+test('Issue #84 工具面计数单源：src/tools.mjs 文件头与 TOOL_NAMES 实际数量一致', () => {
+  const src = read('src/tools.mjs')
+  assert.match(src, new RegExp(`${TOOL_NAMES.size} 个工具`), `tools.mjs 头注释应写「${TOOL_NAMES.size} 个工具」（与注册数同源）`)
+  assert.doesNotMatch(src, /人工筛选的 54 个工具/, '不得残留旧口径 54')
+})
+
+test('Issue #84 会话凭据判据：文档写「未开始接管 → unknown」，脚本侧 token 走 GRAPE_AUTH_FILE', () => {
+  for (const name of ['docs/20261114-takeover-architecture.md', 'README.md', 'README.zh.md']) {
+    const md = read(name)
+    assert.match(md, /unknown/, `${name} 应说明未开始接管判 unknown（不误报 FAIL）`)
+  }
+  const lib = read('skills/grape-remote/scripts/takeover/_lib.mjs')
+  assert.match(lib, /GRAPE_AUTH_FILE/, '随包脚本必须经 GRAPE_AUTH_FILE 解析 token')
+  assert.match(lib, /resolveUserToken/, 'finish 侧用户级凭据须走独立解析（不与会话凭据混用）')
+})
+
+test('Issue #84 物化原因码枚举级一一对应：内容类失败独立码在 CHANGELOG 与架构文档中登记', () => {
+  const md = read('CHANGELOG.md')
+  const at = md.search(/^## Unreleased$/m)
+  const next = md.slice(at + 1).search(/^## /m)
+  const body = at < 0 ? md : (next === -1 ? md.slice(at) : md.slice(at, at + 1 + next))
+  for (const code of ['scripts_body_missing', 'scripts_cwd_unrendered', 'scripts_too_large']) {
+    assert.ok(body.includes(code), `CHANGELOG Unreleased 应登记原因码 ${code}`)
+  }
+  const arch = read('docs/20261114-takeover-architecture.md')
+  for (const code of ['scripts_body_missing', 'scripts_cwd_unrendered', 'scripts_too_large']) {
+    assert.ok(arch.includes(code), `架构文档应登记原因码 ${code}`)
+  }
+})

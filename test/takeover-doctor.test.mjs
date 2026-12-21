@@ -13,7 +13,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  chmodSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync,
+  chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -22,7 +22,7 @@ import {
   TAKEOVER_CHECK_IDS, parseAuthFileText, resolveTakeoverTokenPath, runTakeoverDoctor,
 } from '../src/takeover-doctor.mjs'
 import { materializeRepair, renderRequiredAuth, renderTakeoverDoctor } from '../src/render.mjs'
-import { failureReasonCode, materializeTakeoverToken } from '../src/skill-materialize.mjs'
+import { failureReasonCode, materializeTakeoverScripts, materializeTakeoverToken } from '../src/skill-materialize.mjs'
 import { GitIgnoreError } from '../src/git-ignore.mjs'
 
 const tmp = () => mkdtempSync(join(tmpdir(), 'grape-tdo-'))
@@ -112,6 +112,27 @@ test('T4 token-file：`{token, base_url}` JSON 取 token 字段（不回显明�
   } finally { drop(cwd) }
 })
 
+/* QA 第 1 轮 P1（Critical）：GRAPE_AUTH_FILE 指向工作区之外时只降级 warn，**照常解析**——
+ * 运行时 resolveSessionCredentials 能读该文件，预检若跳过解析就会误报 session-credential fail。 */
+test('T4b token-file：GRAPE_AUTH_FILE 越界 → warn 但仍解析，session-credential 不得误报 fail', () => {
+  const cwd = tmp()
+  const outside = tmp()
+  try {
+    const p = join(outside, 'auth.json')
+    writeFileSync(p, JSON.stringify({ token: 'tko_outsideToken123', base_url: 'https://x' }), { mode: 0o600 })
+    try { chmodSync(p, 0o600) } catch { /* win32 */ }
+    const res = runTakeoverDoctor({ cwd, env: { GRAPE_AUTH_FILE: p }, platform: 'linux', runGit: gitOk })
+    const tf = checkOf(res, 'token-file')
+    assert.equal(tf.status, 'warn', '越界只降级 warn（不是 ok，也不是 fail）')
+    assert.match(tf.detail, /工作区之外|越界/)
+    assert.doesNotMatch(tf.detail, /解析不出|解析失败/, '越界不得跳过解析')
+    const sc = checkOf(res, 'session-credential')
+    assert.equal(sc.status, 'ok', '运行时能读的凭据，预检不得判缺失')
+    assert.match(sc.detail, /文件|GRAPE_AUTH_FILE/)
+    assert.notEqual(res.verdict, 'fail', '越界文件不得把整体判 FAIL')
+  } finally { drop(cwd); drop(outside) }
+})
+
 test('T5 token-file：纯 token 文本兼容；无 token 文件 → warn（不误报 FAIL）', () => {
   const cwd = tmp()
   const empty = tmp()
@@ -127,7 +148,7 @@ test('T5 token-file：纯 token 文本兼容；无 token 文件 → warn（不�
   } finally { drop(cwd); drop(empty) }
 })
 
-test('T6 session-credential：env tko_ 命中（掩码）/ 文件通道命中 / 缺失 fail / 用户级 token 判 fail', () => {
+test('T6 session-credential：env tko_ 命中（掩码）/ 文件通道命中 / 无凭据 unknown（不误判 FAIL）/ 用户级 token 判 fail', () => {
   const cwd = tmp()
   const empty = tmp()
   try {
@@ -140,9 +161,24 @@ test('T6 session-credential：env tko_ 命中（掩码）/ 文件通道命中 / 
     assert.equal(fileHit.status, 'ok')
     assert.match(fileHit.detail, /文件|file|GRAPE_AUTH_FILE/)
 
+    // P3：无 token 文件且无 env = 未开始接管（不是配置错误）→ unknown，且指引先 takeover_start
     const absent = checkOf(runTakeoverDoctor({ cwd: empty, env: {}, platform: 'linux', runGit: gitOk }), 'session-credential')
-    assert.equal(absent.status, 'fail')
-    assert.match(absent.repair, /takeover_start|GRAPE_SESSION_TOKEN/)
+    assert.equal(absent.status, 'unknown', '全新环境不得判 FAIL')
+    assert.match(absent.repair, /takeover_start/)
+
+    // 已有接管落盘但未指向（GRAPE_AUTH_FILE 未设置）→ warn：凭据在盘上，当前进程读不到
+    const landed = join(cwd, '.grape-takeover-token')
+    writeAuth(cwd, JSON.stringify({ token: 'tko_landedToken12345' }))
+    const wake = checkOf(runTakeoverDoctor({ cwd, env: {}, platform: 'linux', runGit: gitOk }), 'session-credential')
+    assert.equal(wake.status, 'warn', '已落盘未指向应为 warn（给 export 指引），不是 fail')
+    assert.match(wake.repair, /GRAPE_AUTH_FILE|GRAPE_SESSION_TOKEN/)
+    assert.ok(landed)
+
+    // 文件解析失败 → fail（内容类错误，需重写文件）
+    writeAuth(cwd, '{broken-json')
+    const broken = checkOf(runTakeoverDoctor({ cwd, env: {}, platform: 'linux', runGit: gitOk }), 'session-credential')
+    assert.equal(broken.status, 'fail')
+    assert.match(broken.repair, /takeover_start|JSON|token/)
 
     const p2 = writeAuth(cwd, JSON.stringify({ token: 'grape_userKey123456' }))
     const wrong = checkOf(runTakeoverDoctor({ cwd, env: { GRAPE_AUTH_FILE: p2, GRAPE_API_TOKEN: 'grape_userKey123456' }, platform: 'linux', runGit: gitOk }), 'session-credential')
@@ -151,7 +187,7 @@ test('T6 session-credential：env tko_ 命中（掩码）/ 文件通道命中 / 
   } finally { drop(cwd); drop(empty) }
 })
 
-test('T7 runtime-env：node<20 fail；工作区不可写 fail（可注入探针）；win32 无 MSYS warn', () => {
+test('T7 runtime-env：node<20 fail；工作区不可写 fail（可注入探针）；win32 无 MSYS warn；工作区不存在 unknown', () => {
   const cwd = tmp()
   try {
     const oldNode = checkOf(runTakeoverDoctor({ cwd, env: { GRAPE_SESSION_TOKEN: 'tko_a' }, platform: 'linux', runGit: gitOk, nodeVersion: '18.19.0' }), 'runtime-env')
@@ -168,6 +204,19 @@ test('T7 runtime-env：node<20 fail；工作区不可写 fail（可注入探针�
     const win = checkOf(runTakeoverDoctor({ cwd, env: { GRAPE_SESSION_TOKEN: 'tko_a' }, platform: 'win32', runGit: gitOk }), 'runtime-env')
     assert.equal(win.status, 'warn')
     assert.match(win.repair, /Git Bash|MSYS|WSL/)
+
+    // P5：工作区不存在时不得因为「跳过 writeProbe」误报 ok
+    const ghost = join(cwd, 'no-such-workspace')
+    const missing = checkOf(runTakeoverDoctor({ cwd: ghost, env: { GRAPE_SESSION_TOKEN: 'tko_a' }, platform: 'linux', runGit: gitOk }), 'runtime-env')
+    assert.equal(missing.status, 'unknown')
+    assert.match(missing.detail, /不存在/)
+    assert.match(missing.repair, /workspace|路径/)
+
+    // GUI/CLI 形态判别：POSIX 有 SHELL 记为 CLI shell；win32 非 MSYS 记为 GUI/PowerShell
+    const cliForm = checkOf(runTakeoverDoctor({ cwd, env: { GRAPE_SESSION_TOKEN: 'tko_a', SHELL: '/bin/bash' }, platform: 'linux', runGit: gitOk }), 'runtime-env')
+    assert.match(cliForm.detail, /bash/)
+    const winForm = checkOf(runTakeoverDoctor({ cwd, env: { GRAPE_SESSION_TOKEN: 'tko_a', PSModulePath: 'C:\\Windows\\Modules' }, platform: 'win32', runGit: gitOk }), 'runtime-env')
+    assert.match(winForm.detail, /PowerShell|GUI/)
   } finally { drop(cwd) }
 })
 
@@ -299,4 +348,72 @@ test('T15 renderTakeoverDoctor：Markdown 表格 + 非 ok 项修复命令块（�
     assert.match(md, /修复/)
     assert.match(md, /下一步/)
   } finally { drop(cwd) }
+})
+
+/* QA 第 1 轮 H2：内容类失败不得复用路径类原因码——reason_code 与修复文案须一一对应 */
+test('T16 脚本物化失败原因码按真实原因拆分：正文缺失 / 占位符残留 / 超限 / 路径非法各自独立', async () => {
+  const cwd = tmp()
+  try {
+    const noBody = await materializeTakeoverScripts([{ filename: 'run.sh', content: '' }], cwd)
+    assert.equal(noBody.reason_code, 'scripts_body_missing')
+
+    const residueDir = join(cwd, '{{CWD}}')
+    mkdirSync(residueDir)
+    const residue = await materializeTakeoverScripts([{ filename: 'run.sh', content: 'echo {{CWD}}' }], residueDir)
+    assert.equal(residue.reason_code, 'scripts_cwd_unrendered')
+
+    const huge = await materializeTakeoverScripts([{ filename: 'big.sh', content: 'x'.repeat(1024 * 1024 + 1) }], cwd)
+    assert.equal(huge.reason_code, 'scripts_too_large')
+
+    const abs = await materializeTakeoverScripts([{ filename: '/etc/passwd', content: 'echo hi' }], cwd)
+    assert.equal(abs.reason_code, 'scripts_path_invalid')
+
+    // 修复文案逐码对应：内容类失败不得再贴「改 filename」的路径类指引
+    assert.doesNotMatch(materializeRepair('scripts_body_missing'), /filename|路径非法/)
+    assert.match(materializeRepair('scripts_body_missing'), /正文|内容/)
+    assert.doesNotMatch(materializeRepair('scripts_too_large'), /filename|路径非法/)
+    assert.match(materializeRepair('scripts_too_large'), /字节|上限/)
+    assert.match(materializeRepair('scripts_cwd_unrendered'), /占位符|\{\{CWD\}\}/)
+    assert.match(materializeRepair('scripts_path_invalid'), /filename|路径/)
+    for (const code of ['scripts_body_missing', 'scripts_cwd_unrendered', 'scripts_too_large']) {
+      assert.ok(materializeRepair(code).length > 10, `${code} 必须有可执行修复文案`)
+    }
+  } finally { drop(cwd) }
+})
+
+/* QA 第 1 轮 P4：随包脚本侧 token 口径必须与检查/运行时统一（GRAPE_AUTH_FILE 取 token 字段） */
+test('T17 接管脚本 _lib 从 GRAPE_AUTH_FILE 解析 token（会话/用户级分流，不把整段 JSON 当 Bearer）', async () => {
+  const { resolveCreds, resolveUserToken } = await import('../skills/grape-remote/scripts/takeover/_lib.mjs')
+  const dir = tmp()
+  const saved = { session: process.env.GRAPE_SESSION_TOKEN, api: process.env.GRAPE_API_TOKEN, auth: process.env.GRAPE_AUTH_FILE, home: process.env.GRAPE_HOME, base: process.env.GRAPE_BASE_URL }
+  try {
+    delete process.env.GRAPE_SESSION_TOKEN
+    delete process.env.GRAPE_API_TOKEN
+    delete process.env.GRAPE_BASE_URL
+    process.env.GRAPE_HOME = dir
+    delete process.env.GRAPE_AUTH_FILE
+    const auth = join(dir, 'auth.json')
+
+    // 接管落盘文件（JSON）→ session token 必须命中，不得回退 GRAPE_API_TOKEN
+    writeFileSync(auth, JSON.stringify({ token: 'tko_scriptToken12345', base_url: 'https://x' }))
+    process.env.GRAPE_AUTH_FILE = auth
+    assert.equal(resolveCreds().token, 'tko_scriptToken12345', '脚本必须经 GRAPE_AUTH_FILE 取 token 字段')
+    assert.equal(resolveUserToken().token, '', '会话级 token 不是用户级凭据')
+
+    // 用户级 auth 文件 → finish 侧命中，会话端点不得误用
+    writeFileSync(auth, JSON.stringify({ token: 'grape_scriptUserKey1', base_url: 'https://x' }))
+    assert.equal(resolveCreds().token, '', '用户级凭据不得被会话端点使用（会 required_auth）')
+    assert.equal(resolveUserToken().token, 'grape_scriptUserKey1')
+
+    // env 会话凭据优先于文件
+    writeFileSync(auth, JSON.stringify({ token: 'grape_scriptUserKey1' }))
+    process.env.GRAPE_SESSION_TOKEN = 'tko_envWins123456'
+    assert.equal(resolveCreds().token, 'tko_envWins123456')
+    assert.equal(resolveCreds().source, 'env:GRAPE_SESSION_TOKEN')
+  } finally {
+    for (const [k, v] of Object.entries({ GRAPE_SESSION_TOKEN: saved.session, GRAPE_API_TOKEN: saved.api, GRAPE_AUTH_FILE: saved.auth, GRAPE_HOME: saved.home, GRAPE_BASE_URL: saved.base })) {
+      if (v === undefined) delete process.env[k]; else process.env[k] = v
+    }
+    drop(dir)
+  }
 })

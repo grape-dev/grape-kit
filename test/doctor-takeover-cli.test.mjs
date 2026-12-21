@@ -73,7 +73,7 @@ test('D1 新只读工具 grape_takeover_doctor 已注册：本地检查、零网
   }
 })
 
-test('D2 takeover_start 回执并入预检摘要（预检失败不阻断接管）', async () => {
+test('D2 takeover_start 回执并入预检摘要（物化后重算：预检不阻断接管，且不自证矛盾）', async () => {
   resetCapabilitiesCache()
   const cwd = tmp()
   const saved = { ...process.env }
@@ -91,7 +91,10 @@ test('D2 takeover_start 回执并入预检摘要（预检失败不阻断接管�
     const json = await tool.native({ owner: 'grape-dev', repo: 'grape-kit', number: 84, workspace: cwd })
     assert.ok(json.takeoverDoctor, '回执必须并入接管前自检摘要')
     assert.equal(json.takeoverDoctor.checks.length, 6)
-    assert.equal(json.takeoverDoctor.summary.fail > 0, true, '用例场景缺会话凭据，预检应为 fail')
+    // P2：预检必须在凭据/脚本物化之后重算——回执既写「凭据已落盘」又显示「凭据缺失」即自证矛盾
+    const sc = json.takeoverDoctor.checks.find((c) => c.id === 'session-credential')
+    assert.equal(sc.status, 'ok', `物化后会话凭据应命中（实际 ${sc.status}: ${sc.detail}）`)
+    assert.equal(json.takeoverDoctor.summary.fail, 0, '物化完成后预检不应再有 fail')
     const out = tool.render(json)
     assert.match(out, /接管前自检摘要/)
     assert.match(out, /不阻断接管/)
@@ -106,17 +109,33 @@ test('D2 takeover_start 回执并入预检摘要（预检失败不阻断接管�
 
 /* ── 安装器 CLI ─────────────────────────────────────────── */
 
-test('D3 doctor --takeover：缺会话凭据 → [!!] + 修复命令 + 退出码 1；不跑宿主检查', () => {
+test('D3 doctor --takeover：全新环境（无 env / 无 token 文件）→ session-credential unknown，退出码 0', () => {
   const home = tmp()
   try {
     const r = runCli(['doctor', '--takeover'], cleanEnv({ HOME: home, GRAPE_HOME: home, GRAPE_KIT_PLATFORM: 'linux' }))
-    assert.equal(r.status, 1, `缺会话凭据应 exit 1（stderr: ${r.stderr}）`)
+    assert.equal(r.status, 0, `未开始接管不得判 FAIL（stdout: ${r.stdout}；stderr: ${r.stderr}）`)
     assert.match(r.stdout, /接管前自检/)
     assert.match(r.stdout, /session-credential/)
-    assert.match(r.stdout, /\[!!\]/)
-    assert.match(r.stdout, /修复/)
+    assert.match(r.stdout, /takeover_start/, 'unknown 项必须给「先 takeover_start」的下一步')
+    assert.doesNotMatch(r.stdout, /\[!!\] session-credential/, '未绑定接管不得判 FAIL')
     assert.doesNotMatch(r.stdout, /opencode mcp\.grape 条目/, '--takeover 不得混入宿主装配检查')
   } finally { drop(home) }
+})
+
+test('D3b doctor --takeover：接管 token 文件里是用户级凭据 → session-credential [!!]，退出码 1', () => {
+  const home = tmp()
+  const ws = tmp()
+  try {
+    const p = join(ws, '.grape-takeover-token')
+    writeFileSync(p, JSON.stringify({ token: 'grape_userLevelKey1', base_url: 'https://www.grapedev.cn' }), { mode: 0o600 })
+    try { chmodSync(p, 0o600) } catch { /* win32 */ }
+    const r = runCli(['doctor', '--takeover'], cleanEnv({
+      HOME: home, GRAPE_HOME: home, GRAPE_KIT_PLATFORM: 'linux', GRAPE_AUTH_FILE: p,
+    }), ws)
+    assert.equal(r.status, 1, `身份错配必须 exit 1（stdout: ${r.stdout}）`)
+    assert.match(r.stdout, /\[!!\] session-credential/)
+    assert.match(r.stdout, /tko_/)
+  } finally { drop(home); drop(ws) }
 })
 
 test('D4 doctor --takeover：会话凭据 + JSON auth 文件齐备 → [ok] 且退出码 0', () => {

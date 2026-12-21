@@ -33,7 +33,7 @@ test('initialize 返回 instructions（零调用自举）', async () => {
   await client.close()
 })
 
-test('tools/list 返回 54 个精选工具', async () => {
+test('tools/list 返回 55 个精选工具', async () => {
   const client = await pair()
   const { tools } = await client.listTools()
   assert.equal(tools.length, 55)
