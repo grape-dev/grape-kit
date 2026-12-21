@@ -1567,9 +1567,19 @@ export const DELIVERY_VERIFY_BACKOFF_MS = 1000
 const defaultDeliverySleep = (ms) => new Promise((r) => setTimeout(r, ms))
 const deliveryTextOf = (json) => String(json?.result ?? json?.result_text ?? json?.summary ?? '')
 
-/** 是否为 Coding 交付校验失败事件（保留 CODING_DELIVERY_UNVERIFIED 原错误码语义） */
+/** 节点是否为 Coding（agent_type 缺省按兼容旧事件放行；显式非 coding 一律不归一） */
+function isCodingAgent(json) {
+  const a = String(json?.agent_type ?? json?.agent ?? '').trim().toLowerCase()
+  return !a || a === 'coding' || a.startsWith('coding-')
+}
+
+/**
+ * 是否为 Coding 交付校验失败事件（保留 CODING_DELIVERY_UNVERIFIED 原错误码语义）。
+ * P2：文本分支与所有归一都必须前置 agent_type 为 coding，避免把 sre/qa 等节点的真实失败改写成完成。
+ */
 export function isDeliveryVerificationFailure(json) {
   if (!json || typeof json !== 'object') return false
+  if (!isCodingAgent(json)) return false
   const fi = (json.failure_info && typeof json.failure_info === 'object') ? json.failure_info : {}
   const code = String(fi.error_code ?? json.error_code ?? '')
   const type = String(fi.error_type ?? json.error_type ?? '')
@@ -1630,37 +1640,86 @@ const pullBranchOf = (p) => {
   return String(h?.ref ?? h?.branch ?? p?.source_branch ?? p?.head_branch ?? '')
 }
 
-function pullAssociatedWithIssue(p, issueNumber) {
+/** PR 是否处于可交付态：open / merged 才算；关闭未合并只能算线索（S3） */
+function pullStateOf(p) {
+  return String(p?.state ?? p?.status ?? '').trim().toLowerCase()
+}
+function pullIsMerged(p) {
+  return !!p?.merged_at || p?.merged === true || p?.merged === 'true' || /merged/.test(pullStateOf(p))
+}
+function pullIsOpen(p) {
+  const s = pullStateOf(p)
+  return !s || ['open', 'opened', 'active', 'opening', 'reopened'].includes(s)
+}
+function pullDeliverable(p) {
+  return pullIsMerged(p) || pullIsOpen(p)
+}
+
+function fieldMentionsIssue(val, issueNumber) {
+  if (val === null || val === undefined || val === false) return false
+  if (Array.isArray(val)) return val.some((v) => fieldMentionsIssue(v, issueNumber))
+  if (typeof val === 'object') {
+    return fieldMentionsIssue(val.number ?? val.iid ?? val.issue_number ?? '', issueNumber)
+  }
+  if (typeof val === 'number') return val > 0 && val === issueNumber
+  const s = String(val).trim()
+  if (!s || s === '0') return false
+  if (/^\d+$/.test(s)) return Number(s) === issueNumber
+  return new RegExp(`(?:^|[^0-9])${issueNumber}(?:[^0-9]|$)`).test(s)
+}
+
+/** 结构化 Issue 关联（优先 close_related_issue / related_issue_nums 等字段，S2） */
+function pullStructuredAssociatedWithIssue(p, issueNumber) {
   if (!issueNumber) return false
-  for (const k of ['related_issue_nums', 'issue_numbers', 'issues']) {
-    const f = p?.[k]
-    if (Array.isArray(f) && f.map((v) => Number(v)).includes(issueNumber)) return true
-    if (typeof f === 'string' && new RegExp(`(?:^|[^0-9])${issueNumber}(?:[^0-9]|$)`).test(f)) return true
+  for (const k of ['close_related_issue', 'related_issue_nums', 'issue_numbers', 'issues', 'issue_number', 'related_issue_num']) {
+    if (fieldMentionsIssue(p?.[k], issueNumber)) return true
   }
-  for (const k of ['issue_number', 'related_issue_num']) {
-    if (Number(p?.[k]) === issueNumber) return true
-  }
+  return false
+}
+
+/** title/body 自由文本提及仅作低置信线索，不算结构化关联 */
+function pullTextMentionsIssue(p, issueNumber) {
+  if (!issueNumber) return false
   const text = `${p?.title ?? ''} ${p?.body ?? ''} ${p?.description ?? ''}`
   return new RegExp(`(?:#|issues/)${issueNumber}(?:[^0-9]|$)`).test(text)
 }
 
-/** 双向匹配：head 分支 feat/issue-N（或以 /issue-N 结尾）或 Issue 关联字段命中 */
+/**
+ * 双向匹配：head 分支 feat/issue-N（或以 /issue-N 结尾）或结构化 Issue 关联字段命中。
+ * 返回 { deliverable, reason }：命中但 PR 关闭未合并或仅自由文本提及 → deliverable=false（线索，S2/S3）。
+ */
 export function matchLinkedPr(pulls, issueNumber) {
   const rows = pullRows(pulls)
+  if (!issueNumber) return null
+  let closedCandidate = null
+  let textCandidate = null
   for (const p of rows) {
     const head = pullBranchOf(p)
-    const branchHit = issueNumber > 0 && (head === `feat/issue-${issueNumber}` || new RegExp(`(?:^|/)issue-${issueNumber}$`).test(head))
-    const assocHit = pullAssociatedWithIssue(p, issueNumber)
+    const branchHit = head === `feat/issue-${issueNumber}` || new RegExp(`(?:^|/)issue-${issueNumber}$`).test(head)
+    const assocHit = pullStructuredAssociatedWithIssue(p, issueNumber)
     if (branchHit || assocHit) {
-      return {
+      const info = {
         number: pullNumberOf(p),
         url: pullUrlOf(p),
         branch: head,
         source: branchHit ? 'head-branch' : 'issue-association',
       }
+      if (pullDeliverable(p)) return { ...info, deliverable: true }
+      if (!closedCandidate) {
+        closedCandidate = { ...info, deliverable: false, reason: `PR #${info.number || '?'} 已关闭未合并，交付未证实` }
+      }
+    } else if (!textCandidate && pullTextMentionsIssue(p, issueNumber)) {
+      textCandidate = {
+        number: pullNumberOf(p),
+        url: pullUrlOf(p),
+        branch: head,
+        source: 'text-mention',
+        deliverable: false,
+        reason: `PR #${pullNumberOf(p) || '?'} 仅在标题/正文提及 #${issueNumber}，关联未证实`,
+      }
     }
   }
-  return null
+  return closedCandidate || textCandidate || null
 }
 
 /**
@@ -1680,6 +1739,7 @@ export async function verifyCodingDelivery(json, options = {}) {
   }
   let listError = ''
   let issueError = false
+  let inconclusive = null
   for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
     const [pullsRes, issueRes] = await Promise.allSettled([
       apiModule.listPulls(owner, repo, { state: 'all' }),
@@ -1694,17 +1754,28 @@ export async function verifyCodingDelivery(json, options = {}) {
       ...pullRows(issueRes.status === 'fulfilled' ? issueRes.value : null),
     ]
     const matched = matchLinkedPr(rows, issueNumber)
-    if (matched) return { state: R.DELIVERY_STATES.DELIVERED, pr: matched, clue, reason: '' }
+    if (matched && matched.deliverable) return { state: R.DELIVERY_STATES.DELIVERED, pr: matched, clue, reason: '' }
+    if (matched) inconclusive = matched
     if (attempt < maxRetries) await sleepFn(backoffMs)
   }
   if (listError) return { state: R.DELIVERY_STATES.UNVERIFIED, pr: null, clue, reason: `PR 查询失败：${listError}` }
   if (issueError) return { state: R.DELIVERY_STATES.UNVERIFIED, pr: null, clue, reason: 'Issue 关联查询失败，无法确认是否零交付' }
+  if (inconclusive) {
+    return {
+      state: R.DELIVERY_STATES.UNVERIFIED,
+      pr: inconclusive,
+      clue: inconclusive.url || clue,
+      reason: inconclusive.reason || 'PR 关联尚未证实',
+    }
+  }
   if (clue) return { state: R.DELIVERY_STATES.UNVERIFIED, pr: null, clue, reason: '事件文本提及 PR，但列表/关联尚未回写证实' }
   return { state: R.DELIVERY_STATES.MISSING, pr: null, clue: null, reason: 'PR 列表与 Issue 关联均无命中' }
 }
 
 /** 把交付结论写回任务 json：保留原错误码，仅叠加 delivery/severity（unverified 不置 failed） */
 export function applyDeliveryVerdict(json, delivery) {
+  // P2：非 coding 节点不做任何改写（返回原 json，保留真实失败态）
+  if (!isCodingAgent(json)) return json
   const state = R.normalizeDeliveryState(delivery?.state)
   const severity = R.deliverySeverity(state)
   const out = {
@@ -1762,10 +1833,38 @@ export const TOOLS = [
   },
   {
     name: 'grape_get_task_status',
-    description: '按事件序列号（trigger 返回的 seq）查询流水线任务当前状态。',
+    description:
+      '按事件序列号（trigger 返回的 seq）查询流水线任务当前状态，也是 `grape_wait_task` 给出 unverified 后的复查入口。' +
+      '【返回什么】Coding 终态命中交付校验失败时会走与 `grape_wait_task` 同一套交叉取证口径（PR 列表 + Issue 关联，≤2 次退避重试），' +
+      '在返回 json 上叠加 `delivery` / `delivery_state` / `severity`（三态 delivered/unverified/missing）并改写 `status`：' +
+      'delivered→status=completed、unverified→status=warning（不判 failed、不派生 runtime_blocked）、missing 保留 failed；' +
+      '非 coding 节点（如 sre/qa）失败不做归一改写。未归一的旧事件无结构化三态时兜底 unverified，不直接判零交付。',
     schema: { type: 'object', properties: { seq: num('事件序列号') }, required: ['seq'] },
     buildArgs(a) { return ['events', 'detail', '--seq', String(a.seq)] },
     async native(a) { return api.taskStatus(a.seq) },
+    async run(a, { apiModule = api, runGrape, sleep, deliveryOptions } = {}) {
+      let json
+      try {
+        json = await apiModule.taskStatus(a.seq)
+      } catch (e) {
+        // 与 server 的 native 通道对齐：native 401 时最佳努力回退 CLI，其余错误如实上抛
+        if (e instanceof GrapeApiError && e.status === 401 && runGrape) {
+          try {
+            const r = await runGrape(['events', 'detail', '--seq', String(a.seq)])
+            json = r.json
+          } catch {
+            throw e
+          }
+        } else {
+          throw e
+        }
+      }
+      if (json && isDeliveryVerificationFailure(json)) {
+        const delivery = await verifyCodingDelivery(json, { apiModule, sleep, ...(deliveryOptions || {}) })
+        return applyDeliveryVerdict(json, delivery)
+      }
+      return json
+    },
     render: R.renderTaskStatus,
   },
   {
@@ -1774,7 +1873,9 @@ export const TOOLS = [
       '阻塞等待流水线任务到终态（completed/failed/cancelled）或超时；长任务先看 `grape_get_task_status` 当前位置，超时后改用 `grape_get_task_status` 复查而非无限等待。' +
       '默认上限 300 秒。当 Coding 终态命中 CODING_DELIVERY_UNVERIFIED 时，先交叉查询 PR 列表（head 分支 feat/issue-N）与 Issue 关联并做 ≤2 次秒级退避重试，' +
       '归一为 delivered / unverified / missing 三态：delivered 附 PR 链接；unverified 仅输出 warning + 线索，不置 failed、不派生 runtime_blocked，' +
-      '输出含复查方式；仅双向核验均无命中的 missing 才渲染「零交付」；PR 查询失败 fail-open 到 unverified。',
+      '输出含复查方式；仅双向核验均无命中的 missing 才渲染「零交付」；PR 查询失败 fail-open 到 unverified。' +
+      '【返回什么】终态 json 新增 `delivery`（{state,severity,pr,clue,reason}）/ `delivery_state` / `severity` 字段，且 `status` 可能为 `warning`：' +
+      'delivered→status=completed、unverified→status=warning、missing 保留 failed；非 coding 节点失败不改写。delivered/unverified 渲染时同口径清洗 summary/result 的零交付措辞。',
     schema: {
       type: 'object',
       properties: {

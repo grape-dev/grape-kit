@@ -481,7 +481,8 @@ export function inferDelivery(data) {
     const result = String(data.result ?? data.result_text ?? data.summary ?? '')
     const clue = result.match(/https?:\/\/[^\s)]+\/(?:merge_requests|pull)\/\d+|(?:PR|MR)\s*#?\d+/i)
     if (clue) return { state: DELIVERY_STATES.UNVERIFIED, severity: DELIVERY_SEVERITY.unverified, clue: clue[0], reason: '事件文本提及 PR，关联尚未证实' }
-    return { state: DELIVERY_STATES.MISSING, severity: DELIVERY_SEVERITY.missing, reason: '交付校验未通过（历史事件，无 PR 线索）' }
+    // P3：未做实际交叉核验时不得直接判 missing（零交付）——兜底 unverified，复查入口与判定同源
+    return { state: DELIVERY_STATES.UNVERIFIED, severity: DELIVERY_SEVERITY.unverified, reason: '交付校验未通过（历史事件，尚未交叉核验）' }
   }
   return null
 }
@@ -507,6 +508,7 @@ export function renderTaskStatus(data) {
   const seq = data.seq ?? '-'
   const delivery = inferDelivery(data)
   const dstate = delivery?.state || ''
+  const scrubText = dstate === DELIVERY_STATES.DELIVERED || dstate === DELIVERY_STATES.UNVERIFIED
   const rawSt = String(data.status ?? '-').toLowerCase()
   const st = dstate === DELIVERY_STATES.DELIVERED ? 'completed' : dstate === DELIVERY_STATES.UNVERIFIED ? 'warning' : rawSt
   const agent = data.agent_type ?? data.agent ?? '-'
@@ -520,9 +522,9 @@ export function renderTaskStatus(data) {
     : st === 'completed' ? '已完成' : st === 'failed' ? '❌ 失败——可 force 重派：让 agent 调 grape_trigger_pipeline(force) 或重试' : st === 'running' ? '执行中——稍后说「查 seq ' + seq + '」继续跟' : data.status ?? '-'
   lines.push(`└─ ${verdict}`)
   if (delivery) lines.push('', deliveryRenderLine(delivery, seq))
-  if (data.summary) lines.push('', `摘要: ${dstate === DELIVERY_STATES.UNVERIFIED ? scrubZeroDeliveryText(data.summary) : String(data.summary).slice(0, 600)}`)
+  if (data.summary) lines.push('', `摘要: ${scrubText ? scrubZeroDeliveryText(data.summary) : String(data.summary).slice(0, 600)}`)
   if (data.result) {
-    const result = dstate === DELIVERY_STATES.UNVERIFIED ? scrubZeroDeliveryText(data.result) : String(data.result)
+    const result = scrubText ? scrubZeroDeliveryText(data.result) : String(data.result)
     lines.push('', `结果: ${result.slice(0, 1200)}`)
   }
   return lines.join('\n')
@@ -536,7 +538,8 @@ export function renderEventTimeline(data) {
     const agent = e.agent_type ?? e.agent ?? ''
     const delivery = inferDelivery(e)
     const rawSum = String(e.summary ?? e.content ?? '')
-    const sum = (delivery?.state === DELIVERY_STATES.UNVERIFIED ? scrubZeroDeliveryText(rawSum) : rawSum).replace(/\n/g, ' ').slice(0, 150)
+    const scrubSum = delivery?.state === DELIVERY_STATES.DELIVERED || delivery?.state === DELIVERY_STATES.UNVERIFIED
+    const sum = (scrubSum ? scrubZeroDeliveryText(rawSum) : rawSum).replace(/\n/g, ' ').slice(0, 150)
     const st = e.status ? ` [${e.status}]` : ''
     const mark = delivery?.state === DELIVERY_STATES.DELIVERED
       ? ' ✅[delivered]'
