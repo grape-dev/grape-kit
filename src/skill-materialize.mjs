@@ -689,15 +689,15 @@ export async function materializeTakeoverScripts(scripts, cwd) {
       }
     }
     if (!hasBody(entry.content)) {
-      return { status: 'failed', dir: '', files: [], fileCount: 0, reason: `脚本条目 "${entry.filename}" 无内容，拒绝物化成空文件`, reason_code: 'scripts_path_invalid' }
+      return { status: 'failed', dir: '', files: [], fileCount: 0, reason: `脚本条目 "${entry.filename}" 无内容，拒绝物化成空文件`, reason_code: 'scripts_body_missing' }
     }
     const rendered = fillCwd(Buffer.isBuffer(entry.content) ? entry.content.toString('utf8') : String(entry.content), baseDir)
     if (/\{\{CWD\}\}/.test(rendered)) {
-      return { status: 'failed', dir: '', files: [], fileCount: 0, reason: `脚本条目 "${entry.filename}" 残留未渲染的 {{CWD}} 占位符，拒绝落盘`, reason_code: 'scripts_path_invalid' }
+      return { status: 'failed', dir: '', files: [], fileCount: 0, reason: `脚本条目 "${entry.filename}" 残留未渲染的 {{CWD}} 占位符，拒绝落盘`, reason_code: 'scripts_cwd_unrendered' }
     }
     const content = Buffer.from(rendered, 'utf8')
     if (content.length > MAX_SCRIPT_BYTES) {
-      return { status: 'failed', dir: '', files: [], fileCount: 0, reason: `脚本条目 "${entry.filename}" 超过 ${MAX_SCRIPT_BYTES} 字节上限`, reason_code: 'scripts_path_invalid' }
+      return { status: 'failed', dir: '', files: [], fileCount: 0, reason: `脚本条目 "${entry.filename}" 超过 ${MAX_SCRIPT_BYTES} 字节上限`, reason_code: 'scripts_too_large' }
     }
     checked.push({ ...entry, rel: chk.rel, content })
   }

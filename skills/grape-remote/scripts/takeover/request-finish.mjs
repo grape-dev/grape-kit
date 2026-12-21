@@ -13,7 +13,7 @@ try {
   const summary = one(opts.summary)
   if (!summary) { console.error(USAGE); throw new Error('缺少 --summary') }
   const { base, token } = resolveCreds()
-  if (!token) fail('缺少 GRAPE_SESSION_TOKEN（或 GRAPE_API_TOKEN）')
+  if (!token) fail('缺少会话级凭据：export GRAPE_SESSION_TOKEN=<tko_…>，或让 GRAPE_AUTH_FILE 指向含 token 字段的 JSON 文件（用户级 grape_ 会被会话端点 403）')
   const body = {
     summary,
     evidence: one(opts.evidence) || '',

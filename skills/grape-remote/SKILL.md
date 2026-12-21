@@ -130,7 +130,7 @@ grape issues confirm done --issue_id <issue_id> \
 
 **节点对准约束**：`grape_takeover_start` 只能接管**当前活跃节点**；提前接管下一节点会返回 409 `agent_mismatch`。先 `grape_get_pipeline_info` 确认当前 running/takeover 节点；目标尚未活跃时按 60-120s 轮询，不要连打开 start。
 
-**脚本**：`grape_takeover_start` 会上报宿主 `host_os/host_arch/host_shell`，服务端据此渲染脚本资产（Windows 得 `.ps1`、Linux/macOS 得 `.sh`）；工具输出里 `{{CWD}}` 已替换为实际路径，可直接落地。平台未返回脚本资产时用随包分发的 Node 版 `skills/grape-remote/scripts/takeover/{report,request-finish,finish}.mjs`（Node ≥20，跨平台，token 只从 env 读取，不要写进 argv）。
+**脚本**：`grape_takeover_start` 会上报宿主 `host_os/host_arch/host_shell`，服务端据此渲染脚本资产（Windows 得 `.ps1`、Linux/macOS 得 `.sh`）；工具输出里 `{{CWD}}` 已替换为实际路径，可直接落地。平台未返回脚本资产时用随包分发的 Node 版 `skills/grape-remote/scripts/takeover/{report,request-finish,finish}.mjs`（Node ≥20，跨平台；会话级 token 取 `GRAPE_SESSION_TOKEN`，其次 `GRAPE_AUTH_FILE` 指向文件的 `token` 字段，`finish` 的用户级凭据取 `GRAPE_API_TOKEN` 或该文件；token 不进 argv）。
 
 ### 路径二：cancel+context 旧路径（平台无 takeover API 时的回退）
 

@@ -8,7 +8,7 @@
  *   git-on-path         MCP/CLI 进程 PATH 里 `git` 是否可用（ENOENT 归为可修复项）
  *   credential-helper   git credential.helper / GCM 探测（Windows GCM 可能无回显挂起）
  *   token-file          token 路径（GRAPE_AUTH_FILE vs 工作区默认）与 JSON `{token, base_url}` 解析
- *   session-credential  MCP 会话凭据三态：命中 / 未命中 / 文件解析失败
+ *   session-credential  MCP 会话凭据四态：命中 / 已落盘未指向 warn / 文件解析失败 / 未开始接管 unknown
  *   runtime-env         node 版本、工作区可写性、win32 Git Bash/MSYS、git 工作区排除提示
  *   token-perm          POSIX 0600 校验（win32 以 ACL 说明降级 warn，不误报 FAIL）
  *
@@ -22,6 +22,9 @@ import { spawnSync } from 'node:child_process'
 import { accessSync, constants, existsSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { TAKEOVER_TOKEN_FILENAME } from './skill-materialize.mjs'
+// Issue #84 QA P1：凭据/路径口径单源——分类与文件通道解析一律复用 src/api.mjs 运行时原语，
+// 预检不得自写一套判据（分叉即制造「运行时可用、预检判缺失」的假 FAIL）。
+import { credentialClass, resolveSessionCredentials } from './api.mjs'
 
 export const TAKEOVER_CHECK_IDS = [
   'git-on-path',
@@ -32,8 +35,7 @@ export const TAKEOVER_CHECK_IDS = [
   'token-perm',
 ]
 
-/** 会话级凭据前缀（与 src/api.mjs 同口径：tko_ 接管 / tk_ worker） */
-const SESSION_TOKEN_PREFIXES = ['tko_', 'tk_']
+/** 会话级凭据前缀（与 src/api.mjs 同口径：tko_ 接管 / tk_ worker）。分类本身走 credentialClass 单源。 */
 const WIN_ABS_RE = /^[A-Za-z]:[\\/]/
 const GCM_HELPER_RE = /manager|gcm|manager-core|store/i
 
@@ -43,7 +45,7 @@ const maskToken = (token) => {
   return s.length <= 6 ? '****' : `${s.slice(0, 2)}****${s.slice(-2)}`
 }
 
-const isSessionToken = (token) => SESSION_TOKEN_PREFIXES.some((p) => String(token ?? '').trim().startsWith(p))
+const isSessionToken = (token) => credentialClass(token) === 'session'
 
 /**
  * 接管 token 路径单一解析入口（Windows 路径统一）：
@@ -174,84 +176,108 @@ export function runTakeoverDoctor(options = {}) {
     }
   }
 
-  /* 3. token-file */
+  /* 3. token-file（QA P1：越界只降级 warn，照常解析——运行时能读该文件，跳过解析即假 FAIL） */
   const tokenPath = resolveTakeoverTokenPath({ env, workspace: cwd })
+  const outsideWorkspace = Boolean(tokenPath.explicit) && !pathInside(cwd, tokenPath.path)
   let fileToken = ''
-  if (tokenPath.explicit && !pathInside(cwd, tokenPath.path)) {
-    checks.push(check('token-file', 'warn', `GRAPE_AUTH_FILE 指向工作区之外（${tokenPath.path}），本机可能不可读`,
-      `把 token 放到工作区：export GRAPE_AUTH_FILE=${join(cwd, TAKEOVER_TOKEN_FILENAME)}，或重新 grape_takeover_start 落盘`))
-  } else if (!existsSync(tokenPath.path)) {
+  let fileParseError = ''
+  if (!existsSync(tokenPath.path)) {
     checks.push(check('token-file', 'warn', `未找到 token 文件（${tokenPath.path}）`,
       'export GRAPE_AUTH_FILE=<token 文件路径>（JSON {"token":"tko_…","base_url":"https://…"}）；或先 grape_takeover_start 落盘，再复检'))
   } else {
     try {
       const parsed = parseAuthFileText(readFile(tokenPath.path))
       if (parsed.error) {
-        checks.push(check('token-file', 'fail', `${tokenPath.path}：${parsed.error}`,
+        fileParseError = parsed.error
+        const where = outsideWorkspace ? `${tokenPath.path}（工作区之外，但 GRAPE_AUTH_FILE 指向它，运行时按该文件读取）` : tokenPath.path
+        checks.push(check('token-file', 'fail', `${where}：${parsed.error}`,
           `用 grape_takeover_start 重新落盘 auth 文件，或手写 {"token":"tko_…","base_url":"https://…"}（只取 token 字段，不要填整段 JSON）`))
       } else {
         fileToken = parsed.token
-        checks.push(check('token-file', 'ok',
-          `${parsed.form === 'json' ? 'JSON 取 token 字段' : '纯 token 文本'}（${tokenPath.path}${parsed.baseUrl ? `；base_url=${parsed.baseUrl}` : ''}；明文不回显）`))
+        const consistency = `；脚本与检查同口径：从 GRAPE_AUTH_FILE 解析 token 字段，不按脚本目录（${join(cwd, '.grape-takeover-scripts')}）相对拼接`
+        if (outsideWorkspace) {
+          checks.push(check('token-file', 'warn',
+            `${parsed.form === 'json' ? 'JSON 取 token 字段' : '纯 token 文本'}（${tokenPath.path}；工作区之外，但 GRAPE_AUTH_FILE 指向它，运行时仍读取；明文不回显）${consistency}`,
+            `可沿用该路径（保留 GRAPE_AUTH_FILE=${tokenPath.path}）；也可 export GRAPE_AUTH_FILE=${join(cwd, TAKEOVER_TOKEN_FILENAME)} 或重新 grape_takeover_start 落盘到工作区`))
+        } else {
+          checks.push(check('token-file', 'ok',
+            `${parsed.form === 'json' ? 'JSON 取 token 字段' : '纯 token 文本'}（${tokenPath.path}${parsed.baseUrl ? `；base_url=${parsed.baseUrl}` : ''}；明文不回显）${consistency}`))
+        }
       }
     } catch (e) {
-      checks.push(check('token-file', 'fail', `${tokenPath.path} 读取失败（${e?.code || e?.message || e}）`,
+      fileParseError = String(e?.code || e?.message || e)
+      checks.push(check('token-file', 'fail', `${tokenPath.path} 读取失败（${fileParseError}）`,
         '确认文件存在且当前用户可读；或重新 grape_takeover_start 落盘'))
     }
   }
 
-  /* 4. session-credential（三态：命中 / 未命中 / 文件解析失败） */
+  /* 4. session-credential（四态：命中 / 已落盘未指向 warn / 文件解析失败 fail / 未开始接管 unknown）
+   * 判据单源：先问运行时 resolveSessionCredentials（与 src/api.mjs 完全同一口径），
+   * 再用本次检查解析出的 token 补报「已落盘但当前进程未指向」与「文件里是用户级凭据」两类。 */
   const direct = String(env.GRAPE_SESSION_TOKEN ?? '').trim()
+  const resolved = resolveSessionCredentials(env)
   if (direct && isSessionToken(direct)) {
     checks.push(check('session-credential', 'ok', `命中（env:GRAPE_SESSION_TOKEN ${maskToken(direct)}；会话级 tko_/tk_）`))
   } else if (direct) {
     checks.push(check('session-credential', 'fail',
       `env.GRAPE_SESSION_TOKEN 不是会话级凭据（${maskToken(direct)}），接管端点（progress/request-finish）会返回 required_auth`,
       '用 grape_takeover_start 取得 tko_ 并 export GRAPE_SESSION_TOKEN=<tko_…>（或让 GRAPE_AUTH_FILE 指向落盘的 .grape-takeover-token）'))
+  } else if (resolved.token) {
+    checks.push(check('session-credential', 'ok', `命中（文件通道 ${resolved.source}；${maskToken(resolved.token)}）`))
+  } else if (fileToken && isSessionToken(fileToken)) {
+    checks.push(check('session-credential', 'warn',
+      `接管凭据已落盘但当前进程未指向（${tokenPath.path}；${maskToken(fileToken)}），本进程直接调用会话端点仍会 required_auth`,
+      `export GRAPE_AUTH_FILE=${tokenPath.path}（或 export GRAPE_SESSION_TOKEN=<tko_…>）后重启宿主；脚本/预检按同一文件解析`))
   } else if (fileToken) {
-    if (isSessionToken(fileToken)) {
-      checks.push(check('session-credential', 'ok', `命中（文件通道 GRAPE_AUTH_FILE=${tokenPath.path}；${maskToken(fileToken)}）`))
-    } else {
-      checks.push(check('session-credential', 'fail',
-        `文件通道 GRAPE_AUTH_FILE=${tokenPath.path} 里是用户级凭据（${maskToken(fileToken)}），接管端点会返回 required_auth`,
-        '会话级端点要 tko_：用 grape_takeover_start 取得接管凭据后重写 GRAPE_AUTH_FILE（用户级 grape_ 只用于 finish/abort）'))
-    }
-  } else if (existsSync(tokenPath.path)) {
     checks.push(check('session-credential', 'fail',
-      `未命中：GRAPE_SESSION_TOKEN 未设置，且 ${tokenPath.path} 解析不出会话凭据`,
-      '用 grape_takeover_start 重开接管取 tko_，再 export GRAPE_SESSION_TOKEN 或 GRAPE_AUTH_FILE 指向落盘文件'))
+      `文件通道 GRAPE_AUTH_FILE=${tokenPath.path} 里是用户级凭据（${maskToken(fileToken)}），接管端点会返回 required_auth`,
+      '会话级端点要 tko_：用 grape_takeover_start 取得接管凭据后重写 GRAPE_AUTH_FILE（用户级 grape_ 只用于 finish/abort）'))
+  } else if (fileParseError) {
+    checks.push(check('session-credential', 'fail',
+      `未命中：token 文件解析失败（${tokenPath.path}），无法取得会话凭据`,
+      '用 grape_takeover_start 重新落盘 auth 文件（JSON {"token":"tko_…"}），或手写该文件后重跑 doctor --takeover'))
   } else {
-    checks.push(check('session-credential', 'fail',
-      '未命中：env.GRAPE_SESSION_TOKEN 未设置，且无接管 token 文件',
-      '用 grape_takeover_start 取得 tko_（会落盘 .grape-takeover-token 并回填 GRAPE_AUTH_FILE），或 export GRAPE_SESSION_TOKEN=<tko_…>'))
+    // 非接管场景（全新机器 / 尚未开始接管）不判 FAIL：这不代表环境有故障
+    checks.push(check('session-credential', 'unknown',
+      '未命中：env.GRAPE_SESSION_TOKEN 未设置，且无接管 token 文件——当前不在接管会话内',
+      '需要接管时先 grape_takeover_start（会取得 tko_ 并落盘 .grape-takeover-token），或 export GRAPE_SESSION_TOKEN=<tko_…>'))
   }
 
   /* 5. runtime-env */
   const major = Number(String(nodeVersion).split('.')[0])
+  const workspaceExists = existsSync(cwd)
   let writable = true
   let writeError = ''
   try {
-    if (existsSync(cwd)) writeProbe(cwd)
+    if (workspaceExists) writeProbe(cwd)
   } catch (e) {
     writable = false
     writeError = e?.code || e?.message || String(e)
   }
   const isGitDir = existsSync(join(cwd, '.git'))
   const msys = platform === 'win32' && (String(env.MSYSTEM || '').trim() || /[\\/]Git[\\/]/i.test(String(env.PATH || env.Path || '')))
+  // GUI/CLI 形态判别（Spec 运行环境一项）：从宿主注入的 shell 线索判定，判不出即明说
+  const hostForm = platform === 'win32'
+    ? (msys ? 'Git Bash/MSYS（CLI）' : (String(env.PSModulePath || '').trim() ? 'PowerShell（GUI/终端）' : 'Windows 控制台（GUI）'))
+    : (/bash|zsh|sh$/.test(String(env.SHELL || '')) ? `${String(env.SHELL).split('/').pop()}（CLI）` : 'POSIX（未检出交互 shell，可能为 GUI 启动）')
   if (!Number.isFinite(major) || major < 20) {
     checks.push(check('runtime-env', 'fail', `node ${nodeVersion} < 20（接管脚本与 MCP server 要求 Node >= 20）`,
       '升级 Node 到 20+（nvm install 20 && nvm use 20），重启宿主后重开接管'))
+  } else if (!workspaceExists) {
+    // QA P5：工作区不存在时跳过 writeProbe 会误报 ok——这里判 unknown（不猜可写性）
+    checks.push(check('runtime-env', 'unknown', `工作区不存在（${cwd}），无法验证可写性`,
+      '传本机已存在的绝对路径 `grape_takeover_start workspace=<路径>` 后重跑；云端 cwd_hint 在本机不存在时必须显式传 workspace'))
   } else if (!writable) {
     checks.push(check('runtime-env', 'fail', `工作区不可写（${cwd}：${writeError}）`,
       `换一个当前用户可写的工作区并传 workspace=<可写路径> 给 grape_takeover_start；或修正目录权限`))
   } else if (platform === 'win32' && !msys) {
-    checks.push(check('runtime-env', 'warn', `win32 未检出 Git Bash/MSYS 环境（MSYSTEM 为空，node ${nodeVersion}）`,
+    checks.push(check('runtime-env', 'warn', `win32 未检出 Git Bash/MSYS 环境（${hostForm}，MSYSTEM 为空，node ${nodeVersion}）`,
       '在 Git Bash（安装 Git for Windows）或 WSL 中执行接管脚本；PowerShell 下 .sh 脚本无法直接运行'))
   } else if (isGitDir) {
-    checks.push(check('runtime-env', 'warn', `node ${nodeVersion} · ${platform} · 工作区位于 git 仓库（凭据/脚本需排除，takeover_start 会写 .git/info/exclude）`,
+    checks.push(check('runtime-env', 'warn', `node ${nodeVersion} · ${platform} · ${hostForm} · 工作区位于 git 仓库（凭据/脚本需排除，takeover_start 会写 .git/info/exclude）`,
       '若 git 排除无法确认（已跟踪凭据路径会 fail-closed），改用非 git 安全目录并传 workspace=<路径>'))
   } else {
-    checks.push(check('runtime-env', 'ok', `node ${nodeVersion} · ${platform} · 工作区可写（${cwd}）`))
+    checks.push(check('runtime-env', 'ok', `node ${nodeVersion} · ${platform} · ${hostForm} · 工作区可写（${cwd}）`))
   }
 
   /* 6. token-perm */
