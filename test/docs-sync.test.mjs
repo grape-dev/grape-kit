@@ -495,7 +495,7 @@ test('Issue #84 docs/ 架构文档记录 takeover_doctor 与 doctor --takeover',
   assert.ok(arch.includes('doctor --takeover'), '架构文档应记录 doctor --takeover 入口')
 })
 
-/* ── Issue #84 QA 第 1 轮返修：口径单源（工具数 / 会话凭据三态 / 脚本侧 token / 原因码枚举） ── */
+/* ── Issue #84 QA 返修：口径单源（工具数 / 会话凭据四态 / 脚本侧 token / 原因码枚举 / scope 分类） ── */
 
 test('Issue #84 工具面计数单源：src/tools.mjs 文件头与 TOOL_NAMES 实际数量一致', () => {
   const src = read('src/tools.mjs')
@@ -518,11 +518,24 @@ test('Issue #84 物化原因码枚举级一一对应：内容类失败独立码�
   const at = md.search(/^## Unreleased$/m)
   const next = md.slice(at + 1).search(/^## /m)
   const body = at < 0 ? md : (next === -1 ? md.slice(at) : md.slice(at, at + 1 + next))
-  for (const code of ['scripts_body_missing', 'scripts_cwd_unrendered', 'scripts_too_large']) {
+  const allCodes = [
+    'git_missing', 'git_check_ignore_failed', 'path_not_writable', 'token_path_symlink', 'token_path_is_dir',
+    'scripts_path_invalid', 'scripts_body_missing', 'scripts_cwd_unrendered', 'scripts_too_large',
+    'scripts_dir_conflict', 'unclassified',
+  ]
+  for (const code of allCodes) {
     assert.ok(body.includes(code), `CHANGELOG Unreleased 应登记原因码 ${code}`)
   }
   const arch = read('docs/20261114-takeover-architecture.md')
   for (const code of ['scripts_body_missing', 'scripts_cwd_unrendered', 'scripts_too_large']) {
     assert.ok(arch.includes(code), `架构文档应登记原因码 ${code}`)
   }
+})
+
+test('Issue #84 required_auth scope 分类单源：tools.mjs 复用 render.requiredScopeOf（不写第二份规则）', () => {
+  const renderSrc = read('src/render.mjs')
+  assert.match(renderSrc, /export function requiredScopeOf/, 'scope 分类必须由 render.mjs 导出（单源）')
+  const toolsSrc = read('src/tools.mjs')
+  assert.match(toolsSrc, /R\.requiredScopeOf\(/, 'tools.mjs 必须复用 render 的 scope 分类')
+  assert.doesNotMatch(toolsSrc, /可用凭据\/\.test/, 'tools.mjs 不得再写一份 scope 分类规则（优先级会漂移）')
 })
