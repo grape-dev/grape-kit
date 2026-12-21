@@ -8,12 +8,12 @@
 
 ### Added
 
-- **仓库同步的过滤 / 分页 / 截断标记（#83）**：`grape_sync_repos` 新增 `repo`（owner/repo 或名字片段）、`page`、`page_size`（默认 50、上限 200）入参，结果按仓库表格渲染（仓库 / can_host / 来源），不再用 8KB JSON 兜底静默截断。超过本页条目时显式输出「已截断：共 N 个，本页 M 条」并给出 `repo=` 过滤或 `page=` 取后续的可执行下一步；服务端只回同步数量而无明细时明说并指向 `grape_list_managed_repos` / `grape_list_repos_member`。
+- **仓库同步的过滤 / 分页 / 截断标记（#83）**：`grape_sync_repos` 新增 `repo`（owner/repo 或名字片段）、`page`、`page_size`（默认 50、上限 200）入参，结果按仓库表格渲染（仓库 / can_host / 来源），不再用 8KB JSON 兜底静默截断。超过本页条目时显式输出「已截断：共 N 个，本页 M 条」并给出 `repo=` 过滤或 `page=` 取后续的可执行下一步（`truncated` 仅在 `has_more` 为真时置位，末页不提示不存在的下一页；越界页且 total>0 时明说「本页无条目」并指回 `page=1`）；服务端只回同步数量而无明细时明说并指向 `grape_list_managed_repos` / `grape_list_repos_member`。
 
 ### Changed
 
 - **纳管/成员列表的缺失字段与角色口径（#83）**：`grape_list_managed_repos` 的场景/分支（以及可选角色）该端点未下发时显示「（接口未返回）」而非空白；`grape_list_managed_repos` / `grape_list_repos_member` / `grape_get_repo_dashboard` 的角色统一经 `normalizeRole` 归一到 Member / Maintainer / Admin（兼容大小写、`_`/`-`/空格变体与 `project_*` 前缀），空列表补下一步查看入口。
-- **`grape_apply_scene` 撞名预检（#83）**：创建副本前先读仓库场景，已有同名副本且节点链非同一模板时短路返回 409 语义错误，列出已有副本 `display_name` 并给「`grape_set_repo_scene` 复用副本 / 换 `display_name` 重试」两条建议，不发创建请求；服务端仍回 409 时同样回读补全建议。同模板（节点链一致或模板链字段相等）重复应用保持幂等复用。
+- **`grape_apply_scene` 撞名预检（#83）**：创建副本前先读仓库场景，已有同名副本且模板链字段/节点链判定为不同模板时不发创建请求，短路返回 409 语义错误（列表缺 `nodes` 时按市场/场景 id 取详情补齐节点链；两侧节点链都取不到时预检降级放行并在结果标注 `precheck_degraded`，交由服务端幂等/409 判定），列出已有副本 `display_name` 并给「`grape_set_repo_scene` 复用副本 / 换 `display_name` 重试」两条建议；服务端仍回 409 时同样回读补全建议。同模板（节点链一致或模板链字段相等）重复应用保持幂等复用。
 
 ## 0.5.4 (2026-12-21)
 
