@@ -7,7 +7,8 @@
  *     （缺省 `<GRAPE_HOME>/config.json`）里 `token` 字段，且必须是 tko_/tk_ 会话级身份；
  *   - 用户级（finish）：GRAPE_API_TOKEN，其次同一文件的 `token` 字段，且必须**不是**会话级。
  * `GRAPE_AUTH_FILE` 只作为文件路径（GRAPE_HOME 覆盖默认目录），token 取 JSON 的 token 字段，
- * 绝不把整段 JSON 当 Bearer；不按脚本目录相对路径硬读 token 文件。
+ * 绝不把整段 JSON 当 Bearer；文件必须是 `{token, base_url}` JSON——纯 token 文本本通道读不到
+ * （预检 doctor --takeover 对纯文本判 fail 并给改写指引）。不按脚本目录相对路径硬读 token 文件。
  */
 import { readFileSync, existsSync } from 'node:fs'
 import { homedir } from 'node:os'

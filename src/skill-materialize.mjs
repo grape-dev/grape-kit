@@ -88,7 +88,9 @@ const toReason = (e) => (e && e.message ? e.message : String(e))
  *      token_path_is_dir / unclassified。
  */
 export function failureReasonCode(e) {
-  if (e instanceof GitIgnoreError) return 'git_check_ignore_failed'
+  // R3：GitIgnoreError 常被调用方包成 MaterializeError，instanceof 在包装后失效——
+  // 沿 cause 链与本模块显式标记判定，包装不得把 git 排除类失败吞成 unclassified。
+  if (e instanceof GitIgnoreError || e?.gitIgnoreError === true || e?.cause instanceof GitIgnoreError) return 'git_check_ignore_failed'
   const code = String(e?.code || '')
   const msg = String(e?.message || e || '')
   if (code === 'ENOENT' && /git/i.test(msg)) return 'git_missing'
@@ -751,6 +753,9 @@ function ensureLocalOnlyIgnored(baseDir, rel, { strict = true } = {}) {
     const err = new MaterializeError(`无法确认 ${localRel} 已被 git 排除（${e.message}），拒绝落盘凭据`)
     // 保留排除门元数据（is_git / rule / exclude_path）：失败结果不得误报 is_git:false
     if (e.gitIgnore) err.gitIgnore = e.gitIgnore
+    // R3：保留 cause + 显式标记，使 failureReasonCode 在包装后仍能产出 git_check_ignore_failed
+    err.cause = e
+    err.gitIgnoreError = true
     throw err
   }
 }

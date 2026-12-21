@@ -991,9 +991,8 @@ function invalidReviewArg(message, hint) {
  */
 function requiredAuthOrThrow(e, endpoint) {
   if (e instanceof GrapeApiError && e.code === 'required_auth') {
-    const msg = String(e.message || '')
-    // Issue #84：显式凭据类，供 render 分列「现象 → 原因 → 修复步骤」（会话级 / 用户级 / 两者皆缺）
-    const scope = /可用凭据/.test(msg) ? 'any' : /会话级/.test(msg) ? 'session' : /用户级/.test(msg) ? 'user' : 'unknown'
+    // Issue #84：scope 分类单源在 render.requiredScopeOf（render 展示层复用同一函数，禁止在此再写一份）
+    const scope = R.requiredScopeOf(e.message)
     return { required_auth: { code: 'required_auth', endpoint, scope, message: e.message, hint: e.hint || '' } }
   }
   throw e
