@@ -114,20 +114,22 @@ test('T4 token-file：`{token, base_url}` JSON 取 token 字段（不回显明�
 
 test('T5 token-file：纯 token 文本兼容；无 token 文件 → warn（不误报 FAIL）', () => {
   const cwd = tmp()
+  const empty = tmp()
   try {
     const p = writeAuth(cwd, 'tko_plainTextToken999\n')
     const text = checkOf(runTakeoverDoctor({ cwd, env: { GRAPE_AUTH_FILE: p }, platform: 'linux', runGit: gitOk }), 'token-file')
     assert.equal(text.status, 'ok')
     assert.match(text.detail, /文本/)
 
-    const absent = checkOf(runTakeoverDoctor({ cwd, env: {}, platform: 'linux', runGit: gitOk }), 'token-file')
+    const absent = checkOf(runTakeoverDoctor({ cwd: empty, env: {}, platform: 'linux', runGit: gitOk }), 'token-file')
     assert.equal(absent.status, 'warn')
     assert.match(absent.repair, /GRAPE_AUTH_FILE|takeover_start/)
-  } finally { drop(cwd) }
+  } finally { drop(cwd); drop(empty) }
 })
 
 test('T6 session-credential：env tko_ 命中（掩码）/ 文件通道命中 / 缺失 fail / 用户级 token 判 fail', () => {
   const cwd = tmp()
+  const empty = tmp()
   try {
     const envHit = checkOf(runTakeoverDoctor({ cwd, env: { GRAPE_SESSION_TOKEN: 'tko_sessionToken123' }, platform: 'linux', runGit: gitOk }), 'session-credential')
     assert.equal(envHit.status, 'ok')
@@ -138,7 +140,7 @@ test('T6 session-credential：env tko_ 命中（掩码）/ 文件通道命中 / 
     assert.equal(fileHit.status, 'ok')
     assert.match(fileHit.detail, /文件|file|GRAPE_AUTH_FILE/)
 
-    const absent = checkOf(runTakeoverDoctor({ cwd, env: {}, platform: 'linux', runGit: gitOk }), 'session-credential')
+    const absent = checkOf(runTakeoverDoctor({ cwd: empty, env: {}, platform: 'linux', runGit: gitOk }), 'session-credential')
     assert.equal(absent.status, 'fail')
     assert.match(absent.repair, /takeover_start|GRAPE_SESSION_TOKEN/)
 
@@ -146,7 +148,7 @@ test('T6 session-credential：env tko_ 命中（掩码）/ 文件通道命中 / 
     const wrong = checkOf(runTakeoverDoctor({ cwd, env: { GRAPE_AUTH_FILE: p2, GRAPE_API_TOKEN: 'grape_userKey123456' }, platform: 'linux', runGit: gitOk }), 'session-credential')
     assert.equal(wrong.status, 'fail')
     assert.match(wrong.repair, /tko_/)
-  } finally { drop(cwd) }
+  } finally { drop(cwd); drop(empty) }
 })
 
 test('T7 runtime-env：node<20 fail；工作区不可写 fail（可注入探针）；win32 无 MSYS warn', () => {
@@ -186,8 +188,10 @@ test('T8 token-perm：POSIX 0644 fail（chmod 600）；0600 ok；win32 warn（ic
     assert.equal(win.status, 'warn')
     assert.match(win.repair, /icacls/)
 
-    const none = checkOf(runTakeoverDoctor({ cwd, env: {}, platform: 'linux', runGit: gitOk }), 'token-perm')
+    const empty = tmp()
+    const none = checkOf(runTakeoverDoctor({ cwd: empty, env: {}, platform: 'linux', runGit: gitOk }), 'token-perm')
     assert.equal(none.status, 'unknown')
+    drop(empty)
   } finally { drop(cwd) }
 })
 

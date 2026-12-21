@@ -1,0 +1,277 @@
+/**
+ * Issue #84 · 接管前自检（`doctor --takeover` / `grape_takeover_doctor`）。
+ *
+ * 定位：一次接管全过程的环境/凭据摩擦点前置检查，**只读、零网络、零写盘**；
+ * MCP 侧工具与安装器 CLI 复用同一份检查口径（同一 `runTakeoverDoctor`）。
+ *
+ * 六类检查（`TAKEOVER_CHECK_IDS`）：
+ *   git-on-path         MCP/CLI 进程 PATH 里 `git` 是否可用（ENOENT 归为可修复项）
+ *   credential-helper   git credential.helper / GCM 探测（Windows GCM 可能无回显挂起）
+ *   token-file          token 路径（GRAPE_AUTH_FILE vs 工作区默认）与 JSON `{token, base_url}` 解析
+ *   session-credential  MCP 会话凭据三态：命中 / 未命中 / 文件解析失败
+ *   runtime-env         node 版本、工作区可写性、win32 Git Bash/MSYS、git 工作区排除提示
+ *   token-perm          POSIX 0600 校验（win32 以 ACL 说明降级 warn，不误报 FAIL）
+ *
+ * 每项返回 `{ id, status: 'ok'|'warn'|'fail'|'unknown', detail, repair }`；`repair` 为空串表示无需动作，
+ * 否则必须是可直接复制执行的命令 / 明确步骤。检查失败 **不阻断接管**（调用方只告警并给替代路径）。
+ *
+ * 依赖全部可注入（`env` / `platform` / `cwd` / `runGit` / `writeProbe` / `nodeVersion` / `readFile`），
+ * 以便在 POSIX 实机上复跑 win32 口径与 git 缺失路径，不靠真实环境凑用例。
+ */
+import { spawnSync } from 'node:child_process'
+import { accessSync, constants, existsSync, readFileSync, statSync } from 'node:fs'
+import { join } from 'node:path'
+import { TAKEOVER_TOKEN_FILENAME } from './skill-materialize.mjs'
+
+export const TAKEOVER_CHECK_IDS = [
+  'git-on-path',
+  'credential-helper',
+  'token-file',
+  'session-credential',
+  'runtime-env',
+  'token-perm',
+]
+
+/** 会话级凭据前缀（与 src/api.mjs 同口径：tko_ 接管 / tk_ worker） */
+const SESSION_TOKEN_PREFIXES = ['tko_', 'tk_']
+const WIN_ABS_RE = /^[A-Za-z]:[\\/]/
+const GCM_HELPER_RE = /manager|gcm|manager-core|store/i
+
+const maskToken = (token) => {
+  const s = String(token ?? '')
+  if (!s) return ''
+  return s.length <= 6 ? '****' : `${s.slice(0, 2)}****${s.slice(-2)}`
+}
+
+const isSessionToken = (token) => SESSION_TOKEN_PREFIXES.some((p) => String(token ?? '').trim().startsWith(p))
+
+/**
+ * 接管 token 路径单一解析入口（Windows 路径统一）：
+ * `GRAPE_AUTH_FILE`（含 `{{CWD}}` 占位符）优先、原样保留（含盘符/MSYS 形态）；
+ * 缺省为 `<workspace>/TAKEOVER_TOKEN_FILENAME`，win32 形态工作区用反斜杠拼接。
+ * @returns {{path: string, source: 'env:GRAPE_AUTH_FILE'|'default', explicit: boolean}}
+ */
+export function resolveTakeoverTokenPath({ env = {}, workspace = '' } = {}) {
+  const dir = String(workspace || process.cwd()).trim().replace(/[\\/]+$/, '') || '.'
+  const raw = String(env.GRAPE_AUTH_FILE ?? '').trim()
+  if (raw) {
+    return { path: raw.replaceAll('{{CWD}}', dir), source: 'env:GRAPE_AUTH_FILE', explicit: true }
+  }
+  const winStyle = WIN_ABS_RE.test(dir) || dir.includes('\\')
+  return {
+    path: winStyle ? `${dir}\\${TAKEOVER_TOKEN_FILENAME}` : join(dir, TAKEOVER_TOKEN_FILENAME),
+    source: 'default',
+    explicit: false,
+  }
+}
+
+/**
+ * auth 文件解析（token 读取口径单源）：
+ * - `{token, base_url}` JSON → 只取 `token` 字段（**禁止把整段 JSON 当 Bearer**）；
+ * - 纯 token 文本 → 兼容（首行即 token）；
+ * - JSON 缺 token 字段 / JSON 解析失败 / 空文件 → `error` 非空，由调用方判 fail。
+ * 返回值**不含**明文以外的任何加工，调用方负责掩码后再渲染。
+ */
+export function parseAuthFileText(text) {
+  const raw = String(text ?? '').replace(/^\uFEFF/, '').trim()
+  if (!raw) return { token: '', baseUrl: '', form: 'empty', error: 'auth 文件为空' }
+  if (raw.startsWith('{')) {
+    try {
+      const obj = JSON.parse(raw)
+      const token = String(obj?.token ?? '').trim()
+      if (!token) {
+        return { token: '', baseUrl: '', form: 'json', error: 'auth 文件是 JSON 但缺 token 字段（禁止把整段 JSON 当 Bearer）' }
+      }
+      return { token, baseUrl: String(obj?.base_url ?? obj?.baseUrl ?? '').trim(), form: 'json', error: '' }
+    } catch {
+      return { token: '', baseUrl: '', form: 'json', error: 'auth 文件 JSON 解析失败（内容不回显）' }
+    }
+  }
+  const first = raw.split(/\r?\n/)[0].trim()
+  if (/^[A-Za-z0-9._~+/=-]+$/.test(first)) return { token: first, baseUrl: '', form: 'text', error: '' }
+  return { token: '', baseUrl: '', form: 'unknown', error: 'auth 文件既不是 JSON 也不是纯 token 文本' }
+}
+
+const defaultRunGit = (args, cwd) => {
+  const r = spawnSync('git', args, { cwd, encoding: 'utf8', timeout: 10_000 })
+  return { status: r.status, stdout: String(r.stdout ?? ''), stderr: String(r.stderr ?? ''), error: r.error?.code ? String(r.error.code) : '' }
+}
+
+const defaultWriteProbe = (dir) => {
+  accessSync(dir, constants.W_OK)
+}
+
+const pathInside = (root, target) => {
+  const norm = (p) => String(p).replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
+  const r = norm(root)
+  const t = norm(target)
+  return Boolean(r) && (t === r || t.startsWith(`${r}/`))
+}
+
+const check = (id, status, detail, repair = '') => ({ id, status, detail: String(detail ?? ''), repair: repair ? String(repair) : '' })
+
+/**
+ * 运行全部接管前检查（只读）。
+ * @param {{env?: object, platform?: string, cwd?: string, runGit?: Function, writeProbe?: Function,
+ *          nodeVersion?: string, readFile?: Function}} [options]
+ * @returns {{checks: Array<{id:string,status:string,detail:string,repair:string}>,
+ *            summary: {ok:number,warn:number,fail:number,unknown:number},
+ *            verdict: 'ok'|'warn'|'fail', workspace: string}}
+ */
+export function runTakeoverDoctor(options = {}) {
+  const opts = options || {}
+  const env = opts.env || process.env
+  const platform = String(opts.platform || process.platform)
+  const cwd = String(opts.cwd || process.cwd())
+  const runGit = typeof opts.runGit === 'function' ? opts.runGit : defaultRunGit
+  const writeProbe = typeof opts.writeProbe === 'function' ? opts.writeProbe : defaultWriteProbe
+  const nodeVersion = String(opts.nodeVersion || process.versions.node)
+  const readFile = typeof opts.readFile === 'function' ? opts.readFile : (p) => readFileSync(p, 'utf8')
+
+  const checks = []
+
+  /* 1. git-on-path */
+  let gitAvailable = false
+  let gitDetail = ''
+  try {
+    const r = runGit(['--version'], cwd)
+    gitAvailable = r && r.status === 0 && /git version/i.test(String(r.stdout || ''))
+    gitDetail = gitAvailable ? String(r.stdout).trim() : `git 不可用（${r?.error || `exit ${r?.status}`}${r?.stderr ? `：${String(r.stderr).trim().slice(0, 160)}` : ''}）`
+  } catch (e) {
+    gitDetail = `git 不可用（${e?.code || e?.message || e}）`
+  }
+  checks.push(gitAvailable
+    ? check('git-on-path', 'ok', gitDetail)
+    : check('git-on-path', 'fail', gitDetail,
+      '安装 git 并把其 bin 目录加入宿主进程的 PATH，重启宿主后重开接管；Windows 用 Git for Windows，Linux: sudo apt install git，macOS: brew install git'))
+
+  /* 2. credential-helper（git 不可用时 unknown，不瞎猜） */
+  if (!gitAvailable) {
+    checks.push(check('credential-helper', 'unknown', 'git 不可用，无法读取 credential.helper', '先修好 git-on-path 再复检'))
+  } else {
+    let helper = ''
+    let gitErr = ''
+    try {
+      const r = runGit(['config', '--get-all', 'credential.helper'], cwd)
+      if (r && r.status === 0) helper = String(r.stdout || '').trim()
+      else gitErr = `exit ${r?.status}`
+    } catch (e) {
+      gitErr = e?.code || e?.message || String(e)
+    }
+    if (gitErr && !helper) {
+      checks.push(check('credential-helper', 'unknown', `git config 读取失败（${gitErr}），无法判定 credential helper`, 'git 可用后重跑 doctor --takeover'))
+    } else if (helper && GCM_HELPER_RE.test(helper)) {
+      const win = platform === 'win32'
+      checks.push(check('credential-helper', 'warn',
+        `检测到 credential.helper=${helper}（${win ? 'Windows GCM 首次 push 可能无回显挂起' : '会接管系统凭据存储，接管脚本不依赖它'}）`,
+        `${win ? 'git config --local credential.helper ""' : 'git config --local credential.helper ""'}；再用 GIT_ASKPASS（grape_git_credential 换券后会写入 0700 askpass）完成 push`))
+    } else if (helper) {
+      checks.push(check('credential-helper', 'warn', `credential.helper=${helper}（接管脚本不依赖它；如 push 弹窗/挂起可先清空）`,
+        'git config --local credential.helper ""（仅本仓；不改全局配置）'))
+    } else {
+      checks.push(check('credential-helper', 'ok', '未配置 credential.helper（push 走 GIT_ASKPASS / 换券通道）'))
+    }
+  }
+
+  /* 3. token-file */
+  const tokenPath = resolveTakeoverTokenPath({ env, workspace: cwd })
+  let fileToken = ''
+  if (tokenPath.explicit && !pathInside(cwd, tokenPath.path)) {
+    checks.push(check('token-file', 'warn', `GRAPE_AUTH_FILE 指向工作区之外（${tokenPath.path}），本机可能不可读`,
+      `把 token 放到工作区：export GRAPE_AUTH_FILE=${join(cwd, TAKEOVER_TOKEN_FILENAME)}，或重新 grape_takeover_start 落盘`))
+  } else if (!existsSync(tokenPath.path)) {
+    checks.push(check('token-file', 'warn', `未找到 token 文件（${tokenPath.path}）`,
+      'export GRAPE_AUTH_FILE=<token 文件路径>（JSON {"token":"tko_…","base_url":"https://…"}）；或先 grape_takeover_start 落盘，再复检'))
+  } else {
+    try {
+      const parsed = parseAuthFileText(readFile(tokenPath.path))
+      if (parsed.error) {
+        checks.push(check('token-file', 'fail', `${tokenPath.path}：${parsed.error}`,
+          `用 grape_takeover_start 重新落盘 auth 文件，或手写 {"token":"tko_…","base_url":"https://…"}（只取 token 字段，不要填整段 JSON）`))
+      } else {
+        fileToken = parsed.token
+        checks.push(check('token-file', 'ok',
+          `${parsed.form === 'json' ? 'JSON 取 token 字段' : '纯 token 文本'}（${tokenPath.path}${parsed.baseUrl ? `；base_url=${parsed.baseUrl}` : ''}；明文不回显）`))
+      }
+    } catch (e) {
+      checks.push(check('token-file', 'fail', `${tokenPath.path} 读取失败（${e?.code || e?.message || e}）`,
+        '确认文件存在且当前用户可读；或重新 grape_takeover_start 落盘'))
+    }
+  }
+
+  /* 4. session-credential（三态：命中 / 未命中 / 文件解析失败） */
+  const direct = String(env.GRAPE_SESSION_TOKEN ?? '').trim()
+  if (direct && isSessionToken(direct)) {
+    checks.push(check('session-credential', 'ok', `命中（env:GRAPE_SESSION_TOKEN ${maskToken(direct)}；会话级 tko_/tk_）`))
+  } else if (direct) {
+    checks.push(check('session-credential', 'fail',
+      `env.GRAPE_SESSION_TOKEN 不是会话级凭据（${maskToken(direct)}），接管端点（progress/request-finish）会返回 required_auth`,
+      '用 grape_takeover_start 取得 tko_ 并 export GRAPE_SESSION_TOKEN=<tko_…>（或让 GRAPE_AUTH_FILE 指向落盘的 .grape-takeover-token）'))
+  } else if (fileToken) {
+    if (isSessionToken(fileToken)) {
+      checks.push(check('session-credential', 'ok', `命中（文件通道 GRAPE_AUTH_FILE=${tokenPath.path}；${maskToken(fileToken)}）`))
+    } else {
+      checks.push(check('session-credential', 'fail',
+        `文件通道 GRAPE_AUTH_FILE=${tokenPath.path} 里是用户级凭据（${maskToken(fileToken)}），接管端点会返回 required_auth`,
+        '会话级端点要 tko_：用 grape_takeover_start 取得接管凭据后重写 GRAPE_AUTH_FILE（用户级 grape_ 只用于 finish/abort）'))
+    }
+  } else if (existsSync(tokenPath.path)) {
+    checks.push(check('session-credential', 'fail',
+      `未命中：GRAPE_SESSION_TOKEN 未设置，且 ${tokenPath.path} 解析不出会话凭据`,
+      '用 grape_takeover_start 重开接管取 tko_，再 export GRAPE_SESSION_TOKEN 或 GRAPE_AUTH_FILE 指向落盘文件'))
+  } else {
+    checks.push(check('session-credential', 'fail',
+      '未命中：env.GRAPE_SESSION_TOKEN 未设置，且无接管 token 文件',
+      '用 grape_takeover_start 取得 tko_（会落盘 .grape-takeover-token 并回填 GRAPE_AUTH_FILE），或 export GRAPE_SESSION_TOKEN=<tko_…>'))
+  }
+
+  /* 5. runtime-env */
+  const major = Number(String(nodeVersion).split('.')[0])
+  let writable = true
+  let writeError = ''
+  try {
+    if (existsSync(cwd)) writeProbe(cwd)
+  } catch (e) {
+    writable = false
+    writeError = e?.code || e?.message || String(e)
+  }
+  const isGitDir = existsSync(join(cwd, '.git'))
+  const msys = platform === 'win32' && (String(env.MSYSTEM || '').trim() || /[\\/]Git[\\/]/i.test(String(env.PATH || env.Path || '')))
+  if (!Number.isFinite(major) || major < 20) {
+    checks.push(check('runtime-env', 'fail', `node ${nodeVersion} < 20（接管脚本与 MCP server 要求 Node >= 20）`,
+      '升级 Node 到 20+（nvm install 20 && nvm use 20），重启宿主后重开接管'))
+  } else if (!writable) {
+    checks.push(check('runtime-env', 'fail', `工作区不可写（${cwd}：${writeError}）`,
+      `换一个当前用户可写的工作区并传 workspace=<可写路径> 给 grape_takeover_start；或修正目录权限`))
+  } else if (platform === 'win32' && !msys) {
+    checks.push(check('runtime-env', 'warn', `win32 未检出 Git Bash/MSYS 环境（MSYSTEM 为空，node ${nodeVersion}）`,
+      '在 Git Bash（安装 Git for Windows）或 WSL 中执行接管脚本；PowerShell 下 .sh 脚本无法直接运行'))
+  } else if (isGitDir) {
+    checks.push(check('runtime-env', 'warn', `node ${nodeVersion} · ${platform} · 工作区位于 git 仓库（凭据/脚本需排除，takeover_start 会写 .git/info/exclude）`,
+      '若 git 排除无法确认（已跟踪凭据路径会 fail-closed），改用非 git 安全目录并传 workspace=<路径>'))
+  } else {
+    checks.push(check('runtime-env', 'ok', `node ${nodeVersion} · ${platform} · 工作区可写（${cwd}）`))
+  }
+
+  /* 6. token-perm */
+  if (!existsSync(tokenPath.path)) {
+    checks.push(check('token-perm', 'unknown', 'token 文件尚未落盘，接管后再检', '接管后重跑 doctor --takeover，确认权限为 0600'))
+  } else if (platform === 'win32') {
+    checks.push(check('token-perm', 'warn', 'win32 无 POSIX 权限位，0600 校验不适用（以 ACL 说明替代）',
+      `icacls "${tokenPath.path}" /inheritance:r /grant:r "%USERNAME%:F"（仅当前用户可读写）`))
+  } else {
+    try {
+      const mode = statSync(tokenPath.path).mode & 0o777
+      if (mode === 0o600) checks.push(check('token-perm', 'ok', '0600（仅属主可读写）'))
+      else checks.push(check('token-perm', 'fail', `权限 ${mode.toString(8).padStart(4, '0')}（应为 0600）`,
+        `chmod 600 "${tokenPath.path}"`))
+    } catch (e) {
+      checks.push(check('token-perm', 'unknown', `无法读取权限位（${e?.code || e?.message || e}）`, '确认文件存在且可 stat 后重跑'))
+    }
+  }
+
+  const summary = { ok: 0, warn: 0, fail: 0, unknown: 0 }
+  for (const c of checks) summary[c.status] += 1
+  const verdict = summary.fail ? 'fail' : summary.warn ? 'warn' : 'ok'
+  return { checks, summary, verdict, workspace: cwd }
+}
