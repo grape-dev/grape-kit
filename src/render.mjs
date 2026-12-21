@@ -461,7 +461,8 @@ const scrubZeroDeliveryText = (v) => String(v ?? '').replace(DELIVERY_ZERO_RE, '
 /**
  * 从任务/事件 json 读取交付态：优先结构化 delivery / delivery_state；
  * 历史事件仅有 failure_info.error_code=CODING_DELIVERY_UNVERIFIED 时按「文本是否提及 PR」兜底推断
- * （提 PR → unverified，否则 → missing），兼容旧归档事件且不再把可疑事件直接当零交付。
+ * （提 PR → unverified + clue；未提也兜底 unverified，不做实际交叉核验不判 missing），
+ * 兼容旧归档事件且不再把可疑事件直接判零交付。
  */
 export function inferDelivery(data) {
   if (!data || typeof data !== 'object') return null

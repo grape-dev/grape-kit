@@ -1741,6 +1741,9 @@ export async function verifyCodingDelivery(json, options = {}) {
   let issueError = false
   let inconclusive = null
   for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+    // 错误状态按轮重置：以末轮结果定论，避免前轮瞬断污染次轮成功空结果（落不到 missing）
+    listError = ''
+    issueError = false
     const [pullsRes, issueRes] = await Promise.allSettled([
       apiModule.listPulls(owner, repo, { state: 'all' }),
       typeof apiModule.issueDetail === 'function' ? apiModule.issueDetail(owner, repo, issueNumber) : Promise.resolve(null),
