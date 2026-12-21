@@ -6,6 +6,12 @@
 
 ## Unreleased
 
+### Added
+
+- **接管前自检 `grape_takeover_doctor` / `doctor --takeover`（#84，工具面 54→55）**：新增共享只读检查模块 `src/takeover-doctor.mjs`，MCP 只读工具与安装器 `doctor --takeover` 同一口径检查六类接管摩擦点——`git-on-path`（MCP 进程 PATH 的 git，`spawnSync git ENOENT` 归为可修复项）· `credential-helper`（GCM/credential.helper 探测，Windows GCM 无回显挂起前置告警）· `token-file`（`GRAPE_AUTH_FILE` 优先、缺省 `<workspace>/.grape-takeover-token`；`{token, base_url}` JSON 只取 `token` 字段，纯 token 文本兼容）· `session-credential`（`GRAPE_SESSION_TOKEN` / 文件通道三态）· `runtime-env`（node ≥ 20 / 工作区可写 / win32 Git Bash-MSYS / git 工作区提示）· `token-perm`（POSIX 0600；win32 以 `icacls` 说明降级 warn，不误报 FAIL）。每项返回 `ok|warn|fail|unknown` + 可复制修复命令；预检失败只并入 `grape_takeover_start` 回执摘要并给替代路径，**不阻断接管**；`doctor --takeover` 存在 fail 时退出码 1，其余 0。只读、零网络、零写盘。
+- **失败原因翻译（#84）**：`materializeTakeoverToken` / `materializeTakeoverScripts` 失败新增稳定 `reason_code`（`git_missing` / `git_check_ignore_failed` / `path_not_writable` / `token_path_symlink` / `script_*` 等），render 映射为可执行的修复命令；fail-closed 判定与文案不变。`renderRequiredAuth` 固定输出「现象 → 原因 → 修复步骤」，区分「会话级 tko_ 缺失」与「用户级 grape_ 身份不满足」。
+- **Windows token 路径统一（#84）**：`resolveTakeoverTokenPath` 单源解析（`GRAPE_AUTH_FILE` 含 `{{CWD}}` 占位符、缺省工作区 `.grape-takeover-token`，`C:\`/MSYS `/c/` 形态均不误拼）；token 读取固定 JSON 解析取 `token` 字段（禁止把整段 JSON 当 Bearer）；win32 `chmod` 失败降级为 `icacls` 说明（`perm_note`），不改变落盘结论。README 双语 / `CONTRIBUTING` / 贡献模板 / 插件清单 / 架构文档工具面同步 55。
+
 ## 0.5.4 (2026-12-21)
 
 > **stable 发版（latest）**：dev 52 非合并提交批次直发 stable（无 next 通道先行）。版本号 **0.5.4（patch）为用户明裁**：评估建议 0.6.0（因本批含 3 处行为面变化），用户裁定取 patch 号——版本号与行为变化并存，以此口径为准。载荷：3 条安全加固（**#71 知识条目正文注入防线 / #70 接管 Prompt 围栏化 / #67 已跟踪凭据路径 fail-closed**）+功能新增（#61 doctor CHANGELOG 版本节检查、#63 帮助末行文档链接、#68 takeover_abort 决策门、#72 ESLint correctness 门禁、存量清理 7 处）+收敛修复（#54 pipeline 口径、#67 排除门/符号链接）。**3 处行为变化如实标注**：① review 通道 405→403 归一（`E_REVIEW_CHANNEL`，#54）；② 已跟踪凭据路径写入 fail-closed 拒绝（#67，防 `git add -A` 假安全）；③ `<子命令> --help` 按帮助查询处理、不再执行（#63）。无 API / 工具 / schema 级破坏。0.5.3 保持历史。

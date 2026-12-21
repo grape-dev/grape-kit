@@ -25,11 +25,11 @@
 
 ```
 agent 宿主（MCP stdio：opencode / CodeArts / WorkBuddy / dsh…；其他 MCP 能力宿主可手动接线）
-  → grape-kit（54 工具 · 原生 HTTP 直连 · Markdown 渲染 · initialize instructions 自举）
+  → grape-kit（55 工具 · 原生 HTTP 直连 · Markdown 渲染 · initialize instructions 自举）
     → grape 服务端（流水线 / events / takeover 会话 API；CLI 仅 401 回退用）
 ```
 
-## 能力总览（54 工具）
+## 能力总览（55 工具）
 
 - **流水线遥控**：触发（唯一 A2A 入口）· 等待任务 · 任务状态 · 取消/恢复（带决策门）
 - **需求与事件**：列表/详情/事件流/我的需求 · 建单 · 结构化交回模板
@@ -40,6 +40,7 @@ agent 宿主（MCP stdio：opencode / CodeArts / WorkBuddy / dsh…；其他 MCP
   - **按端点分流凭据**（Issue #53）：`progress` / `request-finish` 用 tko_（`GRAPE_SESSION_TOKEN`，或 `GRAPE_AUTH_FILE` 指向的落盘 token），`status` / `abort` / `finish` 用用户级 `grape_`。身份错配不静默回退到另一身份，统一输出 `required_auth`（该端点需要哪类凭据 + 下一步）。服务端两个状态码**分属不同出口**：**403 → `required_auth`**（身份/能力边界，不重试、不换 token）；**401 → `token_expired`**（该身份凭据本身无效或过期——`tko_` 过期重开接管/续期，用户级凭据过期重置 API Key，两段互斥指引不拼在一起）。
   - 平台要求 weekly-11+；旧平台自动回退只读上下文。完整时序：[docs/20261114-takeover-architecture.md](docs/20261114-takeover-architecture.md)
   - **本地接管 workspace 覆盖**（Issue #37）：`grape_takeover_start` 支持可选 `workspace`（本机绝对路径）。解析优先级 `workspace` > `bundle.workspace.cwd_hint` > `process.cwd()`；技能物化目录、脚本 `{{CWD}}`、`GRAPE_AUTH_FILE` 均按本地路径解析，返回体带 `workspace_effective`；与云端 `cwd_hint` 不一致时渲染显式说明「云端路径在本机不存在」，不静默替换。`GRAPE_AUTH_FILE` 仅在含 `{{CWD}}` 或位于 `cwd_hint` 根内时才改写（平台默认 `<hint>/.grape-takeover-token` 属于后者）；自定义绝对路径与相对路径一律不改写，只提示核对/自行 source。`grape_git_credential` 复用同一会话根解析：`cwd_hint` 在本机存在时即越界边界（界外路径拒绝），本机不存在时显式 workspace 即会话根，并在返回体 `session_boundary` / `session_root_note` 明确披露「无云端越界边界」。
+- **接管前自检**（Issue #84）：`grape_takeover_doctor`（MCP，只读零网络）与安装器 `doctor --takeover` 共用同一检查模块——git 是否在 MCP 进程 PATH、`credential.helper`/GCM、token 文件路径与 `{token, base_url}` 解析（只取 `token` 字段，禁止把整段 JSON 当 Bearer）、会话凭据（`tko_`）三态、运行环境（node >= 20 / 工作区可写 / Windows Git Bash-MSYS）、token 权限 0600（win32 降级为 `icacls` 说明，不误报 FAIL）。每项给出 `ok` / `warn` / `fail` / `unknown` 与可复制修复命令；预检失败只告警、不阻断接管。`grape_takeover_start` 回执并入预检摘要，物化失败带稳定原因码（`git_missing`、`git_check_ignore_failed`、`path_not_writable` 等）并翻译为可执行修复步骤；`required_auth` 固定输出「现象 → 原因 → 修复步骤」，区分会话凭据缺失与用户级身份不满足。
 - **只读审查**（Issue #53）：`grape_list_pulls` / `grape_get_pull` / `grape_get_pull_files`（PR 列表 / 详情 / diff 文件清单，scope=session tk_/tko_）· `grape_get_issue_review_result`（QA 审核结论：verdict/reason/evidence + 最近审核事件 + review_point）。全部只 GET，不新建 PR、不评审、不合并；身份不符渲染 `required_auth`。
 - **场景与仓库**：场景列表（市场 / 仓库副本）· 应用场景（建仓库副本，可选设默认）· 设仓库默认场景（决定新建需求走哪条流水线）· 托管仓库 · 同步仓库 · 项目模板 · 项目信息
 - **搜索、知识与技能**：全局搜索（all/event/repo/agent）· 技能 ×6（列表/搜索/详情 + **上传/升级/跨 scope 复制**：本地预检、自动打 ZIP 带顶层目录、服务端 errors 全量透出）· 知识 ×2 · 仪表盘
@@ -184,7 +185,7 @@ npx -y @grape-dev/grape-kit install --target dsh          # 升级后重新装�
 npx -y @grape-dev/grape-kit uninstall --target dsh        # 只删托管块 + skill 副本
 ```
 
-> dsh 走 **MCP 最小路径**（54 工具）*零改动复用）；完整形态的原生 Cordis 插件由 [grape-dsh](https://gitcode.com/grape-dev/grape-dsh) 承载，二者并存。
+> dsh 走 **MCP 最小路径**（55 工具）*零改动复用）；完整形态的原生 Cordis 插件由 [grape-dsh](https://gitcode.com/grape-dev/grape-dsh) 承载，二者并存。
 
 ### Codex CLI
 
@@ -244,7 +245,7 @@ npx -y @grape-dev/grape-kit uninstall --target trae
 openclaw plugins install clawhub:grape-kit@latest
 ```
 
-`clawhub:` 为来源前缀（与 devkit 上架同款）。装后用插件 MCP 工具列表验证（54 工具）*。市场页：https://clawhub.ai/grape-dev/plugins/grape-kit
+`clawhub:` 为来源前缀（与 devkit 上架同款）。装后用插件 MCP 工具列表验证（55 工具）*。市场页：https://clawhub.ai/grape-dev/plugins/grape-kit
 
 也可不经市场，直接用文件注册（与其它宿主同一套四件套）：
 

@@ -36,8 +36,8 @@ const writeToken = (dir, token = 'tko_cliToken123456') => {
   return p
 }
 
-const runCli = (args, env) => spawnSync(process.execPath, [join(ROOT, 'grape-kit.mjs'), ...args], {
-  encoding: 'utf8', timeout: 60_000, env,
+const runCli = (args, env, cwd = ROOT) => spawnSync(process.execPath, [join(ROOT, 'grape-kit.mjs'), ...args], {
+  encoding: 'utf8', timeout: 60_000, env, cwd,
 })
 
 /* ── 工具面 ─────────────────────────────────────────────── */
@@ -127,10 +127,10 @@ test('D4 doctor --takeover：会话凭据 + JSON auth 文件齐备 → [ok] 且�
     const r = runCli(['doctor', '--takeover'], cleanEnv({
       HOME: home, GRAPE_HOME: home, GRAPE_KIT_PLATFORM: 'linux',
       GRAPE_SESSION_TOKEN: 'tko_cliToken123456', GRAPE_AUTH_FILE: p,
-    }))
+    }), ws)
     assert.equal(r.status, 0, `全绿应 exit 0（stdout: ${r.stdout}；stderr: ${r.stderr}）`)
-    assert.match(r.stdout, /session-credential.*\[ok\]/)
-    assert.match(r.stdout, /token-file.*\[ok\]/)
+    assert.match(r.stdout, /\[ok\] session-credential/)
+    assert.match(r.stdout, /\[ok\] token-file/)
   } finally { drop(home); drop(ws) }
 })
 
@@ -143,7 +143,7 @@ test('D5 doctor --takeover：auth 文件不是合法 JSON auth → 退出码 1�
     const r = runCli(['doctor', '--takeover'], cleanEnv({
       HOME: home, GRAPE_HOME: home, GRAPE_KIT_PLATFORM: 'linux',
       GRAPE_SESSION_TOKEN: 'tko_cliToken123456', GRAPE_AUTH_FILE: p,
-    }))
+    }), ws)
     assert.equal(r.status, 1)
     assert.match(r.stdout, /token-file/)
     assert.match(r.stdout, /JSON|token/)
@@ -156,6 +156,6 @@ test('D6 帮助面列出 --takeover（帮助查询不执行检查）', () => {
     const r = runCli(['doctor', '--help'], cleanEnv({ HOME: home, GRAPE_HOME: home }))
     assert.equal(r.status, 0)
     assert.match(r.stdout, /--takeover/)
-    assert.doesNotMatch(r.stdout, /接管前自检/, '--help 只打印帮助，不跑检查')
+    assert.doesNotMatch(r.stdout, /工作区:|session-credential/, '--help 只打印帮助，不跑检查')
   } finally { drop(home) }
 })
