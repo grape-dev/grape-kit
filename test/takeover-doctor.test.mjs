@@ -7,11 +7,12 @@
  *   - `src/render.mjs` 的 `renderTakeoverDoctor` / `renderRequiredAuth`（回执翻译）/ `materializeRepair`；
  *   - `src/skill-materialize.mjs` 的失败原因码 `failureReasonCode` 与 `reason_code` 字段。
  *
- * 覆盖：六类检查各自 pass/warn/fail/unknown 三态、只读无副作用、修复命令可复制、
- *      required_auth 现象→原因→修复翻译、Windows（C:\ / MSYS）token 路径解析、理由码映射。
+ * 覆盖：六类检查各自 ok/warn/fail/unknown 四态、只读无副作用、修复命令可复制、
+ *      required_auth 现象→原因→修复翻译、Windows（C:\\ / MSYS）token 路径解析、理由码映射。
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import {
   chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync,
 } from 'node:fs'
@@ -24,6 +25,7 @@ import {
 import { materializeRepair, renderRequiredAuth, renderTakeoverDoctor } from '../src/render.mjs'
 import { failureReasonCode, materializeTakeoverScripts, materializeTakeoverToken } from '../src/skill-materialize.mjs'
 import { GitIgnoreError } from '../src/git-ignore.mjs'
+import { resolveSessionCredentials } from '../src/api.mjs'
 
 const tmp = () => mkdtempSync(join(tmpdir(), 'grape-tdo-'))
 const drop = (p) => rmSync(p, { recursive: true, force: true })
@@ -47,9 +49,9 @@ const writeAuth = (dir, payload, mode = 0o600) => {
   return p
 }
 
-/* ── 六类检查：结构 + 三态 ─────────────────────────────── */
+/* ── 六类检查：结构 + 四态 ─────────────────────────────── */
 
-test('T1 六类检查齐备，每项返回 {id,status,detail,repair}，三态后汇总 verdict', () => {
+test('T1 六类检查齐备，每项返回 {id,status,detail,repair}，四态后汇总 verdict', () => {
   const cwd = tmp()
   try {
     writeAuth(cwd, JSON.stringify({ token: 'tko_abc123456789', base_url: 'https://www.grapedev.cn' }))
@@ -133,14 +135,15 @@ test('T4b token-file：GRAPE_AUTH_FILE 越界 → warn 但仍解析，session-cr
   } finally { drop(cwd); drop(outside) }
 })
 
-test('T5 token-file：纯 token 文本兼容；无 token 文件 → warn（不误报 FAIL）', () => {
+test('T5 token-file：纯 token 文本运行时不支持 → fail（给 JSON 改写指引）；无 token 文件 → warn（不误报 FAIL）', () => {
   const cwd = tmp()
   const empty = tmp()
   try {
     const p = writeAuth(cwd, 'tko_plainTextToken999\n')
     const text = checkOf(runTakeoverDoctor({ cwd, env: { GRAPE_AUTH_FILE: p }, platform: 'linux', runGit: gitOk }), 'token-file')
-    assert.equal(text.status, 'ok')
-    assert.match(text.detail, /文本/)
+    assert.equal(text.status, 'fail', '运行时文件通道只读 JSON，纯文本不得判 ok（假可用）')
+    assert.match(text.repair, /JSON|token/)
+    assert.doesNotMatch(text.detail, /运行时仍读取/, '不得宣称运行时会读取纯文本')
 
     const absent = checkOf(runTakeoverDoctor({ cwd: empty, env: {}, platform: 'linux', runGit: gitOk }), 'token-file')
     assert.equal(absent.status, 'warn')
@@ -279,8 +282,9 @@ test('T11 parseAuthFileText：BOM 剥离 / JSON 取 token+base_url / JSON 缺 to
   assert.match(noToken.error, /token/)
 
   const text = parseAuthFileText('tko_textToken\n')
-  assert.equal(text.token, 'tko_textToken')
   assert.equal(text.form, 'text')
+  assert.equal(text.token, '', '纯 token 文本运行时不支持，不得给出可用 token')
+  assert.match(text.error, /JSON/)
 
   assert.equal(parseAuthFileText('').token, '')
   assert.ok(parseAuthFileText('').error)
@@ -410,10 +414,102 @@ test('T17 接管脚本 _lib 从 GRAPE_AUTH_FILE 解析 token（会话/用户级�
     process.env.GRAPE_SESSION_TOKEN = 'tko_envWins123456'
     assert.equal(resolveCreds().token, 'tko_envWins123456')
     assert.equal(resolveCreds().source, 'env:GRAPE_SESSION_TOKEN')
+
+    // R4 一致性：纯 token 文本文件脚本侧同样读不到（不把整行文本当 Bearer）
+    delete process.env.GRAPE_SESSION_TOKEN
+    writeFileSync(auth, 'tko_plainScriptToken99\n')
+    assert.equal(resolveCreds().token, '', '纯 token 文本脚本侧不支持，不得当会话凭据')
+    assert.equal(resolveUserToken().token, '', '纯 token 文本不得当用户级凭据')
   } finally {
     for (const [k, v] of Object.entries({ GRAPE_SESSION_TOKEN: saved.session, GRAPE_API_TOKEN: saved.api, GRAPE_AUTH_FILE: saved.auth, GRAPE_HOME: saved.home, GRAPE_BASE_URL: saved.base })) {
       if (v === undefined) delete process.env[k]; else process.env[k] = v
     }
     drop(dir)
   }
+})
+
+/* QA 第 2 轮 R1（Required·Spec）：判据分支顺序——env 有值但错类时，运行时仍可经
+ * GRAPE_AUTH_FILE 命中文件通道；预检先判 direct 会把可用环境短路成假 FAIL。 */
+test('T18 session-credential 判据顺序：env 用户级 + GRAPE_AUTH_FILE 有 tko_ → 运行时命中文件通道，预检 ok', () => {
+  const cwd = tmp()
+  try {
+    const p = writeAuth(cwd, JSON.stringify({ token: 'tko_fileChannelToken1', base_url: 'https://x' }))
+    const env = { GRAPE_SESSION_TOKEN: 'grape_userLevelKey1', GRAPE_AUTH_FILE: p }
+    // 运行时同口径交叉验证：文件通道命中会话级凭据
+    const runtime = resolveSessionCredentials(env)
+    assert.equal(runtime.token, 'tko_fileChannelToken1', '运行时必须命中文件通道')
+    assert.match(runtime.source, /^file:/)
+
+    const res = runTakeoverDoctor({ cwd, env, platform: 'linux', runGit: gitOk })
+    const sc = checkOf(res, 'session-credential')
+    assert.equal(sc.status, 'ok', `运行时可用，预检不得假 FAIL（实际 ${sc.status}: ${sc.detail}）`)
+    assert.match(sc.detail, /文件|file|GRAPE_AUTH_FILE/)
+    assert.ok(!sc.detail.includes('tko_fileChannelToken1'), '必须掩码')
+    assert.notEqual(res.verdict, 'fail')
+
+    // 对照：env 错类且文件通道无会话级凭据 → 仍然 fail（不因修顺序而漏判）
+    const userFile = writeAuth(cwd, JSON.stringify({ token: 'grape_onlyUserKey1' }))
+    const bad = runTakeoverDoctor({ cwd, env: { GRAPE_SESSION_TOKEN: 'grape_userLevelKey1', GRAPE_AUTH_FILE: userFile }, platform: 'linux', runGit: gitOk })
+    assert.equal(checkOf(bad, 'session-credential').status, 'fail')
+  } finally { drop(cwd) }
+})
+
+/* QA 第 2 轮 R2（Required·Spec）：默认 git 探针不得拿可能不存在的 workspace 当 cwd——
+ * ghost cwd 会让 spawnSync 先报 ENOENT，把「本机 git 可用」误判成 git 缺失。 */
+test('T19 默认 git 探针：ghost 工作区实跑仍判 git-on-path ok，并标注工作区不存在（区分 cwd 缺失与 git 缺失）', () => {
+  const cwd = tmp()
+  try {
+    const ghost = join(cwd, 'no-such-workspace')
+    const res = runTakeoverDoctor({ cwd: ghost, env: { GRAPE_SESSION_TOKEN: 'tko_ghostProbe12345' }, platform: 'linux' })
+    const git = checkOf(res, 'git-on-path')
+    assert.equal(git.status, 'ok', `本机 git 可用，不得因 ghost cwd 判缺失（实际 ${git.detail}）`)
+    assert.match(git.detail, /git version/i)
+    assert.match(git.detail, /不存在/, '必须显式说明工作区不存在，与「git 缺失」区分')
+    assert.equal(checkOf(res, 'runtime-env').status, 'unknown')
+  } finally { drop(cwd) }
+})
+
+/* QA 第 2 轮 R3（Required·Spec）：已跟踪凭据路径的 reason_code 必须沿真实物化调用链产出
+ * git_check_ignore_failed——异常包装后 instanceof 会失效，包装必须保留 cause/标记。 */
+test('T20 已跟踪 .grape-takeover-token 物化：真实调用链产出 git_check_ignore_failed（包装不吞码）', async () => {
+  const cwd = tmp()
+  try {
+    const git = (...args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
+    git('init', '-q')
+    git('config', 'user.email', 'qa@example.com')
+    git('config', 'user.name', 'QA')
+    writeFileSync(join(cwd, '.grape-takeover-token'), 'seed-tracked-file\n')
+    git('add', '-f', '.grape-takeover-token')
+    git('commit', '-qm', 'track token file')
+
+    const r = await materializeTakeoverToken('tko_trackedPath12345', cwd)
+    assert.equal(r.status, 'failed', '已跟踪路径必须 fail-closed')
+    assert.equal(r.reason_code, 'git_check_ignore_failed', `原因码须为 git_check_ignore_failed（实际 ${r.reason_code}）`)
+    assert.match(r.reason, /git rm --cached/)
+    assert.match(materializeRepair(r.reason_code), /git rm --cached/)
+  } finally { drop(cwd) }
+})
+
+/* QA 第 2 轮 R4（Required·Spec）：兼容口径必须两侧一致——运行时不支持纯 token 文本，
+ * 预检不得单独宣称「运行时仍读取」并给空操作修复。 */
+test('T21 纯 token 文本两侧一致：运行时/脚本读不到 → 预检 token-file 与 session-credential 均 fail', () => {
+  const cwd = tmp()
+  const outside = tmp()
+  try {
+    const p = join(outside, 'auth.txt')
+    writeFileSync(p, 'tko_plainTextToken999\n', { mode: 0o600 })
+    try { chmodSync(p, 0o600) } catch { /* win32 */ }
+    const env = { GRAPE_AUTH_FILE: p }
+
+    // 运行时参考口径：文件通道拿不到 token
+    assert.equal(resolveSessionCredentials(env).token, '', '运行时文件通道只读 JSON')
+
+    const res = runTakeoverDoctor({ cwd, env, platform: 'linux', runGit: gitOk })
+    const tf = checkOf(res, 'token-file')
+    assert.equal(tf.status, 'fail', '运行时不支持的形态预检必须 fail，不得给假可用结论')
+    assert.doesNotMatch(tf.detail, /运行时仍读取/, '不得单独宣称运行时会读取纯文本')
+    assert.match(tf.repair, /JSON|token/)
+    assert.equal(checkOf(res, 'session-credential').status, 'fail')
+    assert.equal(res.verdict, 'fail')
+  } finally { drop(cwd); drop(outside) }
 })
