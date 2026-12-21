@@ -1466,6 +1466,69 @@ const CREATE_ISSUE_NEXT_STEPS = [
   '③ WebUI 手工补正文：在 Grape WebUI 打开该 Issue 补全正文并复核',
 ]
 
+/* ── Issue #83：仓库列表的条目提取 / 过滤 / 截断与撞名预检 helper ───────── */
+
+const FIELD_NOT_RETURNED = '（接口未返回）'
+
+/** sync/managed 端点可能回裸数组或 {repos|items|list|data} 包装；统一取条目数组，取不到返回 null（≠ 空数组） */
+export function repoRowsOf(data) {
+  return R.asArray(data) || (data && typeof data === 'object' ? R.asArray(data.data) : null)
+}
+
+function repoSearchText(row) {
+  if (!row || typeof row !== 'object') return String(row ?? '')
+  return [row.repo_key, row.full_name, row.name, row.path_with_namespace, row.can_host, row.host]
+    .filter((v) => v !== undefined && v !== null && v !== '')
+    .join(' ')
+    .toLowerCase()
+}
+
+function repoKeyOf(row) {
+  return row?.repo_key ?? row?.full_name ?? row?.name ?? row?.path_with_namespace ?? ''
+}
+
+function repoCanHostOf(row) {
+  return row?.can_host ?? row?.host ?? ''
+}
+
+function sceneNodeChain(scene) {
+  const nodes = Array.isArray(scene?.nodes)
+    ? scene.nodes
+    : Array.isArray(scene?.node_chain)
+      ? scene.node_chain
+      : []
+  return nodes
+    .map((n) => (typeof n === 'string' ? n : String(n?.tag ?? n?.id ?? n?.name ?? '')))
+    .filter(Boolean)
+}
+
+const SCENE_TEMPLATE_LINKS = ['market_id', 'market_scene_id', 'template_id', 'source_scene_id', 'base_scene_id']
+
+/** 已有副本是否来自同一市场模板（链字段直连，或节点链一致；市场未给链时交由服务端幂等判定） */
+function sameSceneTemplate(row, market) {
+  for (const key of SCENE_TEMPLATE_LINKS) {
+    if (row?.[key] !== undefined && row?.[key] !== null && String(row[key]) === String(market.id)) return true
+  }
+  const marketChain = sceneNodeChain(market)
+  const rowChain = sceneNodeChain(row)
+  if (!marketChain.length) return true
+  if (!rowChain.length) return false
+  return marketChain.join('>') === rowChain.join('>')
+}
+
+function sceneCopyLabel(row) {
+  const id = row?.id ?? row?.scene_id ?? ''
+  const name = row?.display_name ?? row?.name ?? ''
+  return id && name ? `\`${id}\`（${name}）` : (id || name || '未知副本')
+}
+
+function sceneConflictHint(owner, repo, copies) {
+  const first = copies?.[0] ?? {}
+  const firstId = first.id ?? first.scene_id ?? ''
+  return `可复用已有副本：\`grape_set_repo_scene(owner="${owner}", repo="${repo}", scene_id="${firstId}")\`（需用户确认）；`
+    + '或换名重试：`grape_apply_scene(..., display_name="<新名字>")`。'
+}
+
 export const TOOLS = [
   {
     name: 'grape_trigger_pipeline',
@@ -1742,6 +1805,7 @@ export const TOOLS = [
       '② 回读 GET /api/scenes?repo=owner/repo 确认副本真的存在（不信回执）；' +
       '③ set_default=true 时再调 PUT /api/repos/{owner}/{repo}/default-scene —— 只有这一步决定「新建 issue 默认走哪条流水线」。' +
       '入参 scene 只认市场数字 id 或场景名（先用 grape_list_scenes 不传 owner/repo 获取）；custom- 开头的副本 id 不属于应用入参。' +
+      '撞名预检：创建前先读仓库场景，已有同名副本（节点链不同）时不发创建请求，直接返回 409 语义错误，列出已有副本 display_name 并给「复用副本 / 换 display_name 重试」两条建议；服务端仍回 409 时同样补全这两条建议。' +
       '⚠️ 不要拿 POST /api/scenes/apply/{owner}/{repo} 当切场景：它只把节点技能与引擎绑定刷进 agent_session，不改场景归属、响应也没有 scene_id（历史 P0：返回成功但什么都没切）。' +
       '⚠️ 用户决策层动作：调用前必须向用户确认目标场景；set_default=true 会改变该仓库后续新建需求的默认流水线。',
     schema: {
@@ -1780,10 +1844,45 @@ export const TOOLS = [
         const avail = scenes.slice(0, 20).map((s) => `${s.id}:${s.name}`).join('、')
         throw new GrapeApiError(`${hint}。可用（id:name）：${avail || '（市场为空，先确认 token 是否有权读市场）'}`, { status: 404 })
       }
-      const applied = await api.marketApply(owner, repo, market.id, a.display_name || '')
+      // 撞名预检（Issue #83）：先看仓库已有副本，命中同名且非同一模板链时不发创建请求
+      let before = []
+      try {
+        before = R.asArray(await api.repoScenes(owner, repo)) || []
+      } catch { before = [] }
+      const targetName = String(a.display_name || market.display_name || market.name || '').trim()
+      const sameName = targetName
+        ? before.filter((r) => String(r?.display_name ?? r?.name ?? '') === targetName)
+        : []
+      const conflicts = sameName.filter((r) => !sameSceneTemplate(r, market))
+      if (conflicts.length) {
+        throw new GrapeApiError(
+          `仓库已存在同名场景副本：${conflicts.map(sceneCopyLabel).join('、')}（display_name="${targetName}"）；已停在预检，未发起创建请求（避免裸 409）。`,
+          { status: 409, code: 'scene_name_conflict', hint: sceneConflictHint(owner, repo, conflicts) },
+        )
+      }
+      let applied
+      try {
+        applied = await api.marketApply(owner, repo, market.id, a.display_name || '')
+      } catch (e) {
+        if (e instanceof GrapeApiError && e.status === 409) {
+          let recheck = []
+          try { recheck = R.asArray(await api.repoScenes(owner, repo)) || [] } catch { recheck = before }
+          const named = recheck.filter((r) => String(r?.display_name ?? r?.name ?? '') === targetName)
+          const copies = named.length ? named : recheck
+          const listed = copies.map(sceneCopyLabel).join('、')
+          throw new GrapeApiError(
+            `场景名冲突（HTTP 409）：${e.message}${listed ? `；已有副本：${listed}` : ''}`,
+            { status: 409, code: 'scene_name_conflict', details: e.details,
+              hint: copies.length
+                ? `${sceneConflictHint(owner, repo, copies)}`
+                : '已有同名副本，但回读仓库场景列表为空；先用 `grape_list_scenes(owner, repo)` 核对副本与 display_name，再决定复用（`grape_set_repo_scene`）或换名重试。' },
+          )
+        }
+        throw e
+      }
       // 回读：副本必须能在仓库场景列表里查到，否则“已应用”只是回执
       const repoJson = await api.repoScenes(owner, repo)
-      const rows = R.asArray(repoJson?.scenes ?? repoJson?.items ?? repoJson)
+      const rows = R.asArray(repoJson?.scenes ?? repoJson?.items ?? repoJson) || []
       const sceneId = applied?.scene_id || ''
       const verified = Boolean(sceneId && rows.some((r) => String(r.id ?? r.scene_id ?? '') === sceneId))
       let defaultResult = null
@@ -1902,7 +2001,7 @@ export const TOOLS = [
     },
     buildArgs(a) { return ['dashboard', 'repo', '--owner', a.owner, '--repo', a.repo] },
     async native(a) { return api.repoDashboard(a.owner, a.repo) },
-    render: R.renderGeneric,
+    render: R.renderRepoDashboard,
   },
 
   /* ── v0.2.0 能力补齐（对齐 grape-dsh 工具面）────────────────────────── */
@@ -2046,28 +2145,53 @@ export const TOOLS = [
 
   {
     name: 'grape_list_managed_repos',
-    description: '列出 Grape 已纳管的仓库（repo_key/场景/工作分支），是端侧找活干的第一步。注意：与成员/同步视图数据源不同，本视图为空时改用 grape_list_repos_member 或 grape_sync_repos 查看可操作仓库。',
+    description:
+      '列出 Grape 已纳管的仓库（repo_key/场景/工作分支），是端侧找活干的第一步。何时别用：要看当前用户权限集合用 grape_list_repos_member，要刷新纳管清单用 grape_sync_repos（需用户确认）。' +
+      '端点：GET /api/repos/managed，纯只读。场景/分支字段该端点未下发时显式标注「（接口未返回）」，不显示空白；角色列与成员视图同口径归一（Member/Maintainer/Admin）。' +
+      '失败给下一步：列表为空时改用 grape_list_repos_member 或 grape_sync_repos 核对。',
     schema: { type: 'object', properties: {} },
     buildArgs() { return ['repos', 'managed'] },
     async native() { return api.managedRepos() },
     render(data) {
-      return R.mdTable(R.asArray(data) || [], [
-        { h: '仓库', v: (r) => r.repo_key ?? r.full_name ?? r.name ?? '' },
-        { h: '场景', v: (r) => r.scene_id ?? r.scene ?? '' },
-        { h: '分支', v: (r) => r.work_branch ?? '' },
-      ])
+      const rows = R.asArray(data)
+      if (rows === null) {
+        return R.fallbackWithNext(data, '用 `grape_list_managed_repos` 重试；仍为空改用 `grape_list_repos_member` 或 `grape_sync_repos`（需用户确认）。')
+      }
+      if (!rows.length) {
+        return '未查到已纳管仓库。\n\n_下一步：用 `grape_list_repos_member` 查看可操作仓库；或 `grape_sync_repos`（需用户确认）刷新纳管清单。_'
+      }
+      const hasRole = rows.some((r) => (r?.role ?? r?.role_name ?? r?.member_role ?? '') !== '')
+      const columns = [
+        { h: '仓库', v: (r) => repoKeyOf(r) || FIELD_NOT_RETURNED },
+        { h: '场景', v: (r) => (r.scene_id ?? r.scene ?? r.dev_scene ?? '') || FIELD_NOT_RETURNED },
+        { h: '分支', v: (r) => (r.work_branch ?? r.branch ?? '') || FIELD_NOT_RETURNED },
+      ]
+      if (hasRole) {
+        columns.push({ h: '角色', v: (r) => R.normalizeRole(r.role ?? r.role_name ?? r.member_role ?? '') || FIELD_NOT_RETURNED })
+      }
+      return `${R.mdTable(rows, columns)}\n\n_「${FIELD_NOT_RETURNED}」= 该端点未下发该字段（不是空值）；角色与 dashboard/成员视图同口径归一。_`
     },
   },
   {
     name: 'grape_list_repos_member',
-    description: '列出当前用户有操作权限的仓库成员视图。',
+    description:
+      '列出当前用户有操作权限的仓库成员视图。何时别用：查纳管清单/场景/工作分支用 grape_list_managed_repos。' +
+      '端点：GET /api/repos/member，纯只读。角色大小写与下划线/连字符变体归一到 Member/Maintainer/Admin；缺失显式标注「（接口未返回）」。' +
+      '失败给下一步：列表为空时改用 grape_list_managed_repos 或 grape_sync_repos（需用户确认）。',
     schema: { type: 'object', properties: {} },
     buildArgs() { return ['repos', 'member'] },
     async native() { return api.memberRepos() },
     render(data) {
-      return R.mdTable(R.asArray(data) || [], [
-        { h: '仓库', v: (r) => r.repo_key ?? r.full_name ?? r.name ?? '' },
-        { h: '角色', v: (r) => r.role ?? '' },
+      const rows = R.asArray(data)
+      if (rows === null) {
+        return R.fallbackWithNext(data, '用 `grape_list_repos_member` 重试；仍为空改用 `grape_list_managed_repos` 或 `grape_sync_repos`（需用户确认）。')
+      }
+      if (!rows.length) {
+        return '当前账号没有可操作的仓库成员记录。\n\n_下一步：用 `grape_list_managed_repos` 查看纳管清单；或 `grape_sync_repos`（需用户确认）刷新。_'
+      }
+      return R.mdTable(rows, [
+        { h: '仓库', v: (r) => repoKeyOf(r) || FIELD_NOT_RETURNED },
+        { h: '角色', v: (r) => R.normalizeRole(r.role ?? r.role_name ?? r.member_role ?? '') || FIELD_NOT_RETURNED },
       ])
     },
   },
@@ -2106,12 +2230,90 @@ export const TOOLS = [
   },
   {
     name: 'grape_sync_repos',
-    description: '⚠️ 用户决策层动作：同步会刷新仓库纳管清单，执行前需用户确认。' +
-      '从 VCS 同步仓库列表到 Grape（纳管清单与远端对齐）。',
-    schema: { type: 'object', properties: {} },
+    description:
+      '⚠️ 用户决策层动作：同步会刷新仓库纳管清单，执行前需用户确认。' +
+      '端点：POST /api/repos/sync 把 VCS 仓库列表与纳管清单对齐；结果按仓库列表渲染，不再用 8KB JSON 截断丢条目。' +
+      '何时用：纳管清单落后于远端、或在 managed/member 视图找不到目标仓库。何时别用：只想看当前清单用 grape_list_managed_repos。' +
+      '列表超过本页时显式标注「已截断」并给出下一步：用 `repo=` 过滤一次定位目标仓库，或 `page=`/`page_size=` 取全量。' +
+      '服务端只回同步数量而无明细时，显式说明并指向 managed/member 查看入口。',
+    schema: {
+      type: 'object',
+      properties: {
+        repo: str('按仓库过滤（owner/repo 或名字片段，可选；用于在大量仓库中一次定位目标及 can_host）'),
+        page: num('页码，从 1 开始（默认 1）'),
+        page_size: num('每页条数（默认 50，最大 200）'),
+      },
+    },
     buildArgs() { return ['repos', 'sync'] },
-    async native() { return api.syncRepos() },
-    render(json) { return `同步完成 ${R.fallbackJson(json)}` },
+    async native(a = {}) {
+      const filter = String(a.repo ?? '').trim()
+      const page = Math.max(1, Math.floor(Number(a.page) || 1))
+      const sizeRaw = Math.floor(Number(a.page_size ?? a.limit))
+      const pageSize = Math.min(200, Math.max(1, Number.isFinite(sizeRaw) && sizeRaw > 0 ? sizeRaw : 50))
+      const query = { page_size: pageSize }
+      if (filter) query.repo = filter
+      if (page > 1) query.page = page
+
+      const raw = await api.syncRepos(query)
+      const rows = repoRowsOf(raw)
+      const syncedRaw = raw?.synced ?? raw?.total ?? raw?.count
+      const synced = Number.isFinite(Number(syncedRaw)) ? Number(syncedRaw) : null
+      if (rows === null) {
+        return {
+          synced, detail_available: false, filter, page, page_size: pageSize,
+          total: 0, returned: 0, truncated: false, has_more: false, repos: [], raw,
+        }
+      }
+      const needle = filter.toLowerCase()
+      const matched = needle ? rows.filter((r) => repoSearchText(r).includes(needle)) : rows
+      const total = matched.length
+      const start = (page - 1) * pageSize
+      const slice = matched.slice(start, start + pageSize)
+      return {
+        synced, detail_available: true, filter, page, page_size: pageSize,
+        total, returned: slice.length,
+        truncated: total > slice.length,
+        has_more: start + slice.length < total,
+        repos: slice,
+      }
+    },
+    render(json) {
+      if (!json || typeof json !== 'object') {
+        return R.fallbackWithNext(json, '用 `grape_sync_repos(repo="关键字")` 重试；仍失败改用 `grape_list_managed_repos` 核对现有清单。')
+      }
+      const lines = ['### 仓库同步完成', '']
+      if (json.synced !== null && json.synced !== undefined) lines.push(`- 服务端同步数量: ${json.synced}`)
+      if (json.filter) {
+        lines.push(`- 过滤 repo=\`${json.filter}\`: 命中 ${json.total} 个（本页 ${json.returned} 条，第 ${json.page} 页 / 每页 ${json.page_size}）`)
+      } else {
+        lines.push(`- 仓库总量: ${json.total}（本页 ${json.returned} 条，第 ${json.page} 页 / 每页 ${json.page_size}）`)
+      }
+      if (json.detail_available === false) {
+        lines.push('', '**⚠️ 接口只返回同步数量，未返回仓库明细**', '')
+        lines.push('_下一步：用 `grape_list_managed_repos` 查看纳管清单；成员视角用 `grape_list_repos_member`。_')
+        return lines.join('\n')
+      }
+      if (!json.repos?.length) {
+        lines.push('', json.filter ? `**过滤后 0 个命中：**没有仓库名包含 \`${json.filter}\`` : '**同步结果为空。**')
+        lines.push('')
+        lines.push(json.filter
+          ? '_下一步：换 `repo=` 关键字（用 owner/repo 或名字片段），或 `page=1` 查看全量。_'
+          : '_下一步：确认该账号在 VCS 有可见仓库；纳管清单用 `grape_list_managed_repos` 复核。_')
+        return lines.join('\n')
+      }
+      const table = R.mdTable(json.repos, [
+        { h: '仓库', v: (r) => repoKeyOf(r) || FIELD_NOT_RETURNED },
+        { h: 'can_host', v: (r) => repoCanHostOf(r) || FIELD_NOT_RETURNED },
+        { h: '来源', v: (r) => (r.provider ?? r.source ?? '') || FIELD_NOT_RETURNED },
+      ])
+      lines.push('', table)
+      if (json.truncated) {
+        lines.push('')
+        lines.push(`> ⚠️ 已截断：共 ${json.total} 个，本页仅显示 ${json.returned} 条。用 \`grape_sync_repos(repo="${json.filter || '关键字'}")\` 过滤，或 \`page=${json.page + 1}\` 取后续。`)
+      }
+      lines.push('', '_下一步：用 `grape_list_managed_repos` 确认纳管结果；目标仓库的 can_host 见上表。_')
+      return lines.join('\n')
+    },
   },
 
   {
