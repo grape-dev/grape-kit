@@ -119,7 +119,7 @@ test('Issue #72 CI：npm test 前先跑 npm run lint，Node 20/22 矩阵保留',
   assert.match(ci, /npm ci/, 'CI 仍以 npm ci 安装（lockfile 同步）')
 })
 
-test('Issue #72 文档同步：README 双语 / CONTRIBUTING / AGENTS / CHANGELOG Unreleased 均含 lint 门禁口径', () => {
+test('Issue #72 文档同步：README 双语 / CONTRIBUTING / AGENTS / CHANGELOG 0.5.4 节均含 lint 门禁口径', () => {
   for (const f of ['README.md', 'README.zh.md']) {
     assert.match(read(f), /npm run lint/, `${f} 开发与测试节应给出 npm run lint`)
   }
@@ -129,12 +129,12 @@ test('Issue #72 文档同步：README 双语 / CONTRIBUTING / AGENTS / CHANGELOG
   assert.match(read('AGENTS.md'), /npm run lint/, 'AGENTS.md 提交前检查应含 npm run lint')
 
   const md = read('CHANGELOG.md')
-  const at = md.search(/^## Unreleased$/m)
-  assert.ok(at >= 0, 'CHANGELOG 应保留 Unreleased 段')
-  const firstVersion = md.search(/^## \d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)? \(/m)
-  const body = md.slice(at, firstVersion)
-  assert.match(body, /ESLint|eslint/, 'CHANGELOG Unreleased 应记录 ESLint 门禁')
-  assert.match(body, /lint/, 'CHANGELOG Unreleased 应写明 npm run lint 门禁')
+  const at = md.search(/^## 0\.5\.4 \(2026-12-21\)$/m)
+  assert.ok(at >= 0, 'CHANGELOG 应保留 0.5.4 版本节')
+  const next = md.slice(at + 1).search(/^## /m)
+  const body = next === -1 ? md.slice(at) : md.slice(at, at + 1 + next)
+  assert.match(body, /ESLint|eslint/, 'CHANGELOG 0.5.4 节应记录 ESLint 门禁')
+  assert.match(body, /lint/, 'CHANGELOG 0.5.4 节应写明 npm run lint 门禁')
 })
 
 test('Issue #72 存量清零：7 处粘贴残留不得回流', () => {

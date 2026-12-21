@@ -66,9 +66,11 @@ test('CHANGELOG 保留 Unreleased 段（下一周期入口），候选节 0.5.2-
     !/^- \S/m.test(unreleasedBody) || /### (Added|Changed|Fixed)/.test(unreleasedBody),
     'Unreleased 段有条目时必须按 Added/Changed/Fixed 归类（发版后允许空段）',
   )
-  // 0.5.3 是 stable 转正节，排在 Unreleased 之后、全部历史节之前（changelog.test 同口径断言）
-  // 发布史倒序：0.5.3 在首位，0.5.3-next.1 紧随其后（发布史不删）
-  assert.match(md.slice(firstVersion, firstVersion + 50), /^## 0\.5\.3 \(2026-12-09\)/, '首个版本节应为 stable 节 0.5.3 (2026-12-09)')
+  // 0.5.4 是 stable patch 发版节（dev 直发无 next 先行），排在 Unreleased 之后、全部历史节之前（changelog.test 同口径断言）
+  // 发布史倒序：0.5.4 在首位，0.5.3 紧随其后（发布史不删）
+  assert.match(md.slice(firstVersion, firstVersion + 50), /^## 0\.5\.4 \(2026-12-21\)/, '首个版本节应为 stable 节 0.5.4 (2026-12-21)')
+  const at053 = md.search(/^## 0\.5\.3 \(2026-12-09\)/m)
+  assert.ok(at053 > firstVersion, 'stable 节 0.5.3 应保留在 0.5.4 之后（发布史不删）')
   const atNext30 = md.search(/^## 0\.5\.3-next\.0 \(2026-12-02\)/m)
   assert.ok(atNext30 > firstVersion, '候选节 0.5.3-next.0 应保留在 next.1 之后（发布史不删）')
   const at052 = md.search(/^## 0\.5\.2 \(2026-11-26\)/m)
@@ -426,15 +428,15 @@ test('Issue #54 README 双语 review 权限矩阵覆盖 tk_/tko_/grape_ × revie
   }
 })
 
-test('Issue #54 CHANGELOG Unreleased 记录 pipeline 5 节点渲染与 review 405→403', () => {
+test('Issue #54 CHANGELOG 0.5.4 节记录 pipeline 5 节点渲染与 review 405→403', () => {
   const md = read('CHANGELOG.md')
-  const at = md.search(/^## Unreleased$/m)
-  assert.ok(at >= 0, 'CHANGELOG.md 必须有 Unreleased 段')
+  const at = md.search(/^## 0\.5\.4 \(2026-12-21\)$/m)
+  assert.ok(at >= 0, 'CHANGELOG.md 必须有 0.5.4 版本节')
   const next = md.slice(at + 1).search(/^## /m)
   const body = next === -1 ? md.slice(at) : md.slice(at, at + 1 + next)
-  assert.match(body, /#54/, 'Unreleased 应记录 #54')
-  assert.match(body, /5 节点|5 个节点|场景节点链/, 'Unreleased 应记录 pipeline 5 节点/场景节点链')
-  assert.match(body, /405|E_REVIEW_CHANNEL|review-pass/, 'Unreleased 应记录 review 405→403 归一')
+  assert.match(body, /#54/, '0.5.4 节应记录 #54')
+  assert.match(body, /5 节点|5 个节点|场景节点链/, '0.5.4 节应记录 pipeline 5 节点/场景节点链')
+  assert.match(body, /405|E_REVIEW_CHANNEL|review-pass/, '0.5.4 节应记录 review 405→403 归一')
 })
 
 /* ── Issue #68（PR #77 第 1 轮复审缺陷 4）：随包 skill 副本是引导面，abort 行必须带用户确认门。

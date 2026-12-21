@@ -294,6 +294,7 @@ npx -y @grape-dev/grape-kit intro     # 随时重看能力地图
 
 | 版本 | 日期 | 要点 |
 |---|---|---|
+| 0.5.4 | 2026-12-21 | npm stable 发版（latest）：dev 52 非合并提交批次直发 stable（无 next 通道先行）。版本号 **0.5.4（patch）为用户明裁**——评估建议 0.6.0（因本批含 3 处行为面变化），用户裁定取 patch 号，版本号与行为变化并存。载荷：3 条安全加固——知识条目正文注入防线 `sanitizeInline`/`renderRemoteText`（#71）· 接管 Prompt 围栏化 `fenceRemote`（#70）· 已跟踪凭据路径 fail-closed（#67）；功能新增——doctor CHANGELOG 版本节检查（#61）· 帮助末行文档链接（#63）· `grape_takeover_abort` 决策门（#68）· ESLint correctness 门禁（#72）。**行为变化提示**：review 通道 405→403 归一（`E_REVIEW_CHANNEL`，#54）；已跟踪凭据路径写入 fail-closed 拒绝（#67）；`<子命令> --help` 按帮助查询处理不再执行（#63）。无 API/工具/schema 级破坏。0.5.3 保持历史 |
 | 0.5.3 | 2026-12-09 | npm stable 转正版（latest）：0.5.3-next.2 dev 载荷转正——WorkBuddy 接管产物落盘（#53）· 按端点分流凭据（#53）· 4 个只读 PR/QA 工具（工具面 50→54，#53）· 遥控 skill CLI 通道与 confirm done 判据（#57）· POSIX `GIT_ASKPASS` 可执行位 0700（#31）。0.5.2 保持历史 |
 | 0.5.3-next.1 | 2026-12-02 | npm next 通道候选（`--tag next` 发布，latest 仍为 0.5.2，转正 0.5.3 另批）：doctor 契约连通性显示修复（#52）——`connectivityCheck()` 返回值对齐 `printChecks()` 三态前缀：2xx → `ok（contract <code>）` 渲染 `[ok]`，不可达/超时/无输出 → `note（网络不可达/超时，非凭据结论；请确认服务端已启动且地址可达）` 渲染 `[--]`，其它状态码原样返回仍 `[!!]`（契约端点真故障需修复）；三态判定仍只在 `printChecks()` 一处。不发额外网络请求、不带 `--probe` 零网络行为不变、无 API/MCP 契约变化 |
 | 0.5.3-next.0 | 2026-12-02 | npm next 通道候选（`--tag next` 发布，latest 仍为 0.5.2，转正 0.5.3 另批）：审核工具对齐 `review.decide` 契约（#50，服务端 2.3.1a1）——`grape_review_pass` / `grape_review_reject` 改走 `/api/issues/{issue_id}/review-pass` / `review-reject`（内部 `issue_id` 由 `GET /api/issues/{owner}/{repo}/{number}` 直读解析，与 `confirm-done` 共用 resolver，避开列表默认 `per_page=20` 导致待审 issue 不在首页时的误报 404），请求体对齐 `_ReviewPassBody`（`target`/`evidence`/`pr_number`）与 `_ReviewRejectBody`（`target`/`reason`），旧 `comment` 入参保留为 `evidence`/`reason` 别名，回执渲染真实 `changed`/`status`/`reason`；客户端能力握手声明 `review.decide=true` · doctor `--probe` 凭据有效性探针（#46）——用 `resolveCredentials()` 实际生效 token 真调 `GET /api/auth/me`，把「doctor 全绿但调用 401」变成明确 FAIL：200 → `[ok]`（含用户名与档位）、401 → `[!!]` 附 `hintFor(401)` 恢复指引与档位标签、网络与 5xx → `[--]` 备注，无 token 不发请求，不带 `--probe` 零网络，不回显 token |
@@ -315,7 +316,7 @@ npx -y @grape-dev/grape-kit intro     # 随时重看能力地图
 | 0.3.0 | 2026-11-11 | 传输层原生化：原生 HTTP 直连，grape CLI/Python 变可选（401 回退通道） |
 | 0.2.x | 2026-11-09 前 | 13→31 工具扩展 · worker_onboard · B1 接管闭环 |
 
-逐版本完整记录（发布日期、工具面变化、行为修复，覆盖 npm 全部 28 条发布记录——含 `0.0.0-stage` 占位包与 `0.5.3` stable 转正（latest），0.2.3 从未发布）：[CHANGELOG.md](CHANGELOG.md)
+逐版本完整记录（发布日期、工具面变化、行为修复，覆盖 npm 全部 29 条发布记录——含 `0.0.0-stage` 占位包与 `0.5.4` stable patch 发版（latest），0.2.3 从未发布）：[CHANGELOG.md](CHANGELOG.md)
 
 ## 设计原则
 
