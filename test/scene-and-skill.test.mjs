@@ -40,6 +40,7 @@ function stubApi(over = {}) {
       return { message: '仓库默认场景已设置', dev_scene: sceneId, repo_key: `gitcode:${owner}/${repo}` }
     },
     repoDashboard: async () => ({ dev_scene: 'custom-b16ea26e' }),
+    scenesDetail: async () => ({}),
   }
   const merged = { ...base, ...over }
   for (const [k, v] of Object.entries(merged)) {
@@ -139,6 +140,69 @@ test('apply_scene：同模板副本（节点链一致）仍按幂等复用放行
   const out = await findTool('grape_apply_scene').native({ owner: 'o', repo: 'r', scene: '2' })
   assert.deepEqual(calls, [['marketApply', 2, '']], '同模板必须照常走幂等复用')
   assert.equal(out.scene_id, 'custom-b16ea26e')
+})
+
+test('apply_scene：列表缺 nodes 时用详情节点链识别不同模板，预检阻断并列出副本', async () => {
+  const calls = stubApi({
+    scenesMarket: async () => ({ scenes: [{ id: 2, name: 'default', display_name: '通用开发' }] }),
+    repoScenes: async () => ({ scenes: [{ id: 'custom-old', display_name: '通用开发' }] }),
+    scenesDetail: async (id) => ({
+      nodes: String(id) === '2'
+        ? [{ tag: 'vod' }, { tag: 'issue' }, { tag: 'coding' }]
+        : [{ tag: 'vod' }, { tag: 'sre' }],
+    }),
+  })
+  await assert.rejects(
+    () => findTool('grape_apply_scene').native({ owner: 'o', repo: 'r', scene: '2' }),
+    (e) => {
+      assert.equal(e.status, 409)
+      assert.match(e.message, /custom-old/)
+      assert.match(e.hint, /grape_set_repo_scene/)
+      return true
+    })
+  assert.deepEqual(calls, [], '不同模板必须前置阻断，不发创建请求')
+})
+
+test('apply_scene：列表缺 nodes 但详情链一致时按同模板幂等复用放行', async () => {
+  const calls = stubApi({
+    scenesMarket: async () => ({ scenes: [{ id: 2, name: 'default', display_name: '通用开发' }] }),
+    repoScenes: async () => ({ scenes: [{ id: 'custom-old', display_name: '通用开发' }] }),
+    scenesDetail: async () => ({ nodes: [{ tag: 'vod' }, { tag: 'coding' }] }),
+  })
+  const out = await findTool('grape_apply_scene').native({ owner: 'o', repo: 'r', scene: '2' })
+  assert.deepEqual(calls, [['marketApply', 2, '']], '详情链一致应放行幂等复用')
+  assert.equal(out.precheck_degraded, false)
+})
+
+test('apply_scene：市场列表有链、仓库列表缺 nodes 时用详情补齐，不误阻同模板复用', async () => {
+  const calls = stubApi({
+    scenesMarket: async () => ({
+      scenes: [{ id: 2, name: 'default', display_name: '通用开发', nodes: [{ tag: 'vod' }, { tag: 'coding' }] }],
+    }),
+    repoScenes: async () => ({ scenes: [{ id: 'custom-old', display_name: '通用开发' }] }),
+    scenesDetail: async () => ({ nodes: [{ tag: 'vod' }, { tag: 'coding' }] }),
+  })
+  const out = await findTool('grape_apply_scene').native({ owner: 'o', repo: 'r', scene: '2' })
+  assert.deepEqual(calls, [['marketApply', 2, '']], '仓库列表缺 nodes 不应被误判为不同模板')
+  assert.equal(out.precheck_degraded, false)
+})
+
+test('apply_scene：列表与详情都取不到节点链时预检降级放行（交由服务端幂等/409）', async () => {
+  const calls = stubApi({
+    scenesMarket: async () => ({ scenes: [{ id: 2, name: 'default', display_name: '通用开发' }] }),
+    repoScenes: async () => ({ scenes: [{ id: 'custom-old', display_name: '通用开发' }] }),
+    scenesDetail: async () => { throw new Error('detail unavailable') },
+  })
+  const out = await findTool('grape_apply_scene').native({ owner: 'o', repo: 'r', scene: '2' })
+  assert.deepEqual(calls, [['marketApply', 2, '']], '判据缺失时降级放行，不阻断')
+  assert.equal(out.precheck_degraded, true, '结果应显式标注预检降级')
+  assert.match(findTool('grape_apply_scene').render(out), /预检降级/)
+})
+
+test('apply_scene：决策门位于 description 首句', () => {
+  const d = findTool('grape_apply_scene').description
+  assert.match(d, /^⚠️ 用户决策层动作：/, 'description 首句必须是决策门')
+  assert.match(d.slice(0, 80), /向用户确认/)
 })
 
 test('apply_scene：服务端回 409 时补齐已有副本与复用/改名建议（不裸透错误码）', async () => {
