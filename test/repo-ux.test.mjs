@@ -80,6 +80,51 @@ test('sync_repos：分页时超出本页的条目带截断标记并给出 repo=/
   assert.match(text, /page=3|下一页/, '截断提示应给出取后续页的可执行动作')
 })
 
+test('sync_repos：末页 truncated/has_more 为 false，不再提示不存在的下一页', async () => {
+  stubApi()
+  const out = await findTool('grape_sync_repos').native({ page: 6, page_size: 10 })
+
+  assert.equal(out.total, 57)
+  assert.equal(out.returned, 7)
+  assert.equal(out.has_more, false)
+  assert.equal(out.truncated, false, '末页没有后续条目，不得恒标 truncated')
+
+  const text = findTool('grape_sync_repos').render(out)
+  assert.doesNotMatch(text, /page=7/, '末页不得提示不存在的 page=7')
+  assert.doesNotMatch(text, /已截断/, '末页不再标已截断')
+  assert.match(text, /最后一页|末页/, '末页应明确告知已到末页')
+})
+
+test('sync_repos：越界页（total>0、本页 0 条）明说本页无条目并指回 page=1', async () => {
+  stubApi()
+  const out = await findTool('grape_sync_repos').native({ page: 9, page_size: 10 })
+
+  assert.equal(out.total, 57)
+  assert.equal(out.returned, 0)
+  assert.equal(out.has_more, false)
+  assert.equal(out.truncated, false)
+
+  const text = findTool('grape_sync_repos').render(out)
+  assert.doesNotMatch(text, /同步结果为空/, 'total>0 时不得误报同步结果为空')
+  assert.match(text, /本页无条目/, '越界页应明说本页无条目')
+  assert.match(text, /共 57 个/, '应告知实际总量')
+  assert.match(text, /page=1/, '应给出回到第 1 页的下一步')
+})
+
+test('sync_repos：过滤后越界页明说本页无条目，不误报「过滤后 0 个命中」', async () => {
+  stubApi()
+  const out = await findTool('grape_sync_repos').native({ repo: 'can-host', page: 2, page_size: 10 })
+
+  assert.equal(out.total, 1)
+  assert.equal(out.returned, 0)
+
+  const text = findTool('grape_sync_repos').render(out)
+  assert.doesNotMatch(text, /过滤后 0 个命中/, '命中 1 条但越界时不得误报 0 命中')
+  assert.match(text, /本页无条目/)
+  assert.match(text, /共 1 个/)
+  assert.match(text, /page=1/)
+})
+
 test('sync_repos：服务端只回同步数量、无仓库明细时明说并给替代查看入口', async () => {
   stubApi({ syncRepos: async () => ({ synced: 56 }) })
   const out = await findTool('grape_sync_repos').native({})
