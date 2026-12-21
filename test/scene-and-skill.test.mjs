@@ -15,7 +15,7 @@ import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { api } from '../src/api.mjs'
+import { api, GrapeApiError } from '../src/api.mjs'
 import { findTool, preflightSkillDir, preflightSkillTags, parseSkillFrontmatter } from '../src/tools.mjs'
 import { zipDirectory } from '../src/zip.mjs'
 
@@ -99,6 +99,67 @@ test('apply_scene：回读不到副本时明确报警，不宣称已应用', asy
   const text = findTool('grape_apply_scene').render(out)
   assert.match(text, /回读未在仓库场景列表里找到该副本/)
   assert.doesNotMatch(text, /✅/)
+})
+
+test('apply_scene：仓库已有同名副本（节点链不同）时前置拒绝，不发创建请求并给复用/改名建议', async () => {
+  const calls = stubApi({
+    scenesMarket: async () => ({
+      scenes: [
+        { id: 2, name: 'default', display_name: '通用开发', nodes: [{ tag: 'vod' }, { tag: 'issue' }, { tag: 'coding' }] },
+      ],
+    }),
+    repoScenes: async () => ({
+      scenes: [{ id: 'custom-f9723d47', display_name: '通用开发', nodes: [{ tag: 'vod' }, { tag: 'issue' }, { tag: 'sre' }] }],
+    }),
+  })
+
+  await assert.rejects(
+    () => findTool('grape_apply_scene').native({ owner: 'o', repo: 'r', scene: '2' }),
+    (e) => {
+      assert.ok(e instanceof GrapeApiError, '应为语义化 API 错误而非裸异常')
+      assert.equal(e.status, 409, '撞名归为 409 语义')
+      assert.match(e.message, /custom-f9723d47/, '列出已有副本 id')
+      assert.match(e.message, /通用开发/, '列出已有副本 display_name')
+      assert.match(e.hint, /grape_set_repo_scene/, '给出复用副本的可执行建议')
+      assert.match(e.hint, /display_name/, '给出改名重试的可执行建议')
+      return true
+    })
+  assert.deepEqual(calls, [], '前置预检命中时不得发起创建请求')
+})
+
+test('apply_scene：同模板副本（节点链一致）仍按幂等复用放行，不误报撞名', async () => {
+  const calls = stubApi({
+    scenesMarket: async () => ({
+      scenes: [{ id: 2, name: 'default', display_name: '通用开发', nodes: [{ tag: 'vod' }, { tag: 'coding' }] }],
+    }),
+    repoScenes: async () => ({
+      scenes: [{ id: 'custom-b16ea26e', display_name: '通用开发', nodes: [{ tag: 'vod' }, { tag: 'coding' }] }],
+    }),
+  })
+  const out = await findTool('grape_apply_scene').native({ owner: 'o', repo: 'r', scene: '2' })
+  assert.deepEqual(calls, [['marketApply', 2, '']], '同模板必须照常走幂等复用')
+  assert.equal(out.scene_id, 'custom-b16ea26e')
+})
+
+test('apply_scene：服务端回 409 时补齐已有副本与复用/改名建议（不裸透错误码）', async () => {
+  stubApi({
+    repoScenes: async () => ({
+      scenes: [{ id: 'custom-f9723d47', display_name: '通用开发', nodes: [{ tag: 'vod' }] }],
+    }),
+    marketApply: async () => {
+      throw new GrapeApiError('grape API 409: scene display_name already exists', { status: 409 })
+    },
+  })
+
+  await assert.rejects(
+    () => findTool('grape_apply_scene').native({ owner: 'o', repo: 'r', scene: '2' }),
+    (e) => {
+      assert.equal(e.status, 409)
+      assert.match(e.message, /custom-f9723d47|通用开发/, '应回读并列出已有副本')
+      assert.match(e.hint, /grape_set_repo_scene/, '给出复用副本的可执行建议')
+      assert.match(e.hint, /display_name/, '给出改名重试的可执行建议')
+      return true
+    })
 })
 
 test('set_repo_scene：写默认场景并以回读 dev_scene 为准', async () => {
