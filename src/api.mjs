@@ -455,6 +455,99 @@ export function normalizeTriggerAgent(agent) {
   return a
 }
 
+export const CREATE_ISSUE_READBACK_RETRIES = 3
+export const CREATE_ISSUE_READBACK_DELAY_MS = 300
+
+/** issue detail 正文取值（兼容 body/description 与嵌套 issue 形态；去首尾空白） */
+export function issueBodyOf(detail) {
+  if (!detail || typeof detail !== 'object') return ''
+  const raw = detail.body ?? detail.description ?? detail.issue?.body ?? detail.issue?.description ?? ''
+  return String(raw ?? '').trim()
+}
+
+/**
+ * Issue #78：建单写后回读校验（native 与 CLI 回退通道共用同一判据）。
+ * - 响应无可用编号（number ?? issue_number）→ status:'unverified' + 提示，不猜测编号；
+ * - 回读正文为空 → 有界重试（默认最多 3 次、间隔 300ms），仍空判失败（status:'failed'）；
+ * - 回读正文非空但不等于入参（均去首尾空白比较）→ verified:'mismatch' + 告警（附长度，不回显全文）；
+ * - 一致 → verified:true。
+ * 读回失败（issueDetail 抛错且重试后仍空）→ status:'unverified' + 告警，保留建单结果。
+ */
+export async function verifyCreatedIssue({
+  apiMod, owner, repo, created, description,
+  retries = CREATE_ISSUE_READBACK_RETRIES,
+  delayMs = CREATE_ISSUE_READBACK_DELAY_MS,
+  sleepFn = sleep,
+} = {}) {
+  const A = apiMod || api
+  const base = created && typeof created === 'object' ? created : {}
+  const rawNum = base.number ?? base.issue_number
+  const num = rawNum === undefined || rawNum === null || String(rawNum).trim() === '' ? NaN : Number(rawNum)
+  if (!Number.isFinite(num) || num <= 0) {
+    return {
+      ...base,
+      verified: false,
+      status: 'unverified',
+      verify_status: 'unverified',
+      verify: { status: 'unverified', reason: 'missing_number' },
+      warning: '建单响应缺编号，无法回读正文，请用 grape_get_issue 或 WebUI 确认',
+    }
+  }
+  const wanted = String(description ?? '').trim()
+  const maxAttempts = Math.max(1, Number(retries) + 1)
+  let body = ''
+  let readError = ''
+  let attempts = 0
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    attempts = attempt
+    try {
+      const detail = await A.issueDetail(owner, repo, num)
+      body = issueBodyOf(detail)
+      readError = ''
+    } catch (e) {
+      body = ''
+      readError = e?.message ? String(e.message) : String(e)
+    }
+    if (body) break
+    if (attempt < maxAttempts) await sleepFn(delayMs)
+  }
+  if (!body) {
+    if (readError) {
+      return {
+        ...base,
+        verified: false,
+        status: 'unverified',
+        verify_status: 'readback_failed',
+        verify: { status: 'readback_failed', reason: readError, attempts },
+        warning: `回读正文失败（重试后仍不可达）：${readError}`,
+      }
+    }
+    return {
+      ...base,
+      verified: false,
+      status: 'failed',
+      verify_status: 'empty',
+      verify: { status: 'empty', readback_chars: 0, requested_chars: wanted.length, attempts },
+      warning: '回读正文为空（重试后仍为空）',
+    }
+  }
+  if (body === wanted) {
+    return {
+      ...base,
+      verified: true,
+      verify_status: 'verified',
+      verify: { status: 'verified', readback_chars: body.length, requested_chars: wanted.length, attempts },
+    }
+  }
+  return {
+    ...base,
+    verified: 'mismatch',
+    verify_status: 'mismatch',
+    verify: { status: 'mismatch', readback_chars: body.length, requested_chars: wanted.length, attempts },
+    warning: `回读正文与入参不一致（入参 ${wanted.length} 字 / 回读 ${body.length} 字），未回显全文`,
+  }
+}
+
 export const api = {
   // 握手 / 能力发现（Issue #32）
   health: (opts) => health(opts),
@@ -484,8 +577,14 @@ export const api = {
     apiRequest('GET', `/api/issues/${owner}/${repo}/${number}`, { auth: opts.auth, env: opts.env }),
   issueEvents: (owner, repo, number, opts = {}) =>
     apiRequest('GET', `/api/issues/${owner}/${repo}/${number}/events`, { auth: opts.auth, env: opts.env }),
-  createIssue: (owner, repo, title, description) =>
-    apiRequest('POST', `/api/issues/${owner}/${repo}`, { body: { title, ...(description ? { description } : {}) } }),
+  /**
+   * 建单并强制回读正文（Issue #78）：POST 后按 number ?? issue_number 读 issueDetail，
+   * 校验正文非空且与入参一致（判据见 verifyCreatedIssue）。description 始终下发，不再条件省略。
+   */
+  createIssue: async (owner, repo, title, description, opts = {}) => {
+    const created = await apiRequest('POST', `/api/issues/${owner}/${repo}`, { body: { title, description } })
+    return verifyCreatedIssue({ apiMod: api, owner, repo, created, description, ...opts })
+  },
   cancelIssue: (issueId) => apiRequest('POST', `/api/issues/${issueId}/cancel`),
   resumeIssue: (issueId) => apiRequest('POST', `/api/issues/${issueId}/resume`),
   startIssue: (issueId) => apiRequest('POST', `/api/issues/${issueId}/start`),

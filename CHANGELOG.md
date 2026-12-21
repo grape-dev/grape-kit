@@ -9,6 +9,7 @@
 ### Fixed
 
 - **`grape_worker_onboard` 不再代建不可取回的 runtime 凭据（#58）**：`run()` 移除 `workerCredentialCreate` / CLI 凭据创建调用与 400 重名重试，调用期间不发起凭据创建请求、不产生孤儿凭据；schema 新增 `scope`（`user`/`repo`，默认 `user`）与可选 `repo_key`；输出改为预填凭据名/scope/repo_key 的 WebUI 创建指引 + `<TOKEN>` 占位安装命令（保留 `--server`、`--device` 与默认设备名、env/file 地址同源），成功与失败路径均列凭据名与吊销入口（WebUI / `grape settings runtime credentials`）；文案明确 user-scope 认领边界并指引 global 凭据到 Admin 控制台创建。`scope=repo` 缺 `repo_key` 或 scope 非法时返回 `onboard:false` 并给出下一步。
+- **`grape_create_issue` 建单写后回读校验（#78）**：建单不再凭接口 200 直接回「Issue 已创建」——`title`/`description` 去首尾空白后为空的入参在本地即报错（`buildArgs`/`native`/`run` 三处共用同一校验，不发请求）；POST `/api/issues/{owner}/{repo}` 始终下发 `description`，随后按 `number ?? issue_number` 调 `GET issue detail` 回读正文并与入参比对（均去首尾空白）。判定四态：一致 → `verified:true`，渲染「正文已回读校验：N 字，与入参一致」；非空但不一致 → `verified:'mismatch'` 告警保留建单（附入参/回读长度，不回显全文）；回读正文为空 → 有界重试（最多 3 次、间隔约 300ms）后仍空判失败（`status:'failed'`）；响应缺编号 → `status:'unverified'`（不猜测编号、不回读）。失败/告警路径统一渲染三种下一步（重试建单 / 评论补正文 / WebUI 手工补正文）。native 仅 401 回退 CLI（`run` 通道复用既有分发语义），CLI 通道拿到编号后用同一 `verifyCreatedIssue` 判据与文案，两通道同输入同结论。工具面仍 54 个（不新增/删除工具），schema 与 `description` 同步「何时用/端点/回读判据/失败下一步」。
 
 ## 0.5.5-rc (2026-12-22)
 

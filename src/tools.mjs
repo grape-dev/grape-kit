@@ -23,7 +23,7 @@ import {
 import { basename, join, resolve, dirname, isAbsolute, resolve as resolvePath } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { zipDirectory } from './zip.mjs'
-import { api, apiRequest, getBaseUrl, AGENT_TYPES, normalizeTriggerAgent, GrapeApiError, AUTH_SESSION, AUTH_ANY } from './api.mjs'
+import { api, apiRequest, getBaseUrl, AGENT_TYPES, normalizeTriggerAgent, GrapeApiError, AUTH_SESSION, AUTH_ANY, verifyCreatedIssue } from './api.mjs'
 import { materializeSkillAssets, materializeTakeoverScripts, materializeTakeoverToken, SKILL_ROOT_DIRNAME, SCRIPTS_DIRNAME, TAKEOVER_TOKEN_FILENAME } from './skill-materialize.mjs'
 import { ensureIgnored, GitIgnoreError } from './git-ignore.mjs'
 import { getServerCapabilities, normalizeSkills, evaluateTakeoverGate } from './capabilities.mjs'
@@ -1440,6 +1440,29 @@ async function attachSceneNodes(p, args, apiMod = api) {
   return p
 }
 
+/**
+ * Issue #78：建单入参前置校验（native / buildArgs / run 三处共用同一口径）。
+ * title / description 去首尾空白后均不得为空——本地报错、不发请求，不依赖服务端 400。
+ */
+export function assertCreateIssueInput(a = {}) {
+  const title = String(a?.title ?? '').trim()
+  const description = String(a?.description ?? '').trim()
+  if (!title || !description) {
+    throw new GrapeApiError('title 与 description 均为必填，description 用于目标/验收/模块，不要留空', {
+      status: 400,
+      hint: '传入非空 title 与 description 后重试建单；title-only（空/纯空白正文）本地拦截，不会发起任何请求。',
+    })
+  }
+  return { title, description }
+}
+
+/** Issue #78：建单回读失败/告警共用的下一步（三种可选出路：重试建单 / 评论补正文 / WebUI 补正文） */
+const CREATE_ISSUE_NEXT_STEPS = [
+  '① 重试建单：重新调用 `grape_create_issue`（title 与 description 均非空）',
+  '② 评论补正文：用评论通道（`grape git-repo issues comments create --owner {owner} --repo {repo} --number {n}` 或 WebUI）把正文补到该 Issue',
+  '③ WebUI 手工补正文：在 Grape WebUI 打开该 Issue 补全正文并复核',
+]
+
 export const TOOLS = [
   {
     name: 'grape_trigger_pipeline',
@@ -1577,30 +1600,88 @@ export const TOOLS = [
   {
     name: 'grape_create_issue',
     description: '⚠️ 用户决策层动作：建单前必须向用户确认标题与描述。' +
-      '在托管仓库创建 issue（可选同时触发流水线——由服务端场景配置决定）。' +
-      '`description` 是**必填**：服务端缺正文直接 400「任务描述必填」，只有标题会建单失败。' +
-      '正文请写清目标、验收标准、涉及模块；字段名是 description（不是 body）。',
+      '何时用：在托管仓库新建需求单据时；何时别用：只是给已有 issue 补正文/评论（用 `grape git-repo issues comments create` 或 WebUI），不要重复建单。' +
+      '端点：POST /api/issues/{owner}/{repo} 建单后立即 GET issue detail 回读正文并与入参比对（空正文有界重试最多 3 次、间隔约 300ms）；`title` 与 `description` 去首尾空白后均必填，否则本地报错、不发请求。' +
+      '回读判据：正文非空且与入参一致才判成功（渲染「正文已回读校验：N 字，与入参一致」）；非空但不一致 → 告警保留建单；正文仍为空、回读不可达或响应缺编号（unverified）→ 判失败并给三条下一步，不以接口 200 当作成功。' +
+      '`description` 是**必填**字段（不是 body）：正文请写清目标、验收标准、涉及模块。失败时按提示重试建单、评论补正文或用 WebUI 手工补正文。',
     schema: {
       type: 'object',
       properties: {
         owner: str('owner'),
         repo: str('repo'),
-        title: str('issue 标题'),
-        description: str('issue 正文（markdown，必填：目标 + 验收标准 + 涉及模块）'),
+        title: str('issue 标题（去首尾空白后不得为空）'),
+        description: str('issue 正文（markdown，必填：目标 + 验收标准 + 涉及模块；去首尾空白后不得为空，建单后回读校验）'),
       },
       required: ['owner', 'repo', 'title', 'description'],
     },
     buildArgs(a) {
-      const body = { title: a.title }
-      if (a.description) body.description = a.description
+      assertCreateIssueInput(a)
+      const body = { title: a.title, description: a.description }
       return ['issues', 'create', '--owner', a.owner, '--repo', a.repo, '--json', JSON.stringify(body)]
     },
-    async native(a) { return api.createIssue(a.owner, a.repo, a.title, a.description) },
-    render(json) {
-      if (json && typeof json === 'object' && (json.number || json.issue_number)) {
-        return `Issue 已创建：**#${json.number ?? json.issue_number}** ${json.title ?? ''}`.trim()
+    async native(a) {
+      assertCreateIssueInput(a)
+      return api.createIssue(a.owner, a.repo, a.title, a.description)
+    },
+    /**
+     * Issue #78 两通道同口径：native 成功即返回；仅 401 回退 CLI（与 server 分发规则一致），
+     * CLI 拿到编号后用同一 verifyCreatedIssue 回读校验（判据与文案一致），CLI 失败时回抛原始 401。
+     */
+    async run(a, { runGrape, apiModule } = {}) {
+      assertCreateIssueInput(a)
+      const A = apiModule || api
+      try {
+        return await A.createIssue(a.owner, a.repo, a.title, a.description)
+      } catch (e) {
+        if (e instanceof GrapeApiError && e.status === 401 && typeof runGrape === 'function') {
+          try {
+            const r = await runGrape(this.buildArgs(a))
+            return await verifyCreatedIssue({ apiMod: A, owner: a.owner, repo: a.repo, created: r?.json, description: a.description })
+          } catch {
+            throw e
+          }
+        }
+        throw e
       }
-      return R.fallbackJson(json)
+    },
+    render(json) {
+      if (!json || typeof json !== 'object') return R.fallbackJson(json)
+      const num = json.number ?? json.issue_number
+      const title = json.title ?? ''
+      const heading = num !== undefined && num !== null && String(num).trim() !== ''
+        ? `**#${num}**${title ? ` ${title}` : ''}`
+        : (title || '（响应未返回编号）')
+      const verify = json.verify || {}
+      const vstatus = json.verify_status || verify.status || ''
+      if (json.verified === true || vstatus === 'verified') {
+        const chars = verify.readback_chars ?? 0
+        return [`Issue 已创建：${heading}`, `正文已回读校验：${chars} 字，与入参一致`].join('\n')
+      }
+      if (json.verified === 'mismatch' || vstatus === 'mismatch') {
+        const warning = json.warning || `回读正文与入参不一致（入参 ${verify.requested_chars ?? '?'} 字 / 回读 ${verify.readback_chars ?? '?'} 字）`
+        return [
+          `### ⚠️ Issue 已创建，但正文回读与入参不一致：${heading}`,
+          '',
+          `- 告警：${warning}`,
+          '- 建单结果保留（未判失败）；请核对差异或补正文后再推进下游。',
+          '',
+          '**下一步（任选）**',
+          ...CREATE_ISSUE_NEXT_STEPS,
+        ].join('\n')
+      }
+      const isEmpty = vstatus === 'empty' || json.status === 'failed'
+      const reason = isEmpty
+        ? '正文为空（已做有界重试仍为空）'
+        : (vstatus === 'readback_failed' ? `回读正文失败（${json.warning || verify.reason || '不可达'}）` : (json.warning || '建单响应缺可用编号，无法回读正文'))
+      return [
+        `### ❌ Issue 创建后校验未通过（未完成）：${heading}`,
+        '',
+        `- 未完成：${reason}`,
+        ...(num !== undefined && num !== null ? ['- 单据可能已建但正文未确认落库，请勿直接宣称建单成功；先按下列动作核实并补正文。'] : []),
+        '',
+        '**下一步（任选）**',
+        ...CREATE_ISSUE_NEXT_STEPS,
+      ].join('\n')
     },
   },
   {
