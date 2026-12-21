@@ -6,6 +6,12 @@
 
 ## Unreleased
 
+### Added
+
+- **接管前自检 `grape_takeover_doctor` / `doctor --takeover`（#84，工具面 54→55）**：新增共享只读检查模块 `src/takeover-doctor.mjs`，MCP 只读工具与安装器 `doctor --takeover` 同一口径检查六类接管摩擦点——`git-on-path`（MCP 进程 PATH 的 git，`spawnSync git ENOENT` 归为可修复项）· `credential-helper`（GCM/credential.helper 探测，Windows GCM 无回显挂起前置告警）· `token-file`（`GRAPE_AUTH_FILE` 优先、缺省 `<workspace>/.grape-takeover-token`；`{token, base_url}` JSON 只取 `token` 字段，纯 token 文本兼容）· `session-credential`（`GRAPE_SESSION_TOKEN` / 文件通道三态）· `runtime-env`（node ≥ 20 / 工作区可写 / win32 Git Bash-MSYS / git 工作区提示）· `token-perm`（POSIX 0600；win32 以 `icacls` 说明降级 warn，不误报 FAIL）。每项返回 `ok|warn|fail|unknown` + 可复制修复命令；预检失败只并入 `grape_takeover_start` 回执摘要并给替代路径，**不阻断接管**；`doctor --takeover` 存在 fail 时退出码 1，其余 0。只读、零网络、零写盘。
+- **失败原因翻译（#84）**：`materializeTakeoverToken` / `materializeTakeoverScripts` 失败新增稳定 `reason_code`（`git_missing` / `git_check_ignore_failed` / `path_not_writable` / `token_path_symlink` / `script_*` 等），render 映射为可执行的修复命令；fail-closed 判定与文案不变。`renderRequiredAuth` 固定输出「现象 → 原因 → 修复步骤」，区分「会话级 tko_ 缺失」与「用户级 grape_ 身份不满足」。
+- **Windows token 路径统一（#84）**：`resolveTakeoverTokenPath` 单源解析（`GRAPE_AUTH_FILE` 含 `{{CWD}}` 占位符、缺省工作区 `.grape-takeover-token`，`C:\`/MSYS `/c/` 形态均不误拼）；token 读取固定 JSON 解析取 `token` 字段（禁止把整段 JSON 当 Bearer）；win32 `chmod` 失败降级为 `icacls` 说明（`perm_note`），不改变落盘结论。README 双语 / `CONTRIBUTING` / 贡献模板 / 插件清单 / 架构文档工具面同步 55。
+
 ### Fixed
 
 - **`grape_worker_onboard` 不再代建不可取回的 runtime 凭据（#58）**：`run()` 移除 `workerCredentialCreate` / CLI 凭据创建调用与 400 重名重试，调用期间不发起凭据创建请求、不产生孤儿凭据；schema 新增 `scope`（`user`/`repo`，默认 `user`）与可选 `repo_key`；输出改为预填凭据名/scope/repo_key 的 WebUI 创建指引 + `<TOKEN>` 占位安装命令（保留 `--server`、`--device` 与默认设备名、env/file 地址同源），成功与失败路径均列凭据名与吊销入口（WebUI / `grape settings runtime credentials`）；文案明确 user-scope 认领边界并指引 global 凭据到 Admin 控制台创建。`scope=repo` 缺 `repo_key` 或 scope 非法时返回 `onboard:false` 并给出下一步。

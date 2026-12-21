@@ -25,6 +25,7 @@ import { fileURLToPath } from 'node:url'
 import { zipDirectory } from './zip.mjs'
 import { api, apiRequest, getBaseUrl, AGENT_TYPES, normalizeTriggerAgent, GrapeApiError, AUTH_SESSION, AUTH_ANY } from './api.mjs'
 import { materializeSkillAssets, materializeTakeoverScripts, materializeTakeoverToken, SKILL_ROOT_DIRNAME, SCRIPTS_DIRNAME, TAKEOVER_TOKEN_FILENAME } from './skill-materialize.mjs'
+import { runTakeoverDoctor } from './takeover-doctor.mjs'
 import { ensureIgnored, GitIgnoreError } from './git-ignore.mjs'
 import { getServerCapabilities, normalizeSkills, evaluateTakeoverGate } from './capabilities.mjs'
 import { fenceRemote } from './sanitize.mjs'
@@ -990,7 +991,10 @@ function invalidReviewArg(message, hint) {
  */
 function requiredAuthOrThrow(e, endpoint) {
   if (e instanceof GrapeApiError && e.code === 'required_auth') {
-    return { required_auth: { code: 'required_auth', endpoint, message: e.message, hint: e.hint || '' } }
+    const msg = String(e.message || '')
+    // Issue #84：显式凭据类，供 render 分列「现象 → 原因 → 修复步骤」（会话级 / 用户级 / 两者皆缺）
+    const scope = /可用凭据/.test(msg) ? 'any' : /会话级/.test(msg) ? 'session' : /用户级/.test(msg) ? 'user' : 'unknown'
+    return { required_auth: { code: 'required_auth', endpoint, scope, message: e.message, hint: e.hint || '' } }
   }
   throw e
 }
@@ -2369,11 +2373,17 @@ export const TOOLS = [
       }
       const gate = evaluateTakeoverGate(skills, caps)
       if (!gate.allowed) return gate.payload
+      // Issue #84：接管前自检（只读、零网络）——失败只并入回执摘要，不阻断接管
+      const preflight = runTakeoverDoctor({
+        cwd: resolveLocalWorkspace({ workspace: a.workspace, bundle: supplied?.bundle ?? a.bundle }),
+        env: process.env,
+      })
       const r = await api.takeoverStart(a.owner, a.repo, a.number, a.agent_type)
       const out = await attachTakeoverArtifacts(r && typeof r === 'object' ? r : { result: r }, { workspace: a.workspace, repo: `${a.owner}/${a.repo}` })
       // 判据可追溯：render 需要 version + capabilities + source + handshake_at
       return {
         ...out,
+        takeoverDoctor: preflight,
         client_capabilities: {
           version: caps.version,
           capabilities: caps.capabilities,
@@ -2413,6 +2423,22 @@ export const TOOLS = [
       const authFile = localizeAuthFile(env.GRAPE_AUTH_FILE, { workspace: cwd, cwdHint: hint })
       if (authFile.path) lines.push(`- 凭据文件（路径占位符已渲染）: ${authFile.path}`)
       if (authFile.note) lines.push(`- ⚠️ 凭据文件: ${authFile.note}`)
+      // Issue #84：接管前自检摘要（预检失败不阻断接管，显式告警 + 修复命令）
+      const td = json.takeoverDoctor
+      if (td && Array.isArray(td.checks)) {
+        const notable = td.checks.filter((c) => c.status !== 'ok')
+        lines.push('', '**接管前自检摘要（预检失败不阻断接管）**', '')
+        lines.push(`- 结论: ${td.verdict === 'fail' ? `存在 ${td.summary?.fail ?? 0} 项必须修复` : td.verdict === 'warn' ? `有 ${td.summary?.warn ?? 0} 项告警` : '通过'} · ok ${td.summary?.ok ?? 0} / warn ${td.summary?.warn ?? 0} / fail ${td.summary?.fail ?? 0} / unknown ${td.summary?.unknown ?? 0}`)
+        if (!notable.length) {
+          lines.push('- 六类检查全部通过（git PATH / credential helper / token 文件 / 会话凭据 / 运行环境 / 权限）')
+        } else {
+          for (const c of notable) {
+            lines.push(`- ${c.status === 'fail' ? '⚠️' : c.status === 'warn' ? '🔸' : '❔'} \`${c.id}\` ${c.status}：${c.detail}`)
+            if (c.repair) lines.push(`  - 修复：${c.repair}`)
+          }
+        }
+        lines.push('- 完整复检（只读，可随时跑）：`grape_takeover_doctor` 或 `doctor --takeover`。')
+      }
       lines.push('', '**push 能力边界（先读）**', '')
       lines.push('- `tko_` 只覆盖 repo_session：可继续该节点工作、回报进度、`request-finish`；**不含 git 凭据注入**，需先换券才能 push。')
       lines.push('- 洁净机器回推（推荐，全链只用换的券）：`grape_git_credential` 用 tko_ 换一次性本仓券（600s）→ 在工作区写 `GIT_ASKPASS`（0700，过期自检提示重新换券）→ `git push` → `grape_create_pull` 建 PR。券在 push 前换、不缓存。')
@@ -2448,6 +2474,7 @@ export const TOOLS = [
           lines.push('', '_脚本已落盘可直接执行；路径占位符（{{CWD}}）已在写盘前替换为本地 workspace。_')
         } else {
           lines.push(`- ⚠️ 脚本未能物化：${scm.reason || '未知原因'}（接管会话不受影响）`)
+          lines.push(`- 修复：${R.materializeRepair(scm.reason_code)}`)
           lines.push('- 下一步：按失败原因修正下发脚本（filename/路径/正文）后重开接管；平台内联脚本渲染仍可用于手工执行。')
         }
       }
@@ -2456,11 +2483,13 @@ export const TOOLS = [
         if (tk.status === 'ok') {
           lines.push('', '**接管凭据落盘**', '')
           lines.push(`- 接管凭据已落盘: ${tk.path}（权限 ${tk.mode}，GRAPE_AUTH_FILE 已指向该文件）`)
-          lines.push('- 用法：`export GRAPE_AUTH_FILE=' + tk.path + '`（子进程/后续会话按该文件读取 tko_；token 明文不在此处回显）。')
+          lines.push('- 用法：`export GRAPE_AUTH_FILE=' + tk.path + '`（子进程/后续会话按该文件读取 token 字段，不读整段 JSON；token 明文不在此处回显）。')
+          if (tk.perm_note) lines.push(`- ⚠️ 权限: ${tk.perm_note}`)
           const gi = tk.git_ignore
           if (gi && gi.is_git) lines.push(`- git 排除: \`${gi.rule || `/${TAKEOVER_TOKEN_FILENAME}`}\` 已写入 \`${gi.exclude_path}\` 并 check-ignore 复核通过（不得提交）`)
         } else {
           lines.push('', `- ⚠️ 接管凭据未能落盘：${tk.reason || '未知原因'}（接管会话仍有效；本次仍可用 env.GRAPE_SESSION_TOKEN 继续）`)
+          lines.push(`- 修复：${R.materializeRepair(tk.reason_code)}`)
         }
       }
       if (sid) {
@@ -2496,6 +2525,29 @@ export const TOOLS = [
       }
       lines.push('', '_下一步：本地继续该节点工作 → grape_takeover_progress 回报 → grape_takeover_finish 交回（勿再调用 grape_cancel_issue）。_')
       return lines.join('\n')
+    },
+  },
+  {
+    name: 'grape_takeover_doctor',
+    description:
+      '接管前自检（只读、零网络、零写盘，可随时调用）。' +
+      '什么时候用：开始接管前预检——一次检出 git 是否在 MCP 进程 PATH、credential.helper/GCM、token 文件路径与 `{token, base_url}` 解析（只取 token 字段）、会话凭据（tko_）是否命中、node/工作区/MSYS 运行环境、token 权限；' +
+      '接管中某一步报 `required_auth` 或脚本 `spawnSync git ENOENT` 时也先跑本工具。' +
+      '什么时候别用：不查接管会话状态（用 grape_takeover_status）、不读 PR/QA（用只读 PR 工具）、不做宿主装配检查（用安装器 `doctor`）。' +
+      '输出：六类检查逐项 ok/warn/fail/unknown + 可复制修复命令（安装 git / `git config --local credential.helper ""` / `chmod 600` / `export GRAPE_AUTH_FILE` 等）。' +
+      '预检失败只告警、**不阻断接管**；本工具不改配置、不写文件、不发请求。复检即回读判据：修复后重跑本工具，对应项应为 ok。' +
+      '失败给下一步：git 缺失 → 按修复命令装 git 并重启宿主；无 tko_ → grape_takeover_start 重开接管；仍报错 → 把检查 id + detail 交给用户裁决。',
+    schema: {
+      type: 'object',
+      properties: {
+        workspace: str('本地工作区绝对路径（可选，默认 process.cwd()）；接管工作区在别的机器/云端时为必传的本机路径'),
+      },
+    },
+    async native(a) {
+      return runTakeoverDoctor({ cwd: resolveLocalWorkspace({ workspace: a.workspace }), env: process.env })
+    },
+    render(json) {
+      return R.renderTakeoverDoctor(json)
     },
   },
   {

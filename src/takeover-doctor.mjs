@@ -153,8 +153,9 @@ export function runTakeoverDoctor(options = {}) {
     let gitErr = ''
     try {
       const r = runGit(['config', '--get-all', 'credential.helper'], cwd)
+      // exit 1 且无输出 = 未配置该键（git config 的正常空结果），不是读取失败
       if (r && r.status === 0) helper = String(r.stdout || '').trim()
-      else gitErr = `exit ${r?.status}`
+      else if (!r || r.status !== 1) gitErr = `exit ${r?.status}`
     } catch (e) {
       gitErr = e?.code || e?.message || String(e)
     }
