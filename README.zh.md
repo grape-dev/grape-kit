@@ -158,6 +158,8 @@ npx -y @grape-dev/grape-kit install --target workbuddy
 
 写入 `~/.workbuddy/mcp.json`（`mcpServers.grape-kit`，走 npx 免全局安装）+ skill 落 `~/.workbuddy/skills/grape-remote/`。**重启宿主会话**即可加载连接器——无需手动「信任」（实测直接 spawn，宿主不弹授权）。凭据走环境变量，**不要**写进 mcp.json。
 
+**WorkBuddy 5.13.2 首次接入**：当前版本已无「专家市场」入口——走 `发现 → 专家 → Grape → 召唤`，随后**必须新建任务**再开始（新建任务默认无 Grape 标签属正常）。**不要在旧 Grape 会话里续跑**：旧会话带入上次上下文会污染结果，只能作废并新建 workspace/任务重跑。登录态过期弹窗「立即重新登录」若默认用 IE 打开空白登录页，复制登录 URL 后用 **Chrome 打开同一 URL** 完成登录，再回到新建任务。`doctor --target workbuddy` 会分别呈现**宿主 MCP 进程实际生效凭据**（`mcpServers.grape-kit.env`）与 **shell 侧**凭据三档（runtime / env / file）：MCP env 已注入时，shell 侧未命中按 note 降级，MCP 工具照常可用，**不必执行 `auth init`**。
+
 ```bash
 npx -y @grape-dev/grape-kit doctor --target workbuddy --probe
 npx -y @grape-dev/grape-kit update --target workbuddy

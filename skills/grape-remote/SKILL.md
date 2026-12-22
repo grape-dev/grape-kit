@@ -14,6 +14,13 @@ description: |
 2. **用户决策层动作需确认**：`grape_apply_scene`、取消/终止/重派类操作，调用前必须向用户复述目标并得到确认。
 3. **token 作用域**：本插件走用户级 `GRAPE_API_TOKEN`。git-repo 类会话命令（tk_ 专属）不可用，403 属预期边界，不要重试。
 
+## 第一步：入口与干净会话（WorkBuddy 5.13.2）
+
+- **专家入口（三跳）**：当前版本已无旧文档里的「专家市场」入口；按 `发现 → 专家 → Grape → 召唤` 找到 Grape 专家，按旧路径找会找不到入口。
+- **必须新建任务（旧会话隔离）**：召唤后**必须新建任务**再开始（新建任务默认不带 Grape 标签属正常）。**不要在旧 Grape 会话里续跑**——旧会话带入上次上下文会污染结果，出现串场或误判时只能作废并新建 workspace 重跑。
+- **登录恢复**：登录态过期弹窗「立即重新登录」若默认用 IE 打开空白登录页，复制该登录 URL，改用 Chrome 打开同一 URL 完成登录，再回到新建任务继续。
+- **与 doctor 口径对齐**：宿主 MCP 配置 `mcpServers.grape-kit.env.GRAPE_API_TOKEN` 命中即「MCP 进程实际生效凭据」；它与 shell 侧凭据三档（runtime / env / file）是两条通道，同屏分别呈现。
+
 ## 连接自检与降级（工具缺失时最先执行）
 
 grape 工具全部来自 grape-kit MCP 连接器。任务开始前先自检，工具缺失时**必须走完降级路径**，不得停在"已阻塞"就结束。
@@ -59,6 +66,7 @@ grape-kit 凭据取值链（`src/api.mjs` 的 `resolveCredentials`），按优�
 - **doctor 契约连通性 200 只测服务端可达，不校验鉴权**；`doctor` 全绿 ≠ token 有效。
 - **自证工具可用性**：用只读工具（如 `grape_list_my_issues(status=processing)`）真调一次，比 doctor 更能反映"能不能用"。
 - **宿主 MCP env ≠ CLI 进程 env**：宿主连接器配置里的 token 只注入 MCP 连接器进程，CLI 进程读不到——注入落点与恢复命令见「CLI 通道」第 1 条。
+- **宿主 MCP env 命中而 shell 侧三档未命中属预期**：此时 doctor 的 shell 侧凭据行按 note 降级、`workbuddy MCP 进程实际生效凭据` 行为 [ok]，MCP 工具可正常调用，**不必执行 `auth init`**；只有 MCP 工具也调用失败时才按三档排查。
 - **stdio 型 MCP 与宿主连接卡片**：部分宿主的 Token 连接卡片面向 HTTP 型远程 MCP 设计（回填到请求 headers 的 `${VAR}` 占位）；grape-kit 是 stdio 型（`command: npx`），没有 HTTP 请求，卡片 token 不保证经 env 送达。凭据主路径是文件通道 `auth init`；卡片填了但调用仍 401 时，如实说明这是送达机制不匹配，不是用户填错，不要让用户反复重试。
 - **不要在对话正文索要或复述 token**：真实 token 一旦贴进对话即视为泄露，应提示用户到平台轮换。
 
