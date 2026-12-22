@@ -1559,7 +1559,8 @@ function sceneConflictHint(owner, repo, copies) {
   const firstId = first.id ?? first.scene_id ?? ''
   return `可复用已有副本：\`grape_set_repo_scene(owner="${owner}", repo="${repo}", scene_id="${firstId}")\`（需用户确认）；`
     + '或换名重试：`grape_apply_scene(..., display_name="<新名字>")`。'
-/* ── Issue #80：Coding 交付校验三态与交叉取证（PR 列表 + Issue 关联，有界短重试） ── */
+}
+
 /* ── Issue #80：Coding 交付校验三态与交叉取证（PR 列表分页全量 + 结构化关联，有界短重试） ── */
 
 export const DELIVERY_VERIFY_MAX_RETRIES = 2
