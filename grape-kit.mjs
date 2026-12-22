@@ -88,7 +88,10 @@ const cliCheck = () => {
   // v0.3.0 起原生 HTTP 直连，CLI 仅 401 回退通道——缺失降级为提示而非 FAIL
   return [`grape CLI（${bin}，可选回退通道）`, which.status === 0 ? `ok（${String(which.stdout).trim()}）` : '未安装（可选：pip install git+https://gitcode.com/grape-dev/grape-cli.git）']
 }
-/** 当前生效凭据来源：env > 一次性 env > 文件通道；用户看不到优先级结果，doctor 必须显式给出。
+/** 宿主 MCP env 已注入而 shell 三档未命中时的统一说明（#82）：shell 侧凭据行与凭据来源行共用同一文案，防措辞漂移 */
+const MCP_CRED_SHELL_MISS_NOTE = 'note（shell 侧未命中：宿主 MCP env 已注入、MCP 进程实际生效，不影响 MCP 工具调用；CLI 进程需 export GRAPE_API_TOKEN 或 auth init）'
+/**
+ * 当前生效凭据来源：env > 一次性 env > 文件通道；用户看不到优先级结果，doctor 必须显式给出。
  *  判定用 resolveCredentials 的结构化 sourceKind（runtime/env/file），不做 source 字符串反推
  *  （QA 判断项：与 priorityChecks 的 sourceKind 并存两套判定属 Primitive Obsession）。 */
 function credentialSourceCheck(opts = {}) {
@@ -100,7 +103,7 @@ function credentialSourceCheck(opts = {}) {
           : ''
   if (!c.token && opts.mcpCredHit) {
     // 宿主 MCP env 已注入而 shell 三档未命中：两通道分列，不把 shell 侧缺失渲染成失败
-    return ['当前生效凭据来源', 'note（shell 侧未命中：宿主 MCP env 已注入、MCP 进程实际生效；CLI 进程需另给凭据）']
+    return ['当前生效凭据来源', MCP_CRED_SHELL_MISS_NOTE]
   }
   return ['当前生效凭据来源', c.token ? `ok（shell 侧生效：${label}；base_url=${c.baseUrl}，不回显 token）` : '未配置（shell 侧；需先配置凭据）：看上一行修复动作']
 }
@@ -167,7 +170,7 @@ const envChecks = (opts = {}) => {
   else if (process.env.GRAPE_API_TOKEN) tokenLine = 'ok（shell 侧已设置，不回显）'
   else if (fileToken) tokenLine = `ok（文件通道 ${f.authFile}；shell 侧）`
   else if (f.exists && f.parseError) tokenLine = `未设置（需修复配置）：${f.authFile} 解析失败（内容不回显）`
-  else if (opts.mcpCredHit) tokenLine = 'note（shell 侧未命中：宿主 MCP env 已注入、MCP 进程实际生效，不影响 MCP 工具调用；CLI 进程需 export GRAPE_API_TOKEN 或 auth init）'
+  else if (opts.mcpCredHit) tokenLine = MCP_CRED_SHELL_MISS_NOTE
   else tokenLine = '未设置（需配置凭据）：shell 侧三档未命中；打开 https://www.grapedev.cn/app/#account/profile 生成用户级 API Key（自部署实例用「你的地址/app/#account/profile」），用环境变量或 ~/.grape/config.json 提供'
   return [
     (() => { const { base, source } = baseUrlInfo(); return ['GRAPE_BASE_URL', `ok（${base}；来源=${source}）`] })(),
@@ -218,7 +221,7 @@ function changelogCheck() {
 /** 裸 doctor 与全部宿主共用的基础序列（CHANGELOG 版本节放末尾，不影响既有行的位置与语义） */
 const baseChecks = (opts = {}) => [nodeCheck(), ...envChecks(opts), ['CHANGELOG 版本节', changelogCheck()]]
 /** 单宿主详情与裸 doctor 汇总共用的检查序列（CLI 位于 node 之后），避免位置切片耦合 */
-const baseChecksWithCli = () => [nodeCheck(), cliCheck(), ...envChecks(), ['CHANGELOG 版本节', changelogCheck()]]
+const baseChecksWithCli = (opts = {}) => [nodeCheck(), cliCheck(), ...envChecks(opts), ['CHANGELOG 版本节', changelogCheck()]]
 /** 契约连通性探针：返回值必须自带三态前缀（printChecks 按前缀渲染，裸字符串一律 [!!]）。
  *  可达且 2xx → `ok（contract <状态码>）`；不可达/超时 → `note（网络不可达…）`（非失败结论，
  *  避免把网络故障误报成必须修复的故障）；其余状态码原样保留 → [!!]（契约端点真故障）。
@@ -2108,10 +2111,13 @@ function planUninstallOpencode() { return planUninstallSteps(inspectUninstallOpe
  * 而不是默认只看 opencode（已装 codearts 却报 opencode 未安装会误导用户）。
  */
 async function doctorAll(probe) {
-  const checks = baseChecksWithCli()
+  // Issue #82：裸 doctor / --probe 汇总入口同源判定宿主 MCP 生效凭据，与 --target workbuddy 口径一致
+  const workbuddyMcpTok = mcpEntryEnvToken()
+  const checks = baseChecksWithCli({ mcpCredHit: workbuddyMcpTok.state === 'present' })
   for (const [name, host] of Object.entries(HOSTS)) {
     const found = host.detect()
     checks.push(entryCheck(`${name} 条目`, found, `npx -y @grape-dev/grape-kit install --target ${name}`))
+    if (name === 'workbuddy' && workbuddyMcpTok.state === 'present') checks.push(workbuddyMcpCredCheck(workbuddyMcpTok))
   }
   if (probe) {
     checks.push(['契约连通性', connectivityCheck(getBaseUrl())])
