@@ -51,22 +51,76 @@ test('无凭据时 cancel_issue 的 run 走 native 401（不静默编造结果�
   }
 })
 
-test('worker_onboard 无 runGrape 时走 native 通道（v0.3.0 CLI 可选）', async () => {
+test('Issue #58：worker_onboard 不调用凭据创建接口（native/CLI 均为 0 次）', async () => {
   const { findTool } = await import('../src/tools.mjs')
   const t = findTool('grape_worker_onboard')
-  // ① native 成功路径：mock 返回 token → 生成完整安装命令（含 F10 的 --server）
-  const ok = await t.run({ device_name: 'probe' }, { runGrape: null, apiModule: {
-    workerCredentialCreate: async () => ({ token: 'rta_ok', id: 1, name: 'probe' }),
-  } })
+  let apiCalls = 0
+  let cliCalls = 0
+  const ok = await t.run({ device_name: 'probe' }, {
+    runGrape: async () => { cliCalls += 1; return { json: { token: 'rta_x' } } },
+    apiModule: { workerCredentialCreate: async () => { apiCalls += 1; return { token: 'rta_ok' } } },
+  })
   assert.equal(ok.onboard, 'ready')
+  assert.equal(apiCalls, 0, '不得调用 workerCredentialCreate')
+  assert.equal(cliCalls, 0, '不得走 CLI 代建凭据')
+  assert.equal(ok.credential_name, 'probe')
+  assert.equal(ok.scope, 'user')
   assert.match(ok.install_command, /--server \S+ --device probe/)
-  // ② native 失败（401）→ 如实上抛，不静默编造结果
-  await assert.rejects(
-    t.run({ device_name: 'probe' }, { runGrape: null, apiModule: {
-      workerCredentialCreate: async () => { throw new GrapeApiError('Missing token', { status: 401 }) },
-    } }),
-    (e) => e.status === 401,
-  )
+  assert.match(ok.install_command, /<TOKEN>/)
+  assert.ok(!JSON.stringify(ok).includes('rta_'), '输出不得含 rta_ 明文')
+
+  let calls2 = 0
+  const ok2 = await t.run({ device_name: 'probe' }, {
+    runGrape: null,
+    apiModule: { workerCredentialCreate: async () => { calls2 += 1; return { token: 'rta_ok' } } },
+  })
+  assert.equal(ok2.onboard, 'ready')
+  assert.equal(calls2, 0)
+
+  const def = await t.run({}, {})
+  assert.match(def.credential_name, /^grape-kit-/)
+})
+
+test('Issue #58：onboard schema 支持 scope/repo_key（默认 user），repo scope 预填 repo_key', async () => {
+  const { findTool } = await import('../src/tools.mjs')
+  const t = findTool('grape_worker_onboard')
+  assert.deepEqual(t.schema.properties.scope.enum, ['user', 'repo'])
+  assert.equal(t.schema.properties.scope.default, 'user')
+  assert.equal(t.schema.properties.repo_key.type, 'string')
+  const r = await t.run({ device_name: 'probe', scope: 'repo', repo_key: 'gitcode:acme/demo' }, {})
+  assert.equal(r.onboard, 'ready')
+  assert.equal(r.scope, 'repo')
+  assert.equal(r.repo_key, 'gitcode:acme/demo')
+  const out = t.render(r)
+  assert.match(out, /repo/)
+  assert.match(out, /gitcode:acme\/demo/)
+})
+
+test('Issue #58：onboard 输出 WebUI 创建指引、user-scope 边界与 global Admin 指引', async () => {
+  const { findTool } = await import('../src/tools.mjs')
+  const t = findTool('grape_worker_onboard')
+  const r = await t.run({ device_name: 'probe' }, {})
+  const out = t.render(r)
+  assert.match(out, /WebUI/)
+  assert.match(out, /probe/)
+  assert.match(out, /Admin 控制台/, 'global 凭据应指引到 Admin 控制台')
+  assert.match(out, /user scope|user-scope/, '应说明 user-scope 边界')
+  assert.ok(!/查看.*token/.test(out), '不得给出创建后到凭据页查看 token 的不可取回指引')
+  assert.match(out, /grape settings runtime credentials|凭据页/, '应列出吊销入口')
+})
+
+test('Issue #58：onboard 失败路径仍列凭据名与吊销入口，并给出下一步', async () => {
+  const { findTool } = await import('../src/tools.mjs')
+  const t = findTool('grape_worker_onboard')
+  for (const args of [{ device_name: 'probe', scope: 'bad' }, { device_name: 'probe', scope: 'repo' }]) {
+    const r = await t.run(args, {})
+    assert.equal(r.onboard, false)
+    assert.equal(r.credential_name, 'probe')
+    assert.ok(r.revoke_entry, '失败路径需吊销入口')
+    const out = t.render(r)
+    assert.match(out, /probe/)
+    assert.match(out, /吊销/)
+  }
 })
 
 test('F10 回归：onboard 命令必须带 --server', async () => {

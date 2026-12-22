@@ -6,6 +6,10 @@
 
 ## Unreleased
 
+### Fixed
+
+- **`grape_worker_onboard` 不再代建不可取回的 runtime 凭据（#58）**：`run()` 移除 `workerCredentialCreate` / CLI 凭据创建调用与 400 重名重试，调用期间不发起凭据创建请求、不产生孤儿凭据；schema 新增 `scope`（`user`/`repo`，默认 `user`）与可选 `repo_key`；输出改为预填凭据名/scope/repo_key 的 WebUI 创建指引 + `<TOKEN>` 占位安装命令（保留 `--server`、`--device` 与默认设备名、env/file 地址同源），成功与失败路径均列凭据名与吊销入口（WebUI / `grape settings runtime credentials`）；文案明确 user-scope 认领边界并指引 global 凭据到 Admin 控制台创建。`scope=repo` 缺 `repo_key` 或 scope 非法时返回 `onboard:false` 并给出下一步。
+
 ## 0.5.5-rc (2026-12-22)
 
 > **npm next 通道候选版（rc，测试版先行路径为用户所定）**：以 `npm publish --tag next` 发布——latest 仍指 0.5.4，`npm i -g @grape-dev/grape-kit` 默认不落本版。载荷为 #85 客户端遥测实装（`telemetry.mjs` 咽喉埋点 / 脱敏 / 失败静默 / 环境开关，详见 Added 节）；E2E 装机验证（真实宿主调工具→track 表见行→看板格出数）通过后转正式，版本号升 0.6.0 归用户裁决。

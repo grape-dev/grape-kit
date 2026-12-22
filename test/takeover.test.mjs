@@ -196,17 +196,34 @@ test('工具：4 个写操作有确认标注（P1-1，WorkBuddy 报告）', () =
   }
 })
 
-test('工具：worker_onboard 不输出明文 token（P1-2）', async () => {
+test('工具：worker_onboard 不代建凭据、不输出明文 token（P1-2，Issue #58）', async () => {
   const t = findTool('grape_worker_onboard')
-  // run() 会真调 API 创建凭据——mock api 模块的 workerCredentialCreate，只验证输出形状
   const apiMod = await import('../src/api.mjs')
   const orig = apiMod.api.workerCredentialCreate
-  apiMod.api.workerCredentialCreate = async () => ({ token: 'rta_FAKE_for_test_000000000', name: 'test-dev' })
+  let calls = 0
+  apiMod.api.workerCredentialCreate = async () => {
+    calls += 1
+    return { token: 'rta_FAKE_for_test_000000000', name: 'test-dev' }
+  }
   try {
     const j = await t.run({ device_name: 'test-dev' }, {})
-    assert.ok(j.install_command, '应有 install_command')
-    assert.ok(!j.install_command.includes('rta_FAKE_for_test_000000000'), 'install_command 不应含真实 token')
-    assert.ok(j.install_command.includes('<TOKEN>') || j.install_command.includes('RUNTIME_TOKEN='), '应以占位符/env 方式引导')
+    assert.equal(calls, 0, 'run() 期间不得发起凭据创建请求')
+    assert.equal(j.credential_name, 'test-dev')
+    assert.ok(j.revoke_entry, '应给出吊销入口')
+    assert.ok(j.install_command.includes('<TOKEN>'), '安装命令应以 <TOKEN> 占位')
+    assert.ok(!JSON.stringify(j).includes('rta_'), '输出不得含 rta_ 明文')
+    const out = t.render(j)
+    assert.match(out, /test-dev/)
+    assert.match(out, /吊销/)
+    assert.ok(!out.includes('rta_'), '渲染输出不得含 rta_ 明文')
+    // 失败路径同样列出凭据名与吊销入口
+    const bad = await t.run({ device_name: 'test-dev', scope: 'repo' }, {})
+    assert.equal(bad.onboard, false)
+    assert.equal(bad.credential_name, 'test-dev')
+    assert.ok(bad.revoke_entry)
+    const badOut = t.render(bad)
+    assert.match(badOut, /test-dev/)
+    assert.match(badOut, /吊销/)
   } finally {
     apiMod.api.workerCredentialCreate = orig
   }
