@@ -519,6 +519,75 @@ export function renderGeneric(data) {
   return fallbackJson(data)
 }
 
+/* ── Issue #83：仓库/成员视图角色归一 + dashboard 同口径展示 ───────── */
+
+/** 缺失字段显式占位（接口未下发 ≠ 空值，避免用户二次探测） */
+export const FIELD_NOT_RETURNED = '（接口未返回）'
+
+const ROLE_CANON = {
+  member: 'Member',
+  maintainer: 'Maintainer',
+  admin: 'Admin',
+  owner: 'Owner',
+  developer: 'Developer',
+  reporter: 'Reporter',
+  guest: 'Guest',
+  project_owner: 'Owner',
+  project_admin: 'Admin',
+  project_maintainer: 'Maintainer',
+  project_developer: 'Developer',
+  project_reporter: 'Reporter',
+  project_guest: 'Guest',
+}
+
+/**
+ * 角色归一：dashboard / 成员视图 / 纳管视图共用同一映射。
+ * 已知角色按大小写与 `_`/`-`/空格变体收敛；未知值原样返回，不擅自改写。
+ */
+export function normalizeRole(role) {
+  const raw = String(role ?? '').trim()
+  if (!raw) return ''
+  const key = raw.toLowerCase().replace(/[\s-]+/g, '_')
+  return ROLE_CANON[key] || raw
+}
+
+const ROLE_KEYS = new Set(['role', 'role_name', 'member_role', 'repo_role', 'project_role'])
+
+/** 只对角色字段做归一（不碰其他同名字段，避免误改 Agent 类型等枚举） */
+export function normalizeRoleValues(data) {
+  if (Array.isArray(data)) return data.map((item) => normalizeRoleValues(item))
+  if (!data || typeof data !== 'object') return data
+  const out = {}
+  for (const [k, v] of Object.entries(data)) {
+    if (ROLE_KEYS.has(k) && typeof v === 'string') {
+      out[k] = normalizeRole(v) || v
+    } else {
+      out[k] = normalizeRoleValues(v)
+    }
+  }
+  return out
+}
+
+/** 仓库仪表盘：保留原 JSON 全量字段，另把成员角色按统一口径单列（两视图一致） */
+export function renderRepoDashboard(data) {
+  if (!data || typeof data !== 'object') {
+    return fallbackWithNext(data, '用 `grape_get_repo_dashboard` 核对 owner/repo 后重试。')
+  }
+  const normalized = normalizeRoleValues(data)
+  const members = Array.isArray(data.members)
+    ? data.members
+    : Array.isArray(data.member_roles)
+      ? data.member_roles
+      : null
+  const body = fallbackJson(normalized)
+  if (!members || !members.length) return body
+  const table = mdTable(members, [
+    { h: '成员', v: (r) => r.username ?? r.user?.username ?? r.login ?? r.name ?? '' },
+    { h: '角色', v: (r) => normalizeRole(r.role ?? r.role_name ?? r.member_role ?? '') || FIELD_NOT_RETURNED },
+  ])
+  return `#### 成员角色（归一化）\n\n${table}\n\n${body}`
+}
+
 /* ── Issue #53：PR / diff / QA 结论只读渲染 ───────────────────────── */
 
 const refOf = (b) => (typeof b === 'string' ? b : String(b?.ref ?? b?.branch ?? ''))
