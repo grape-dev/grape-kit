@@ -2,33 +2,66 @@
  * 接管脚本共用件：零依赖（Node >= 20 原生 fetch）。
  * 地址优先级与 src/api.mjs 的 getBaseUrl() 保持一致（单一事实源）：
  * GRAPE_BASE_URL > ~/.grape/config.json 的 base_url/baseUrl > 默认生产实例。
- * 凭据只从环境变量读取：GRAPE_SESSION_TOKEN：tko_ 接管凭据；
- * GRAPE_API_TOKEN：用户级凭据（仅 finish 需要）。
+ * 凭据与运行时/预检同口径（Issue #84）：
+ *   - 会话级（report / request-finish / attach）：GRAPE_SESSION_TOKEN，其次 `GRAPE_AUTH_FILE`
+ *     （缺省 `<GRAPE_HOME>/config.json`）里 `token` 字段，且必须是 tko_/tk_ 会话级身份；
+ *   - 用户级（finish）：GRAPE_API_TOKEN，其次同一文件的 `token` 字段，且必须**不是**会话级。
+ * `GRAPE_AUTH_FILE` 只作为文件路径（GRAPE_HOME 覆盖默认目录），token 取 JSON 的 token 字段，
+ * 绝不把整段 JSON 当 Bearer；文件必须是 `{token, base_url}` JSON——纯 token 文本本通道读不到
+ * （预检 doctor --takeover 对纯文本判 fail 并给改写指引）。不按脚本目录相对路径硬读 token 文件。
  */
 import { readFileSync, existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 
-function fileBaseUrl() {
+const isSessionToken = (token) => /^(?:tko_|tk_)/.test(String(token ?? '').trim())
+
+function readAuthFile() {
   // GRAPE_HOME 覆盖凭据目录（默认 ~/.grape），与 src/api.mjs 的 readFileConfig 同语义：
   // 本文件是无依赖 skill 副本（随 skills/grape-remote 单独分发），无法 import src/api.mjs，
   // 表达式必须与其保持逐字一致；README 宣称 API client / doctor / takeover scripts 共用该覆盖点。
   const home = String(process.env.GRAPE_HOME || '').trim() || join(homedir(), '.grape')
   const authFile = process.env.GRAPE_AUTH_FILE || join(home, 'config.json')
-  if (!existsSync(authFile)) return ''
+  if (!existsSync(authFile)) return { authFile, cfg: null }
   try {
     // 剥 BOM，与 src/api.mjs 的文件通道处理一致
-    const cfg = JSON.parse(readFileSync(authFile, 'utf-8').replace(/^\uFEFF/, ''))
-    return cfg.base_url || cfg.baseUrl || ''
+    return { authFile, cfg: JSON.parse(readFileSync(authFile, 'utf-8').replace(/^\uFEFF/, '')) }
   } catch {
-    return ''
+    return { authFile, cfg: null }
   }
 }
 
+function fileBaseUrl() {
+  const { cfg } = readAuthFile()
+  return cfg ? (cfg.base_url || cfg.baseUrl || '') : ''
+}
+
+/**
+ * 会话级凭据（report / request-finish）：env 优先，其次文件通道；用户级 token 一律不当会话凭据
+ * （否则会话端点会 required_auth：tko_ 与 grape_ 是两套身份）。
+ * @returns {{base: string, token: string, source: string, authFile: string}}
+ */
 export function resolveCreds() {
   const base = String(process.env.GRAPE_BASE_URL || fileBaseUrl() || 'https://www.grapedev.cn').replace(/\/$/, '')
-  const token = process.env.GRAPE_SESSION_TOKEN || process.env.GRAPE_API_TOKEN || ''
-  return { base, token }
+  const { authFile, cfg } = readAuthFile()
+  const direct = String(process.env.GRAPE_SESSION_TOKEN || '').trim()
+  if (direct && isSessionToken(direct)) return { base, token: direct, source: 'env:GRAPE_SESSION_TOKEN', authFile }
+  const fileToken = String(cfg?.token || '').trim()
+  if (fileToken && isSessionToken(fileToken)) return { base, token: fileToken, source: `file:${authFile}`, authFile }
+  return { base, token: '', source: '', authFile }
+}
+
+/**
+ * 用户级凭据（finish）：`GRAPE_API_TOKEN` 优先，其次文件通道；会话级 token 不能推进流水线。
+ * @returns {{token: string, source: string}}
+ */
+export function resolveUserToken() {
+  const { authFile, cfg } = readAuthFile()
+  const api = String(process.env.GRAPE_API_TOKEN || '').trim()
+  if (api && !isSessionToken(api)) return { token: api, source: 'env:GRAPE_API_TOKEN' }
+  const fileToken = String(cfg?.token || '').trim()
+  if (fileToken && !isSessionToken(fileToken)) return { token: fileToken, source: `file:${authFile}` }
+  return { token: '', source: '' }
 }
 
 export function parseArgv(argv) {

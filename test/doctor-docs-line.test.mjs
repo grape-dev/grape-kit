@@ -16,11 +16,12 @@ const ROOT = fileURLToPath(new URL('..', import.meta.url))
 const ENTRY = join(ROOT, 'grape-kit.mjs')
 const DOC_LINE = 'Documentation: https://gitcode.com/grape-dev/grape-kit'
 
-/** 改动前帮助本体逐行快照（4 行用法 + 10 个 --target 行），仅用于「其余行不变」的锁定 */
+/** 帮助本体逐行快照（5 行用法 + 10 个 --target 行；Issue #84 增 `--takeover` 用法行），仅用于「其余行不变」的锁定 */
 const HELP_BODY = [
-  '用法: node setup.mjs install|uninstall|doctor [--target opencode|workbuddy|codearts|officeace|dsh|codex|openclaw|hermes|atomcode|trae] [--probe]',
+  '用法: node setup.mjs install|uninstall|doctor [--target opencode|workbuddy|codearts|officeace|dsh|codex|openclaw|hermes|atomcode|trae] [--probe] [--takeover]',
   '      node setup.mjs uninstall [--target <宿主>] [--clean-global] [--dry-run]   同时清理 ~/.grape 凭据与使用痕迹（--dry-run 先预览）',
   '      node setup.mjs auth init --token <grape_...> [--base-url <url>]   凭据唯一写入入口（文件通道 + env 指引）',
+  '      node setup.mjs doctor --takeover                                   接管前自检（git PATH / credential helper / token / 会话凭据 / 环境 / 权限）',
   '      node setup.mjs intro                   重看安装后能力地图（与宿主无关，随时可用）',
   '  --target opencode   opencode',
   '  --target workbuddy  workbuddy（WorkBuddy）',

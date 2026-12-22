@@ -23,6 +23,7 @@ import { resolveCredentials, getBaseUrl, grapeHome, readAuthChannel, npxCacheRoo
 import { classifyRegQuery, REG_QUERY } from './src/registry.mjs'
 import { CREDENTIAL_ENV_KEYS, BACKUP_NAMESPACE, scanRcResidues, cleanCredentialChannels } from './src/credential-channels.mjs'
 import { changelogVersionCheck } from './src/changelog-check.mjs'
+import { runTakeoverDoctor } from './src/takeover-doctor.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const DEFAULT_SCRIPT = resolve(HERE, 'grape-kit-mcp.mjs')
@@ -628,7 +629,7 @@ async function doctorOfficeace(probe) {
 /**
  * dsh 装配位置：`$DSH_HOME || ~/.dsh`，MCP 客户端以 Cordis patch 行挂在 web profile。
  * `GRAPE_DSH_PATCH` 覆盖 patch 文件路径（实机 profile 差异 / 用例隔离，对齐 GRAPE_CODEARTS_CONFIG）。
- * 口径：dsh 走 MCP 最小路径（54 工具零改动复用），原生 Cordis 插件形态由 grape-dsh 承载，二者并存。
+ * 口径：dsh 走 MCP 最小路径（55 工具零改动复用），原生 Cordis 插件形态由 grape-dsh 承载，二者并存。
  */
 function dshPaths() {
   const dshHome = String(process.env.DSH_HOME || '').trim() || join(homedir(), '.dsh')
@@ -2088,6 +2089,24 @@ async function doctorAll(probe) {
   console.log('  提示：doctor --target <宿主> 可查看单宿主详情（skill 副本 / OfficeAce 导入状态等）')
 }
 
+/**
+ * Issue #84 · `doctor --takeover`：接管前自检（与 MCP 工具 `grape_takeover_doctor` 共用同一检查模块）。
+ * 只读、零网络、零写盘；输出沿用 printChecks 的三态（ok→[ok]、warn/unknown→[--]、fail→[!!]），
+ * 每项非 ok 附一行「修复」。退出码语义：存在 fail → 1，否则 0（warn/unknown 不阻断）。
+ */
+async function doctorTakeover() {
+  const cwd = process.cwd()
+  const res = runTakeoverDoctor({ cwd, env: process.env, platform: cliPlatform() })
+  console.log(`\n接管前自检（doctor --takeover，只读零网络）\n  工作区: ${cwd}`)
+  const lines = res.checks.map((c) => [c.id, `${c.status === 'ok' ? 'ok' : c.status === 'fail' ? '' : 'note'}（${c.detail}）`])
+  printChecks(lines)
+  for (const c of res.checks) if (c.repair) console.log(`      修复（${c.id}）：${c.repair}`)
+  const s = res.summary
+  console.log(`  结论: ok ${s.ok} / warn ${s.warn} / fail ${s.fail} / unknown ${s.unknown} — ` +
+    (res.verdict === 'fail' ? '存在必须修复项（预检不阻断接管，但对应步骤会失败）' : res.verdict === 'warn' ? '有告警项，建议先按修复命令处理' : '通过'))
+  if (res.verdict === 'fail') process.exit(1)
+}
+
 const HOSTS = {
   opencode: {
     label: 'opencode',
@@ -2627,9 +2646,10 @@ function printResidualHint() {
  *  `help` / 无参 / `--help` / `-h` / `<子命令> --help` 一律走这里——帮助文本是 CLI 契约面，
  *  再散写一份就会让末行文档链接只出现在某个入口（Spec AC1 要求 doctor --help 末尾也在场）。 */
 function printUsage() {
-  console.log(`用法: node setup.mjs install|uninstall|doctor [--target ${SUPPORTED_TARGETS.join('|')}] [--probe]`)
+  console.log(`用法: node setup.mjs install|uninstall|doctor [--target ${SUPPORTED_TARGETS.join('|')}] [--probe] [--takeover]`)
   console.log('      node setup.mjs uninstall [--target <宿主>] [--clean-global] [--dry-run]   同时清理 ~/.grape 凭据与使用痕迹（--dry-run 先预览）')
   console.log('      node setup.mjs auth init --token <grape_...> [--base-url <url>]   凭据唯一写入入口（文件通道 + env 指引）')
+  console.log('      node setup.mjs doctor --takeover                                   接管前自检（git PATH / credential helper / token / 会话凭据 / 环境 / 权限）')
   console.log('      node setup.mjs intro                   重看安装后能力地图（与宿主无关，随时可用）')
   for (const [name, host] of Object.entries(HOSTS)) console.log(`  --target ${name.padEnd(10)} ${host.label}`)
   // 用户常从帮助里找项目入口：末行固定给仓库主页（测试锁末行，勿插到中间）
@@ -2685,7 +2705,10 @@ if (cmd === 'intro') {
     }
   }
   // doctor 未显式指定 --target 时汇总全部宿主；install/uninstall 仍默认 opencode
-  if (cmd === 'doctor' && !process.argv.slice(2).some((a) => a === '--target' || a.startsWith('--target='))) {
+  if (cmd === 'doctor' && process.argv.includes('--takeover')) {
+    // 接管前自检与宿主装配检查正交：显式 --takeover 时不进 doctorAll/--target 分支
+    await doctorTakeover()
+  } else if (cmd === 'doctor' && !process.argv.slice(2).some((a) => a === '--target' || a.startsWith('--target='))) {
     await doctorAll(!!arg('probe'))
   } else if (cleanGlobalWanted && !targetExplicit) {
     // QA 复审 P1（#20）：`uninstall --clean-global` 是 README 与残留提示推荐的主命令，
