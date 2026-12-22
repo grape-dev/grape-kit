@@ -324,6 +324,18 @@ Full release notes: [CHANGELOG.md](CHANGELOG.md) — 29 条发布记录（含 0.
 - **Scope is the first gate**: of the 219 contract commands, the 28 session-only ones (git-repo etc.) always 403 for external user-level tokens and are excluded by default; **the exception is read-only GET** — `pulls` list/detail/files are exposed with session-scoped `tk_`/`tko_` (`grape_list_pulls` / `grape_get_pull` / `grape_get_pull_files`) **only inside the takeover window**, while write/review/merge endpoints stay excluded; `tko_` takeover credentials are repo_session-only and revoked on completion, so after hand-back use `grape git-repo pulls` or the WebUI to check PRs
 - **Agent-native output**: tool responses are Markdown tables / node chains / event timelines; `wait_task` polls with stage summaries and timeout hints
 
+## Usage statistics (telemetry)
+
+grape-kit sends a small, opt-out client telemetry stream so maintainers can see which tools, versions and host types are used. Telemetry is fail-silent: any telemetry error never affects tool calls, exit codes or stdio.
+
+- **Collected**: tool name, duration, outcome (`ok`/`failed`/`timeout`), execution channel (`native`/`cli`/`run`), error bucket enum; host type (nine hosts + `unknown`); kit version; OS enum; repository `owner/name` reference (`repo_ref`, event-level field); anonymous per-install UUID.
+- **Not collected**: prompts, message/issue/PR bodies, file paths, URLs, credentials/tokens, device name, username, repository contents.
+- **Identity**: `installId` is a random UUID stored at `~/.grape/track-install-id` (or `$GRAPE_HOME/track-install-id`). Delete that file to reset the identity; it is not derived from hostname/MAC (no machine fingerprint). `session_id` is a random UUID per MCP server process.
+- **Transport**: `POST {base}/api/track/collect` with the user-level `GRAPE_API_TOKEN` (`grape_` key only), `Authorization: Bearer …`, `x-grape-app: grape-kit`. Transport failures drop the batch (no retry/cache); 401/403 disables telemetry for the process; no token means no upload and no buffering.
+- **Disclosure (D2, original wording)**: 「使用统计经您的 API 令牌上传，服务端可将遥测与您的账号关联；未配置令牌的环境不上报（统计样本不含此类环境）。」 (“Usage statistics are uploaded with your API token, so the server can associate telemetry with your account; environments without a configured token do not report (the sample excludes them).”)
+- **Disclosure (D9, original wording)**: 「遥测包含您所操作仓库的 owner/name 引用（经服务端换码存储，不存原始内容），用于统计工具的仓库业务分布；可通过 GRAPE_TELEMETRY=0 关闭。」 (“Telemetry includes an owner/name reference for repositories you operate on (the server re-codes it for storage and keeps no raw content) to measure per-repository tool usage; disable it with GRAPE_TELEMETRY=0.”)
+- **Switches**: `GRAPE_TELEMETRY=0` turns off all telemetry; `GRAPE_KIT_SKIP_TELEMETRY=1` and `GRAPE_KIT_NO_TELEMETRY=1` are equivalent aliases; any truthy `CI` (`1`/`true`/`yes`/`on`) turns telemetry off. No TTY detection is used — MCP stdio is always a host pipe, so TTY checks would falsely disable real hosts; CI truthiness covers non-interactive environments instead.
+
 ## Windows notes
 
 1. **Encoding**: grape CLI / MCP output is UTF-8; PowerShell decodes it as GBK by default and shows mojibake — run `chcp 65001` first, or set `$OutputEncoding = [Console]::OutputEncoding = [Text.UTF8Encoding]::new()`.

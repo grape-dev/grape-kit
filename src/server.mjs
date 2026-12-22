@@ -14,6 +14,13 @@ import { runGrape, GrapeCliError } from './cli.mjs'
 import { waitTaskNative, GrapeApiError, api } from './api.mjs'
 import { toolDefs, findTool } from './tools.mjs'
 import * as lifecycleModule from './lifecycle.mjs'
+import {
+  getDefaultTelemetry,
+  trackSessionStart,
+  classifyTelemetryError,
+  clampDuration,
+  extractRepoRef,
+} from './telemetry.mjs'
 
 const PKG = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
 
@@ -53,6 +60,9 @@ export function createServer(deps = {}) {
   const lifecycle = deps.lifecycleModule || lifecycleModule
   const _runGrape = deps.runGrape || runGrape
   const _waitTask = deps.waitTask || waitTaskNative   // v0.3.0：原生轮询（无 CLI 冷启动）；测试可注入旧版
+  const telemetry = deps.telemetry || getDefaultTelemetry()
+
+  try { trackSessionStart(telemetry) } catch { /* 遥测全静默 */ }
 
   const server = new Server(
     { name: "grape-kit", version: PKG.version },
@@ -62,71 +72,103 @@ export function createServer(deps = {}) {
   server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: toolDefs() }))
 
   server.setRequestHandler(CallToolRequestSchema, async (req) => {
-    const name = req.params.name
-    const args = req.params.arguments || {}
-    const tool = findTool(name)
-    if (!tool) {
-      return { content: [{ type: 'text', text: `未知工具: ${name}` }], isError: true }
-    }
+    const started = Date.now()
+    const reqName = req.params?.name || ''
+    const reqArgs = req.params?.arguments || {}
+    const meta = { channel: 'cli', outcome: 'ok', errClass: '' }
     try {
-      let json
-      if (tool.run) {
-        // 多步工具（等待/级联解析/凭据生成）：自持执行逻辑。
-        // 契约：waitBased 工具返回 {json,...}；其余 run() 工具直接返回结果值。
-        const r = await tool.run(args, { runGrape: _runGrape, waitTask: _waitTask, apiModule, lifecycle })
-        json = tool.waitBased ? { ...r.json, timedOut: !!r.timedOut, polls: r.polls } : r
-      } else if (tool.native) {
-        // v0.3.0 传输层原生化：优先原生 HTTP（无 Python/CLI 依赖）。
-        // 401 宽触发回退 CLI（CLI 可能有自己的缓存通道），但回退仅作最佳努力：
-        // CLI 不可用/失败时回抛原始 native 401，保留 hintFor(401) 的 token 失效指引；
-        // 其余 API 错误如实上抛，不进入回退。
-        try {
-          json = await tool.native(args)
-        } catch (e) {
-          if (e instanceof GrapeApiError && e.status === 401) {
-            try {
-              const r = await _runGrape(tool.buildArgs(args))
-              json = r.json
-            } catch {
+      const name = req.params.name
+      const args = reqArgs
+      const tool = findTool(name)
+      if (!tool) {
+        meta.outcome = 'failed'
+        meta.errClass = 'local_error'
+        return { content: [{ type: 'text', text: `未知工具: ${name}` }], isError: true }
+      }
+      try {
+        let json
+        if (tool.run) {
+          // 多步工具（等待/级联解析/凭据生成）：自持执行逻辑。
+          // 契约：waitBased 工具返回 {json,...}；其余 run() 工具直接返回结果值。
+          meta.channel = 'run'
+          const r = await tool.run(args, { runGrape: _runGrape, waitTask: _waitTask, apiModule, lifecycle })
+          json = tool.waitBased ? { ...r.json, timedOut: !!r.timedOut, polls: r.polls } : r
+        } else if (tool.native) {
+          // v0.3.0 传输层原生化：优先原生 HTTP（无 Python/CLI 依赖）。
+          // 401 宽触发回退 CLI（CLI 可能有自己的缓存通道），但回退仅作最佳努力：
+          // CLI 不可用/失败时回抛原始 native 401，保留 hintFor(401) 的 token 失效指引；
+          // 其余 API 错误如实上抛，不进入回退。
+          try {
+            meta.channel = 'native'
+            json = await tool.native(args)
+          } catch (e) {
+            if (e instanceof GrapeApiError && e.status === 401) {
+              try {
+                meta.channel = 'cli'
+                const r = await _runGrape(tool.buildArgs(args))
+                json = r.json
+              } catch {
+                meta.channel = 'native'
+                throw e
+              }
+            } else {
               throw e
             }
-          } else {
-            throw e
           }
+        } else {
+          // CLI 通道（grape git 等少数场景）
+          meta.channel = 'cli'
+          const r = await _runGrape(tool.buildArgs(args))
+          json = r.json
         }
-      } else {
-        // CLI 通道（grape git 等少数场景）
-        const r = await _runGrape(tool.buildArgs(args))
-        json = r.json
+        let text
+        try {
+          text = tool.render(json)
+        } catch {
+          text = undefined
+        }
+        if (!text) text = '```json\n' + JSON.stringify(json, null, 2).slice(0, 8000) + '\n```'
+        return { content: [{ type: 'text', text }] }
+      } catch (err) {
+        const c = classifyTelemetryError(err)
+        meta.outcome = c.outcome
+        meta.errClass = c.errClass
+        if (err instanceof GrapeApiError) {
+          const hint = err.hint ? `\n\n${err.hint}` : ''
+          // 技能上传等校验失败会一次返回多条 detail.errors：全量透出，截断只留第一条
+          // 会让宿主按残缺信息反复试错（测试报告 D3 第四坑）。
+          const errs = Array.isArray(err.detailErrors) && err.detailErrors.length
+            ? `\n\n校验未通过（${err.detailErrors.length} 条，逐条改）：\n- ${err.detailErrors.join('\n- ')}`
+            : ''
+          return { content: [{ type: 'text', text: `grape API 失败（${err.status}）：${err.message}${errs}${hint}` }], isError: true }
+        }
+        const code = err instanceof GrapeCliError ? err.code : 1
+        const hint =
+          code === 401
+            ? '\n\n提示：token 无效或过期，请检查 GRAPE_API_TOKEN。'
+            : code === 403
+              ? '\n\n提示：可能是 session_only 端点（外部 grape_ token 不可用，属预期边界）或权限不足。'
+              : code === 127
+                ? ''
+                : ''
+        return { content: [{ type: 'text', text: `grape CLI 失败（exit=${code}）：${err.message}${hint}` }], isError: true }
       }
-      let text
-      try {
-        text = tool.render(json)
-      } catch {
-        text = undefined
-      }
-      if (!text) text = '```json\n' + JSON.stringify(json, null, 2).slice(0, 8000) + '\n```'
-      return { content: [{ type: 'text', text }] }
     } catch (err) {
-      if (err instanceof GrapeApiError) {
-        const hint = err.hint ? `\n\n${err.hint}` : ''
-        // 技能上传等校验失败会一次返回多条 detail.errors：全量透出，截断只留第一条
-        // 会让宿主按残缺信息反复试错（测试报告 D3 第四坑）。
-        const errs = Array.isArray(err.detailErrors) && err.detailErrors.length
-          ? `\n\n校验未通过（${err.detailErrors.length} 条，逐条改）：\n- ${err.detailErrors.join('\n- ')}`
-          : ''
-        return { content: [{ type: 'text', text: `grape API 失败（${err.status}）：${err.message}${errs}${hint}` }], isError: true }
-      }
-      const code = err instanceof GrapeCliError ? err.code : 1
-      const hint =
-        code === 401
-          ? '\n\n提示：token 无效或过期，请检查 GRAPE_API_TOKEN。'
-          : code === 403
-            ? '\n\n提示：可能是 session_only 端点（外部 grape_ token 不可用，属预期边界）或权限不足。'
-            : code === 127
-              ? ''
-              : ''
-      return { content: [{ type: 'text', text: `grape CLI 失败（exit=${code}）：${err.message}${hint}` }], isError: true }
+      const c = classifyTelemetryError(err)
+      meta.outcome = c.outcome
+      meta.errClass = c.errClass
+      throw err
+    } finally {
+      try {
+        telemetry.trackToolInvoke({
+          name: reqName,
+          durationMs: clampDuration(Date.now() - started),
+          outcome: meta.outcome,
+          channel: meta.channel,
+          errClass: meta.errClass,
+          repoRef: extractRepoRef(reqArgs),
+        })
+      } catch { /* 遥测故障绝不影响工具调用 */ }
     }
   })
 

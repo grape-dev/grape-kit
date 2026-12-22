@@ -324,6 +324,18 @@ npx -y @grape-dev/grape-kit intro     # 随时重看能力地图
 - **scope 是第一道门禁**：契约 219 命令中 session_only 的 28 个（git-repo 等）对外部用户级 token 必 403，默认排除；**例外是只读 GET**——`pulls` 列表/详情/files 以会话级 `tk_`/`tko_` 纳入工具面（`grape_list_pulls` / `grape_get_pull` / `grape_get_pull_files`），**仅接管窗口内可用**；写/评审/合 PR 端点仍一律不纳入；`tko_` 接管凭据仅 repo_session 能力、结束即吊销，交回后核对 PR 改用 `grape git-repo pulls` 或 WebUI
 - **无 UI 补偿**：工具返回即 Markdown 表格 / 节点链 / 事件时间线；`wait_task` 轮询带阶段摘要与超时提示
 
+## 使用统计（遥测）
+
+grape-kit 会上报少量可关闭的客户端遥测，帮助维护者了解工具、版本与宿主类型的使用分布。遥测全程静默：任何遥测故障都不影响工具调用、退出码与 stdio。
+
+- **采集面**：工具名、耗时、成败（`ok`/`failed`/`timeout`）、执行通道（`native`/`cli`/`run`）、错误枚举桶；宿主类型（九宿主 + `unknown`）；kit 版本；操作系统枚举；所操作仓库的 `owner/name` 引用（事件级字段 `repo_ref`）；按安装生成的匿名 UUID。
+- **不采面**：prompt、正文/issue/PR 内容、文件路径、URL、凭据/token、设备名、用户名、仓库内容。
+- **身份**：`installId` 为随机 UUID，落盘 `~/.grape/track-install-id`（或 `$GRAPE_HOME/track-install-id`），删除该文件即重置；不采机器指纹（hostname/MAC 哈希不采纳）。`session_id` 为每个 MCP server 进程随机生成。
+- **传输**：`POST {base}/api/track/collect`，使用用户级 `GRAPE_API_TOKEN`（仅 `grape_` Key）、`Authorization: Bearer …`、`x-grape-app: grape-kit`。传输失败丢批不重试/不缓存；401/403 进程内自禁用；未配置令牌静默不上报、不缓存不补发。
+- **D2 代价句（原文）**：「使用统计经您的 API 令牌上传，服务端可将遥测与您的账号关联；未配置令牌的环境不上报（统计样本不含此类环境）。」
+- **D9 仓库引用句（原文）**：「遥测包含您所操作仓库的 owner/name 引用（经服务端换码存储，不存原始内容），用于统计工具的仓库业务分布；可通过 GRAPE_TELEMETRY=0 关闭。」
+- **开关清单**：`GRAPE_TELEMETRY=0` 一票关族；`GRAPE_KIT_SKIP_TELEMETRY=1` / `GRAPE_KIT_NO_TELEMETRY=1` 等价别名；`CI` 为真值（`1`/`true`/`yes`/`on`）自动关闭。**不使用 TTY 判定**：MCP server stdio 恒为宿主管道，判 TTY 会误杀全部真实宿主，非交互环境由 CI 真值开关承载。
+
 ## Windows 注意事项
 
 1. **编码**：grape CLI / MCP 输出 UTF-8，PowerShell 默认按 GBK 解码会显示乱码——先 `chcp 65001`，或设置 `$OutputEncoding = [Console]::OutputEncoding = [Text.UTF8Encoding]::new()`。
