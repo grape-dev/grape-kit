@@ -2,18 +2,18 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { TOOLS, toolDefs, findTool } from '../src/tools.mjs'
+import { TOOLS, TOOL_NAMES, toolDefs, findTool } from '../src/tools.mjs'
 import { GrapeApiError } from '../src/api.mjs'
 import * as R from '../src/render.mjs'
 
-test('工具面共 55 个且命名规范', () => {
-  assert.equal(TOOLS.length, 55)
+test('工具面数量与 TOOL_NAMES 同源且命名规范', () => {
+  assert.equal(TOOLS.length, TOOL_NAMES.size)
   for (const t of TOOLS) {
     assert.match(t.name, /^grape_[a-z_]+$/)
     assert.ok(t.description.length >= 12, `${t.name} 描述过短`)
     assert.equal(t.schema.type, 'object')
   }
-  assert.equal(toolDefs().length, 55)
+  assert.equal(toolDefs().length, TOOL_NAMES.size)
   assert.ok(findTool('grape_trigger_pipeline'))
   assert.equal(findTool('nope'), null)
 })
@@ -23,9 +23,18 @@ test('高危/越权命令不在工具面', () => {
   for (const banned of ['terminate', 'delete', 'remove', 'git_repo', 'token']) {
     assert.ok(![...names].some((n) => n.includes(banned)), `工具面不应含 ${banned}`)
   }
-  // Issue #31：credential 收窄为「一次性本仓券」单一入口，其它 credential 形态仍不得暴露
+  // Issue #31：credential 收窄为「一次性本仓券」单一入口。
+  // 设备凭据（runtime credential）是另一类对象：scope 切换与列表只读，不暴露任何
+  // 密钥值（服务端列表本就不返回明文），故按白名单放行。
+  const CREDENTIAL_TOOLS = new Set([
+    'grape_git_credential',              // 一次性本仓券（Issue #31）
+    'grape_list_runtime_credentials',    // 设备凭据列表（只读，无密钥）
+    'grape_switch_credential_scope',     // 设备凭据 scope 切换（个人 ↔ 仓库）
+  ])
   for (const n of names) {
-    if (n.includes('credential')) assert.equal(n, 'grape_git_credential', `credential 只允许 grape_git_credential，实际 ${n}`)
+    if (n.includes('credential')) {
+      assert.ok(CREDENTIAL_TOOLS.has(n), `credential 只允许白名单内工具，实际 ${n}`)
+    }
   }
 })
 

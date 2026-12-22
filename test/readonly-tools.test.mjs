@@ -54,14 +54,14 @@ const FILES = [
 // 若上游（如 CLI 合并多页后）给了 _pagination，changed_files 才是权威总数。
 const FILES_PAGED = { _pagination: { page: 1, per_page: 100, total_pages: 1, changed_files: 24, has_more: false }, files: FILES }
 
-test('T1 只读工具齐备：4 个工具、描述声明只读、无写/合并入参', () => {
-  for (const name of ['grape_list_pulls', 'grape_get_pull', 'grape_get_pull_files', 'grape_get_issue_review_result']) {
+test('T1 只读工具齐备：5 个工具、描述声明只读、无写/合并入参', () => {
+  for (const name of ['grape_list_pulls', 'grape_get_pull', 'grape_get_pull_files', 'grape_get_issue_review_result', 'grape_list_runtime_credentials']) {
     const t = findTool(name)
     assert.ok(t, `缺 ${name}`)
     assert.match(t.description, /只读/, `${name} 描述必须声明只读`)
     assert.equal(t.schema.type, 'object')
   }
-  for (const name of ['grape_list_pulls', 'grape_get_pull', 'grape_get_pull_files']) {
+  for (const name of ['grape_list_pulls', 'grape_get_pull', 'grape_get_pull_files', 'grape_list_runtime_credentials']) {
     const props = Object.keys(findTool(name).schema.properties)
     for (const forbidden of ['merge', 'approve', 'body', 'title', 'head', 'base']) {
       assert.ok(!props.includes(forbidden), `${name} 不得带写 PR 入参 ${forbidden}`)
