@@ -91,14 +91,18 @@ const cliCheck = () => {
 /** 当前生效凭据来源：env > 一次性 env > 文件通道；用户看不到优先级结果，doctor 必须显式给出。
  *  判定用 resolveCredentials 的结构化 sourceKind（runtime/env/file），不做 source 字符串反推
  *  （QA 判断项：与 priorityChecks 的 sourceKind 并存两套判定属 Primitive Obsession）。 */
-function credentialSourceCheck() {
+function credentialSourceCheck(opts = {}) {
   const c = resolveCredentials(process.env)
   const label =
     c.sourceKind === 'runtime' ? '一次性 env GRAPE_API_TOKEN_ONCE'
       : c.sourceKind === 'env' ? '环境变量 GRAPE_API_TOKEN'
         : c.sourceKind === 'file' ? `文件 ${String(c.source).slice('file:'.length)}`
           : ''
-  return ['当前生效凭据来源', c.token ? `ok（${label}；base_url=${c.baseUrl}，不回显 token）` : '未配置（需先配置凭据）：看上一行修复动作']
+  if (!c.token && opts.mcpCredHit) {
+    // 宿主 MCP env 已注入而 shell 三档未命中：两通道分列，不把 shell 侧缺失渲染成失败
+    return ['当前生效凭据来源', 'note（shell 侧未命中：宿主 MCP env 已注入、MCP 进程实际生效；CLI 进程需另给凭据）']
+  }
+  return ['当前生效凭据来源', c.token ? `ok（shell 侧生效：${label}；base_url=${c.baseUrl}，不回显 token）` : '未配置（shell 侧；需先配置凭据）：看上一行修复动作']
 }
 /**
  * base_url 展示：值取自 getBaseUrl()（唯一事实源），此处只「补一份来源标签」——env / 文件通道 / 默认。
@@ -127,14 +131,14 @@ function priorityChecks() {
   const checks = []
 
   checks.push([
-    '凭据优先级 ① runtime（GRAPE_API_TOKEN_ONCE，仅进程内）',
+    '凭据优先级 ① runtime（shell 侧：GRAPE_API_TOKEN_ONCE，仅进程内）',
     env.GRAPE_API_TOKEN_ONCE
       ? 'ok（命中，当前生效；仅本进程）'
       : 'note（未命中：未设置，仅一次性参数场景使用）',
   ])
 
   checks.push([
-    '凭据优先级 ② env（GRAPE_API_TOKEN / GRAPE_BASE_URL）',
+    '凭据优先级 ② env（shell 侧：GRAPE_API_TOKEN / GRAPE_BASE_URL）',
     env.GRAPE_API_TOKEN
       ? (c.sourceKind === 'env' ? 'ok（命中，当前生效）' : 'note（已设置，被 runtime 覆盖）')
       : 'note（未命中：GRAPE_API_TOKEN 为空）',
@@ -146,11 +150,11 @@ function priorityChecks() {
   else if (!f.cfg || !f.cfg.token) fileDetail = `note（未命中：文件存在但无 token（${f.authFile}））`
   else if (c.sourceKind === 'file') fileDetail = `ok（命中，当前生效（${f.authFile}；不回显 token））`
   else fileDetail = `note（已配置，被更高优先级覆盖（${f.authFile}））`
-  checks.push(['凭据优先级 ③ file（GRAPE_AUTH_FILE 或 GRAPE_HOME/config.json）', fileDetail])
+  checks.push(['凭据优先级 ③ file（shell 侧：GRAPE_AUTH_FILE 或 GRAPE_HOME/config.json）', fileDetail])
   return checks
 }
 
-const envChecks = () => {
+const envChecks = (opts = {}) => {
   const f = readAuthChannel()
   const c = resolveCredentials(process.env)
   const fileToken = f.exists && !f.parseError && f.cfg && f.cfg.token
@@ -158,15 +162,17 @@ const envChecks = () => {
   // QA 复审（合入后基线）可疑项：runtime 档已命中时 env/file 未命中不是失败——
   // 否则同一屏「[!!] 未设置」与「[ok] 一次性命中」并存，与「没有 [!!] 即就绪」自相矛盾。
   // Issue #38：无凭据档不再写 (FAIL)——它只是缺配置，按三态约定渲染成 [!!] 并给修复动作即可。
-  if (c.token && c.sourceKind === 'runtime') tokenLine = 'note（未设置：runtime 档 GRAPE_API_TOKEN_ONCE 已命中，当前生效，不影响使用）'
-  else if (process.env.GRAPE_API_TOKEN) tokenLine = 'ok（已设置，不回显）'
-  else if (fileToken) tokenLine = `ok（文件通道 ${f.authFile}）`
+  // Issue #82：三档结论统一标「shell 侧」限定词；WorkBuddy 宿主 MCP env 已注入时 shell 侧未命中降到 note。
+  if (c.token && c.sourceKind === 'runtime') tokenLine = 'note（shell 侧未设置：runtime 档 GRAPE_API_TOKEN_ONCE 已命中，当前生效，不影响使用）'
+  else if (process.env.GRAPE_API_TOKEN) tokenLine = 'ok（shell 侧已设置，不回显）'
+  else if (fileToken) tokenLine = `ok（文件通道 ${f.authFile}；shell 侧）`
   else if (f.exists && f.parseError) tokenLine = `未设置（需修复配置）：${f.authFile} 解析失败（内容不回显）`
-  else tokenLine = '未设置（需配置凭据）：打开 https://www.grapedev.cn/app/#account/profile 生成用户级 API Key（自部署实例用「你的地址/app/#account/profile」），用环境变量或 ~/.grape/config.json 提供'
+  else if (opts.mcpCredHit) tokenLine = 'note（shell 侧未命中：宿主 MCP env 已注入、MCP 进程实际生效，不影响 MCP 工具调用；CLI 进程需 export GRAPE_API_TOKEN 或 auth init）'
+  else tokenLine = '未设置（需配置凭据）：shell 侧三档未命中；打开 https://www.grapedev.cn/app/#account/profile 生成用户级 API Key（自部署实例用「你的地址/app/#account/profile」），用环境变量或 ~/.grape/config.json 提供'
   return [
     (() => { const { base, source } = baseUrlInfo(); return ['GRAPE_BASE_URL', `ok（${base}；来源=${source}）`] })(),
     ['GRAPE_API_TOKEN', tokenLine],
-    credentialSourceCheck(),
+    credentialSourceCheck(opts),
     ...priorityChecks(),
   ]
 }
@@ -210,7 +216,7 @@ function changelogCheck() {
   return changelogVersionCheck({ pkgVersion, changelogText: text }).line
 }
 /** 裸 doctor 与全部宿主共用的基础序列（CHANGELOG 版本节放末尾，不影响既有行的位置与语义） */
-const baseChecks = () => [nodeCheck(), ...envChecks(), ['CHANGELOG 版本节', changelogCheck()]]
+const baseChecks = (opts = {}) => [nodeCheck(), ...envChecks(opts), ['CHANGELOG 版本节', changelogCheck()]]
 /** 单宿主详情与裸 doctor 汇总共用的检查序列（CLI 位于 node 之后），避免位置切片耦合 */
 const baseChecksWithCli = () => [nodeCheck(), cliCheck(), ...envChecks(), ['CHANGELOG 版本节', changelogCheck()]]
 /** 契约连通性探针：返回值必须自带三态前缀（printChecks 按前缀渲染，裸字符串一律 [!!]）。
@@ -408,15 +414,47 @@ function detectWorkbuddy() {
   return detectJsonEntry(workbuddyPaths().mcpJson, 'mcpServers')
 }
 
+/**
+ * 宿主 MCP 生效凭据（Issue #82）：读 WorkBuddy `mcpServers.grape-kit.env.GRAPE_API_TOKEN`。
+ * 与 shell 侧三档（runtime/env/file）是两条通道——宿主配置里的 token 只注入 MCP 连接器进程，
+ * doctor 与 MCP 是不同进程，故这里只读配置、零网络、不落明文（仅返回前缀 3 字符 + 长度指纹）。
+ * 状态区分：no-file（未装配）/ error（配置损坏）/ absent（条目在但未注入 env）/ present（命中）。
+ */
+function mcpEntryEnvToken() {
+  const file = workbuddyPaths().mcpJson
+  if (!existsSync(file)) return { state: 'no-file', path: file }
+  let cfg
+  try { cfg = JSON.parse(readFileSync(file, 'utf8')) } catch { return { state: 'error', path: file } }
+  const env = cfg?.mcpServers?.['grape-kit']?.env
+  const tok = env && typeof env === 'object' ? env.GRAPE_API_TOKEN : undefined
+  if (typeof tok !== 'string' || !tok.trim()) return { state: 'absent', path: file }
+  const t = tok.trim()
+  return { state: 'present', path: file, fingerprint: `${t.slice(0, 3)}…（长度 ${t.length}）` }
+}
+
+/** MCP 生效凭据检查行：命中 [ok]；未注入/未装配/配置损坏均 [--]（不误报成凭据缺失） */
+function workbuddyMcpCredCheck(tok) {
+  const label = 'workbuddy MCP 进程实际生效凭据（mcpServers.grape-kit.env）'
+  if (tok.state === 'error') return [label, 'note（跳过：宿主 mcp.json 配置损坏，先修复或移走该文件（见上一行））']
+  if (tok.state === 'no-file') return [label, 'note（未装配：宿主 mcp.json 不存在，见上一行）']
+  if (tok.state === 'absent') return [label, 'note（未注入：MCP 与 shell 均按文件通道取凭据）']
+  return [label, 'ok（已注入 MCP 进程；shell 侧未命中不影响 MCP 工具调用）']
+}
+
 /** workbuddy 卸载预览（--dry-run）：与 uninstallWorkbuddy 同一路径/判定，只列不删 */
 function planUninstallWorkbuddy() { return planUninstallSteps(inspectUninstallWorkbuddy(), WORKBUDDY_COPY) }
 
 async function doctorWorkbuddy(probe) {
   const p = workbuddyPaths()
-  const checks = baseChecks()
+  const mcpTok = mcpEntryEnvToken()
+  // 宿主 MCP env 命中时 shell 侧三档未命中按 note 降级（#38 同款），需在构建基础序列前得知
+  const checks = baseChecks({ mcpCredHit: mcpTok.state === 'present' })
   const found = detectWorkbuddy()
   checks.push(entryCheck('workbuddy mcpServers.grape-kit', found, 'npx -y @grape-dev/grape-kit install --target workbuddy'))
-  checks.push(['workbuddy skill 副本', existsSync(join(p.skillsDir, 'grape-remote', 'SKILL.md')) ? 'ok' : '未安装'])
+  checks.push(workbuddyMcpCredCheck(mcpTok))
+  checks.push(['workbuddy skill 副本', existsSync(join(p.skillsDir, 'grape-remote', 'SKILL.md'))
+    ? 'ok'
+    : '未安装（不影响 MCP 工具面；影响本宿主内 agent 的引导与操作纪律，可 install --target workbuddy 补齐）'])
   if (probe) {
     checks.push(['契约连通性', connectivityCheck(getBaseUrl())])
     checks.push(...(await authProbeChecks()))

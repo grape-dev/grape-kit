@@ -6,6 +6,10 @@
 
 ## Unreleased
 
+### Added
+
+- **WorkBuddy 新用户接入引导与 doctor 凭据口径（#82）**：① `doctor --target workbuddy` 新增「workbuddy MCP 进程实际生效凭据（`mcpServers.grape-kit.env`）」检查行——命中 → `[ok]`（已注入 MCP 进程；shell 侧未命中不影响 MCP 工具调用），未注入 → `[--]`（MCP 与 shell 均按文件通道取凭据），配置不存在/解析失败 → `[--]` 未装配 / 配置损坏（不误报凭据缺失）；shell 侧三档（runtime / env / file）结论统一标「shell 侧」限定词，且 MCP env 命中而 shell 三档未命中时 `GRAPE_API_TOKEN` 与凭据来源行按 note 降级（沿用 #38 口径，不渲染 `[!!]`），全程不回显 token（仅内部指纹 = 前缀 3 字符 + 长度，不落明文）。② `workbuddy skill 副本` 未安装行补影响面：不影响 MCP 工具面、影响本宿主内 agent 的引导与操作纪律，并给出 `install --target workbuddy` 补齐命令。③ `skills/grape-remote/SKILL.md` 新增「第一步：入口与干净会话（WorkBuddy 5.13.2）」小节（`发现 → 专家 → Grape → 召唤`、必须新建任务/旧会话隔离、登录恢复改用 Chrome 打开同一 URL）与「宿主 MCP env 命中而 shell 三档未命中属预期、不必 `auth init`」排障口径；双语 README WorkBuddy 节同步。④ 新增 `test/doctor-workbuddy-mcp-cred.test.mjs` 回归用例（MCP env 命中降级 / 未注入不回归 / 配置不存在与损坏 / shell 命中 MCP 未注入 / skill 副本影响面 / 不回显明文）。`case.md` 不在本仓，案例文档更新按 Spec Out of Scope 跨仓交付。不发版：`package.json` version 未改。
+
 ## 0.5.5-rc (2026-12-22)
 
 > **npm next 通道候选版（rc，测试版先行路径为用户所定）**：以 `npm publish --tag next` 发布——latest 仍指 0.5.4，`npm i -g @grape-dev/grape-kit` 默认不落本版。载荷为 #85 客户端遥测实装（`telemetry.mjs` 咽喉埋点 / 脱敏 / 失败静默 / 环境开关，详见 Added 节）；E2E 装机验证（真实宿主调工具→track 表见行→看板格出数）通过后转正式，版本号升 0.6.0 归用户裁决。

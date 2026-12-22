@@ -157,6 +157,8 @@ npx -y @grape-dev/grape-kit install --target workbuddy
 
 Writes `~/.workbuddy/mcp.json` (`mcpServers.grape-kit`, via npx — no global install) + skill to `~/.workbuddy/skills/grape-remote/`. **Just restart the host session** — no manual "trust" step is needed (verified: the server spawns without an authorization prompt). Credentials go through environment variables — **never** write them into mcp.json.
 
+**First run on WorkBuddy 5.13.2**: there is no "expert marketplace" entry any more — open `Discover → Experts → Grape → Summon` (`发现 → 专家 → Grape → 召唤`), then **create a new task** before you start. Never resume an old Grape session: it carries previous context and pollutes results (discard it and create a new workspace/task). A new task having no Grape tag by default is expected. If the "log in again" dialog opens a blank page in IE, copy that login URL and open the same URL in **Chrome**, then go back to the new task. `doctor --target workbuddy` reports **host MCP effective credentials** (`mcpServers.grape-kit.env`) separately from **shell-side** credentials (runtime / env / file): when MCP env is injected, shell-side misses are informational notes and the MCP tools work — you do **not** need `auth init`.
+
 ```bash
 npx -y @grape-dev/grape-kit doctor --target workbuddy --probe
 npx -y @grape-dev/grape-kit update --target workbuddy
