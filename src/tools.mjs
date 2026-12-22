@@ -1560,9 +1560,12 @@ function sceneConflictHint(owner, repo, copies) {
   return `可复用已有副本：\`grape_set_repo_scene(owner="${owner}", repo="${repo}", scene_id="${firstId}")\`（需用户确认）；`
     + '或换名重试：`grape_apply_scene(..., display_name="<新名字>")`。'
 /* ── Issue #80：Coding 交付校验三态与交叉取证（PR 列表 + Issue 关联，有界短重试） ── */
+/* ── Issue #80：Coding 交付校验三态与交叉取证（PR 列表分页全量 + 结构化关联，有界短重试） ── */
 
 export const DELIVERY_VERIFY_MAX_RETRIES = 2
 export const DELIVERY_VERIFY_BACKOFF_MS = 1000
+export const DELIVERY_PULL_PAGE_SIZE = 100
+export const DELIVERY_PULL_MAX_PAGES = 50
 
 const defaultDeliverySleep = (ms) => new Promise((r) => setTimeout(r, ms))
 const deliveryTextOf = (json) => String(json?.result ?? json?.result_text ?? json?.summary ?? '')
@@ -1722,57 +1725,119 @@ export function matchLinkedPr(pulls, issueNumber) {
   return closedCandidate || textCandidate || null
 }
 
+/** 401/403/required_auth 属凭据通道边界：立即 fail-open，不应当瞬断重试（S5） */
+export function isAuthChannelError(err) {
+  if (!err) return false
+  if (err instanceof GrapeApiError) return err.status === 401 || err.status === 403 || err.code === 'required_auth'
+  const status = Number(err.status ?? err.statusCode ?? 0)
+  if (status === 401 || status === 403) return true
+  if (String(err.code ?? '') === 'required_auth') return true
+  const msg = String(err.message ?? err)
+  return /\b(?:401|403)\b/.test(msg) || /required_auth/i.test(msg)
+}
+
 /**
- * 交叉核验 Coding 交付：查询 PR 列表 + Issue 关联，有界短重试（≤ maxRetries 次退避）。
- * 任一取数失败 fail-open 到 unverified；查询成功且双向无命中才判 missing。
- * 结果文本自带 PR 线索但列表/关联尚未回写时判 unverified（带线索），不判零交付。
+ * 按真实 /api/git-repo/{owner}/{repo}/pulls 响应形状（数组元素，无 pulls 包裹）分页全量取 PR。
+ * 默认每页 100 条并翻到空页/重复页；遇服务端忽略 page 参数或达到页数上限时标记 truncated，
+ * 由调用方 fail-open 到 unverified，不把未查完当成零交付。
+ */
+async function listAllPulls(apiModule, owner, repo, { pageSize, maxPages } = {}) {
+  const perPage = Number.isInteger(pageSize) && pageSize > 0 ? pageSize : DELIVERY_PULL_PAGE_SIZE
+  const limit = Number.isInteger(maxPages) && maxPages > 0 ? maxPages : DELIVERY_PULL_MAX_PAGES
+  const rows = []
+  const seen = new Set()
+  for (let page = 1; page <= limit; page += 1) {
+    const res = await apiModule.listPulls(owner, repo, { state: 'all', page, per_page: perPage })
+    const pageRows = pullRows(res)
+    if (!pageRows.length) return { pulls: rows, truncated: false }
+    let added = 0
+    for (const p of pageRows) {
+      const num = pullNumberOf(p)
+      const key = num > 0 ? `#${num}` : `${pullUrlOf(p)}|${pullBranchOf(p)}|${String(p?.title ?? '')}`
+      if (seen.has(key)) continue
+      seen.add(key)
+      rows.push(p)
+      added += 1
+    }
+    const meta = res && !Array.isArray(res) && typeof res === 'object' ? res : null
+    if (meta && meta.has_more === false) return { pulls: rows, truncated: false }
+    if (added === 0) return { pulls: rows, truncated: page > 1 && pageRows.length >= perPage }
+    if (page === limit) return { pulls: rows, truncated: true }
+    if (meta && meta.has_more === true) continue
+  }
+  return { pulls: rows, truncated: true }
+}
+
+/**
+ * 交叉核验 Coding 交付：按真实数组形状分页全量查询 PR 列表（head 分支 feat/issue-N 或 PR 结构化
+ * close_related_issue 等关联字段），非通道边界失败做 ≤ maxRetries 次退避重试。
+ * 401/403/required_auth 立即 fail-open（不重试），保留 GrapeApiError.hint 供渲染给异通道；
+ * 分页未查完同样 fail-open 到 unverified；仅在完整查询成功且无命中时判 missing。
+ * 结果文本自带 PR 线索但列表尚未回写时判 unverified（带可读线索字符串），不判零交付。
  */
 export async function verifyCodingDelivery(json, options = {}) {
   const apiModule = options.apiModule || api
   const sleepFn = options.sleep || defaultDeliverySleep
   const maxRetries = Number.isInteger(options.maxRetries) ? Math.max(0, options.maxRetries) : DELIVERY_VERIFY_MAX_RETRIES
   const backoffMs = Number.isFinite(options.backoffMs) ? Math.max(0, options.backoffMs) : DELIVERY_VERIFY_BACKOFF_MS
-  const clue = extractPrClue(deliveryTextOf(json))
+  const clue = R.clueText(extractPrClue(deliveryTextOf(json))) || null
   const { owner, repo, issueNumber } = extractDeliveryContext(json)
   if (!owner || !repo || !issueNumber) {
     return { state: R.DELIVERY_STATES.UNVERIFIED, pr: null, clue, reason: '缺少 owner/repo/issue 信息，无法交叉核验 PR' }
   }
   let listError = ''
-  let issueError = false
+  let listHint = ''
+  let channelBoundary = ''
+  let truncated = false
   let inconclusive = null
   for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
     // 错误状态按轮重置：以末轮结果定论，避免前轮瞬断污染次轮成功空结果（落不到 missing）
     listError = ''
-    issueError = false
-    const [pullsRes, issueRes] = await Promise.allSettled([
-      apiModule.listPulls(owner, repo, { state: 'all' }),
-      typeof apiModule.issueDetail === 'function' ? apiModule.issueDetail(owner, repo, issueNumber) : Promise.resolve(null),
-    ])
-    if (pullsRes.status === 'rejected') {
-      listError = String(pullsRes.reason?.message ?? pullsRes.reason ?? 'PR 查询失败')
+    listHint = ''
+    channelBoundary = ''
+    truncated = false
+    try {
+      const listed = await listAllPulls(apiModule, owner, repo, {
+        pageSize: options.pullPageSize,
+        maxPages: options.pullMaxPages,
+      })
+      truncated = !!listed.truncated
+      const matched = matchLinkedPr(listed.pulls, issueNumber)
+      if (matched && matched.deliverable) {
+        return { state: R.DELIVERY_STATES.DELIVERED, pr: matched, clue: clue || R.clueText(matched) || null, reason: '' }
+      }
+      if (matched) inconclusive = matched
+    } catch (e) {
+      listError = String(e?.message ?? e ?? 'PR 查询失败')
+      listHint = String(e?.hint ?? '').trim()
+      if (isAuthChannelError(e)) channelBoundary = 'auth'
     }
-    if (issueRes.status === 'rejected') issueError = true
-    const rows = [
-      ...pullRows(pullsRes.status === 'fulfilled' ? pullsRes.value : null),
-      ...pullRows(issueRes.status === 'fulfilled' ? issueRes.value : null),
-    ]
-    const matched = matchLinkedPr(rows, issueNumber)
-    if (matched && matched.deliverable) return { state: R.DELIVERY_STATES.DELIVERED, pr: matched, clue, reason: '' }
-    if (matched) inconclusive = matched
+    if (channelBoundary || truncated) break
     if (attempt < maxRetries) await sleepFn(backoffMs)
   }
-  if (listError) return { state: R.DELIVERY_STATES.UNVERIFIED, pr: null, clue, reason: `PR 查询失败：${listError}` }
-  if (issueError) return { state: R.DELIVERY_STATES.UNVERIFIED, pr: null, clue, reason: 'Issue 关联查询失败，无法确认是否零交付' }
+  if (listError) {
+    return {
+      state: R.DELIVERY_STATES.UNVERIFIED,
+      pr: null,
+      clue,
+      reason: `PR 查询失败：${listError}`,
+      ...(listHint ? { hint: listHint } : {}),
+      ...(channelBoundary ? { channel_boundary: channelBoundary } : {}),
+    }
+  }
+  if (truncated) {
+    return { state: R.DELIVERY_STATES.UNVERIFIED, pr: null, clue, reason: 'PR 列表超过分页上限未查完，无法确认是否零交付' }
+  }
   if (inconclusive) {
     return {
       state: R.DELIVERY_STATES.UNVERIFIED,
       pr: inconclusive,
-      clue: inconclusive.url || clue,
+      clue: R.clueText(inconclusive) || clue,
       reason: inconclusive.reason || 'PR 关联尚未证实',
     }
   }
-  if (clue) return { state: R.DELIVERY_STATES.UNVERIFIED, pr: null, clue, reason: '事件文本提及 PR，但列表/关联尚未回写证实' }
-  return { state: R.DELIVERY_STATES.MISSING, pr: null, clue: null, reason: 'PR 列表与 Issue 关联均无命中' }
+  if (clue) return { state: R.DELIVERY_STATES.UNVERIFIED, pr: null, clue, reason: '事件文本提及 PR，但列表尚未回写证实' }
+  return { state: R.DELIVERY_STATES.MISSING, pr: null, clue: null, reason: 'PR 列表分页全量查询均无命中' }
 }
 
 /** 把交付结论写回任务 json：保留原错误码，仅叠加 delivery/severity（unverified 不置 failed） */
@@ -1787,8 +1852,10 @@ export function applyDeliveryVerdict(json, delivery) {
       state,
       severity,
       pr: delivery?.pr || null,
-      clue: delivery?.clue || null,
+      clue: R.clueText(delivery?.clue) || null,
       reason: delivery?.reason || '',
+      ...(delivery?.hint ? { hint: String(delivery.hint) } : {}),
+      ...(delivery?.channel_boundary ? { channel_boundary: delivery.channel_boundary } : {}),
     },
     delivery_state: state,
     severity,
@@ -1837,11 +1904,11 @@ export const TOOLS = [
   {
     name: 'grape_get_task_status',
     description:
-      '按事件序列号（trigger 返回的 seq）查询流水线任务当前状态，也是 `grape_wait_task` 给出 unverified 后的复查入口。' +
-      '【返回什么】Coding 终态命中交付校验失败时会走与 `grape_wait_task` 同一套交叉取证口径（PR 列表 + Issue 关联，≤2 次退避重试），' +
-      '在返回 json 上叠加 `delivery` / `delivery_state` / `severity`（三态 delivered/unverified/missing）并改写 `status`：' +
+      '什么时候用：按事件序列号（trigger 返回的 seq）查询流水线任务当前状态，也是 `grape_wait_task` 给出 unverified 后的复查入口；什么时候别用：等待任务到终态用 `grape_wait_task`，不要用本工具轮询或替代等待。' +
+      '【返回什么】Coding 终态命中交付校验失败时会走与 `grape_wait_task` 同一套交叉取证口径（按真实数组形状分页全量查询 PR 列表，匹配 head 分支 feat/issue-N 或 close_related_issue 等结构化关联；非通道边界失败做 ≤2 次退避重试；401/403/required_auth 立即 fail-open 不重试并保留原 hint 与异通道提示），' +
+      '在返回 json 上叠加 `delivery` / `delivery_state` / `severity`（三态 delivered/unverified/missing；`delivery` 含 state/severity/pr/clue/reason，通道边界另含 hint/channel_boundary，clue 为可读字符串 PR #N/URL）并改写 `status`：' +
       'delivered→status=completed、unverified→status=warning（不判 failed、不派生 runtime_blocked）、missing 保留 failed；' +
-      '非 coding 节点（如 sre/qa）失败不做归一改写。未归一的旧事件无结构化三态时兜底 unverified，不直接判零交付。',
+      '非 coding 节点（如 sre/qa）失败不做归一改写。未归一的旧事件无结构化三态时兜底 unverified，不直接判零交付；unverified 遇 401/403 时下一步走 `grape git-repo pulls` / WebUI，勿直接重试本工具。',
     schema: { type: 'object', properties: { seq: num('事件序列号') }, required: ['seq'] },
     buildArgs(a) { return ['events', 'detail', '--seq', String(a.seq)] },
     async native(a) { return api.taskStatus(a.seq) },
@@ -1873,12 +1940,13 @@ export const TOOLS = [
   {
     name: 'grape_wait_task',
     description:
-      '阻塞等待流水线任务到终态（completed/failed/cancelled）或超时；长任务先看 `grape_get_task_status` 当前位置，超时后改用 `grape_get_task_status` 复查而非无限等待。' +
-      '默认上限 300 秒。当 Coding 终态命中 CODING_DELIVERY_UNVERIFIED 时，先交叉查询 PR 列表（head 分支 feat/issue-N）与 Issue 关联并做 ≤2 次秒级退避重试，' +
-      '归一为 delivered / unverified / missing 三态：delivered 附 PR 链接；unverified 仅输出 warning + 线索，不置 failed、不派生 runtime_blocked，' +
-      '输出含复查方式；仅双向核验均无命中的 missing 才渲染「零交付」；PR 查询失败 fail-open 到 unverified。' +
-      '【返回什么】终态 json 新增 `delivery`（{state,severity,pr,clue,reason}）/ `delivery_state` / `severity` 字段，且 `status` 可能为 `warning`：' +
-      'delivered→status=completed、unverified→status=warning、missing 保留 failed；非 coding 节点失败不改写。delivered/unverified 渲染时同口径清洗 summary/result 的零交付措辞。',
+      '什么时候用：阻塞等待流水线任务到终态（completed/failed/cancelled）或超时；什么时候别用：只想看一次当前位置、或等不到终态后的复查用 `grape_get_task_status`，不要用本工具无限等待。长任务先看当前位置，超时后改用复查。' +
+      '默认上限 300 秒。当 Coding 终态命中 CODING_DELIVERY_UNVERIFIED 时，先按真实数组形状分页全量查询 PR 列表（head 分支 feat/issue-N 或 close_related_issue 等结构化关联），' +
+      '非通道边界失败做 ≤2 次秒级退避重试；遇 401/403/required_auth 立即 fail-open 不重试，保留原 hint 并给出 `grape git-repo pulls` / WebUI 异通道。' +
+      '归一为 delivered / unverified / missing 三态：delivered 附 PR 链接；unverified 仅输出 warning + 可读线索（PR #N/URL），不置 failed、不派生 runtime_blocked，' +
+      '非通道边界失败给 `grape_get_task_status` 复查方式、通道边界失败给 `grape git-repo pulls` / WebUI 异通道；仅分页全量核验均无命中的 missing 才渲染「零交付」；PR 查询失败或分页未查完 fail-open 到 unverified。' +
+      '【返回什么】终态 json 新增 `delivery`（{state,severity,pr,clue,reason,hint?,channel_boundary?}）/ `delivery_state` / `severity` 字段，clue 为可读字符串，且 `status` 可能为 `warning`：' +
+      'delivered→status=completed、unverified→status=warning、missing 保留 failed；非 coding 节点失败不改写。delivered/unverified 渲染时同口径清洗 summary/result 的零交付措辞并保留长度上限。',
     schema: {
       type: 'object',
       properties: {

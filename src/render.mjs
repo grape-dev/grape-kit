@@ -458,6 +458,24 @@ export function deliverySeverity(raw) {
 const DELIVERY_ZERO_RE = /零交付|未交付/g
 const scrubZeroDeliveryText = (v) => String(v ?? '').replace(DELIVERY_ZERO_RE, '交付未证实')
 
+/** 线索归一：对象/历史结构 → 可读字符串（优先 clue.clue / URL，其次 PR #N），不输出原始 JSON */
+export function clueText(clue) {
+  if (clue === null || clue === undefined) return ''
+  if (typeof clue === 'string') return clue.trim()
+  if (typeof clue === 'number') return Number.isFinite(clue) && clue > 0 ? `PR #${clue}` : ''
+  if (typeof clue === 'object') {
+    const rawClue = clue.clue
+    if (typeof rawClue === 'string' && rawClue.trim()) return rawClue.trim()
+    for (const k of ['url', 'html_url', 'web_url']) {
+      const u = clue[k]
+      if (typeof u === 'string' && u.trim()) return u.trim()
+    }
+    const n = Number(clue.number ?? clue.pr_number ?? clue.iid ?? 0)
+    if (Number.isFinite(n) && n > 0) return `PR #${n}`
+  }
+  return ''
+}
+
 /**
  * 从任务/事件 json 读取交付态：优先结构化 delivery / delivery_state；
  * 历史事件仅有 failure_info.error_code=CODING_DELIVERY_UNVERIFIED 时按「文本是否提及 PR」兜底推断
@@ -469,11 +487,11 @@ export function inferDelivery(data) {
   const d = (data.delivery && typeof data.delivery === 'object') ? data.delivery : null
   if (d && d.state) {
     const state = normalizeDeliveryState(d.state)
-    return { ...d, state, severity: deliverySeverity(state) }
+    return { ...d, state, severity: deliverySeverity(state), clue: clueText(d.clue) || null }
   }
   if (data.delivery_state) {
     const state = normalizeDeliveryState(data.delivery_state)
-    return { state, severity: deliverySeverity(state), pr: data.delivery_pr || null, clue: data.delivery_clue || null, reason: data.delivery_reason || '' }
+    return { state, severity: deliverySeverity(state), pr: data.delivery_pr || null, clue: clueText(data.delivery_clue) || null, reason: data.delivery_reason || '' }
   }
   const fi = (data.failure_info && typeof data.failure_info === 'object') ? data.failure_info : {}
   const code = String(fi.error_code ?? data.error_code ?? '')
@@ -488,6 +506,15 @@ export function inferDelivery(data) {
   return null
 }
 
+function deliveryRecoveryLine(delivery, seq) {
+  const hint = String(delivery.hint ?? '').trim()
+  if (delivery.channel_boundary === 'auth' || hint) {
+    const next = hint ? (/[。；;.\s]$/.test(hint) ? hint : `${hint}；`) : ''
+    return `下一步：${next}异通道：grape git-repo pulls list --state all / WebUI 核对 PR 交付（401/403 属凭据通道边界，勿用同一工具直接重试）`
+  }
+  return `复查方式：grape_get_task_status(seq=${seq})`
+}
+
 function deliveryRenderLine(delivery, seq) {
   const state = delivery.state
   if (state === DELIVERY_STATES.DELIVERED) {
@@ -497,9 +524,9 @@ function deliveryRenderLine(delivery, seq) {
   }
   if (state === DELIVERY_STATES.UNVERIFIED) {
     const pr = delivery.pr || {}
-    const clue = delivery.clue || (typeof pr === 'string' ? pr : (pr.url || pr.html_url || (pr.number ? `PR #${pr.number}` : '')))
+    const clue = clueText(delivery.clue) || clueText(pr)
     const reason = delivery.reason || 'PR 关联尚未证实'
-    return `⚠️ 交付未证实（unverified）：${reason}${clue ? ` · 线索：${typeof clue === 'string' ? clue : JSON.stringify(clue)}` : ''}；不置 failed、不派生 runtime_blocked。复查方式：grape_get_task_status(seq=${seq})`
+    return `⚠️ 交付未证实（unverified）：${reason}${clue ? ` · 线索：${clue}` : ''}；不置 failed、不派生 runtime_blocked。${deliveryRecoveryLine(delivery, seq)}`
   }
   return `交付: missing（零交付）${delivery.reason ? `：${delivery.reason}` : ''}`
 }
@@ -523,7 +550,7 @@ export function renderTaskStatus(data) {
     : st === 'completed' ? '已完成' : st === 'failed' ? '❌ 失败——可 force 重派：让 agent 调 grape_trigger_pipeline(force) 或重试' : st === 'running' ? '执行中——稍后说「查 seq ' + seq + '」继续跟' : data.status ?? '-'
   lines.push(`└─ ${verdict}`)
   if (delivery) lines.push('', deliveryRenderLine(delivery, seq))
-  if (data.summary) lines.push('', `摘要: ${scrubText ? scrubZeroDeliveryText(data.summary) : String(data.summary).slice(0, 600)}`)
+  if (data.summary) lines.push('', `摘要: ${(scrubText ? scrubZeroDeliveryText(data.summary) : String(data.summary)).slice(0, 600)}`)
   if (data.result) {
     const result = scrubText ? scrubZeroDeliveryText(data.result) : String(data.result)
     lines.push('', `结果: ${result.slice(0, 1200)}`)
