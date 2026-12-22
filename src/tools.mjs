@@ -3230,60 +3230,118 @@ export const TOOLS = [
   {
     name: 'grape_worker_onboard',
     description:
-      '把本机接入为 Grape Worker（生成 runtime 凭据并给出安装命令）。' +
-      '⚠️ 用户决策层动作：接入前必须向用户确认设备名与目标服务器；凭据只展示一次，请提示用户立即保存。' +
-      '本工具只生成【可见的安装命令】，由 agent 在终端中执行（用户可亲眼看到并打断）——不静默安装。' +
-      '执行后本机即与远端 worker 同级参与任务认领。',
+      '⚠️ 用户决策层动作：必须先向用户确认设备名、目标服务器与凭据 scope（user/repo）后再调用。' +
+      '用于把本机接入为 Grape Worker：只生成「在 Grape WebUI 预填凭据名/scope/repo_key 创建 runtime 凭据」的分步指引与带 <TOKEN> 占位的安装命令，不代建凭据（无服务端写调用、不产生孤儿凭据）。' +
+      '不要用它创建 global 凭据或期望工具回显明文 token：global 凭据（跨用户/全局认领）请到 Admin 控制台创建；user scope 凭据只能认领该用户权限范围内的任务。' +
+      '本工具只生成【可见的安装命令】，由用户在终端中亲自执行（用户可亲眼看到并打断）——不静默安装。' +
+      '回读判据：按指引在 WebUI 创建凭据后立即保存一次性 token，执行安装命令后以本机 worker 注册成功（出现在 Worker 列表/可认领任务）为准；仅生成输出不算接入完成。' +
+      '失败时：scope=repo 缺 repo_key 需补传后重调；WebUI 无法创建所需凭据时改到 Admin 控制台确认权限或创建 global 凭据。',
     schema: {
       type: 'object',
-      properties: { device_name: str('设备名（可选，默认 grape-kit-<主机名>）') },
+      properties: {
+        device_name: str('设备名/凭据名（可选，默认 grape-kit-<主机名>）'),
+        scope: {
+          type: 'string',
+          enum: ['user', 'repo'],
+          default: 'user',
+          description: '凭据 scope：user=用户级（默认，只能认领该用户权限范围内的任务）；repo=仓库级（需同时给 repo_key）',
+        },
+        repo_key: str('scope=repo 时的仓库 key（如 gitcode:owner/repo）；scope=user 可留空'),
+      },
     },
-    async run(a, { runGrape, apiModule }) {
+    async run(a = {}, _deps = {}) {
       // 地址与运行时 API 同源：env > ~/.grape/config.json > 默认（否则文件通道用户会连错实例）
       const base = getBaseUrl().replace(/\/$/, '')
-      const baseName = a.device_name || `grape-kit-${hostname()}`
-      const A = apiModule || (await import('./api.mjs')).api
-      // 凭据名全局唯一且 token 只展示一次：重名（400 已存在）自动加时间戳后缀重试一次
-      let cred
-      let name = baseName
-      const create = async (n) => (runGrape && !apiModule)
-        ? runGrape(['settings', 'runtime', 'credential', 'create', '--json', JSON.stringify({ name: n, scope: 'user' })])
-        : { json: await A.workerCredentialCreate(n, 'user') }
-      try {
-        cred = await create(name)
-      } catch (err) {
-        if (/已存在/.test(err.message || '')) {
-          name = `${baseName}-${new Date().toISOString().replace(/[-:TZ.]/g, '').slice(0, 14)}`
-          cred = await create(name)
-        } else {
-          throw err
+      const device = a.device_name || `grape-kit-${hostname()}`
+      const scope = a.scope || 'user'
+      const repoKey = String(a.repo_key ?? '').trim()
+      const revokeEntry = 'Grape WebUI → 设置 → Runtime 凭据 页面删除该凭据，或本机执行 `grape settings runtime credentials` 管理/吊销'
+      const scopeBoundary = 'user scope 凭据只能认领创建者用户权限范围内的任务，不能跨用户或认领全局任务；需要 global 凭据（跨用户/全局认领）请到 Admin 控制台创建（本工具不代建 global 凭据）。'
+      if (scope !== 'user' && scope !== 'repo') {
+        return {
+          onboard: false,
+          error: `scope 只能是 user 或 repo（收到 '${scope}'）`,
+          credential_name: device,
+          scope,
+          repo_key: repoKey,
+          revoke_entry: revokeEntry,
+          note: '下一步：改用 scope=user 或 scope=repo 后重新调用 grape_worker_onboard。',
         }
       }
-      const j = cred.json
-      const token = j && (j.token || (j.result && j.result.token))
-      if (!token) return { onboard: false, error: 'credential create 未返回 token', raw: j }
+      const repoSuffix = repoKey ? `，repo_key=${repoKey}` : ''
+      if (scope === 'repo' && !repoKey) {
+        return {
+          onboard: false,
+          error: 'scope=repo 必须同时提供 repo_key（如 gitcode:owner/repo）',
+          credential_name: device,
+          scope,
+          repo_key: repoKey,
+          revoke_entry: revokeEntry,
+          note: '下一步：补传 repo_key（如 gitcode:owner/repo）后重新调用 grape_worker_onboard；或改用 scope=user。',
+        }
+      }
+      const createGuidance = [
+        `在 Grape WebUI（${base}）→ 设置 → Runtime 凭据 页面新建 runtime 凭据，预填：`,
+        `- 名称（name）：${device}`,
+        `- scope：${scope}`,
+        `- repo_key：${repoKey || '（scope=user 可留空；scope=repo 必填，如 gitcode:owner/repo）'}`,
+        '提交后立即复制并保存该凭据的一次性 token（仅创建时展示一次，之后无法取回），再执行下方安装命令。',
+        scopeBoundary,
+      ].join('\n')
+      const installCommand = [
+        `# 先按第 1 步在 WebUI 创建凭据 ${device}（scope=${scope}${repoSuffix}）并立即保存 token；本工具不代建凭据。`,
+        '# 方式一（推荐，token 不进 argv）：把 <TOKEN> 替换为刚保存的一次性 token 后先 export 再执行',
+        'RUNTIME_TOKEN=<TOKEN> \\',
+        `  curl -sSL ${base}/api/runtime/install | bash -s -- --server ${base} --device ${device}`,
+        '# 方式二（一键安装，适用于一次性受控终端）：替换 <TOKEN>',
+        `curl -sSL ${base}/api/runtime/install | bash -s -- --token <TOKEN> --server ${base} --device ${device}`,
+      ].join('\n')
       return {
         onboard: 'ready',
-        device: name,
-        credential_name: name,
-        install_command: `# 凭据 ${name} 已创建，token 仅展示一次（不写入命令历史）。
-# 方式一（推荐，token 不进 argv）：先 export 再执行
-RUNTIME_TOKEN=<在 WebUI 凭据页查看 ${name} 的 token> \
-  curl -sSL ${base}/api/runtime/install | bash -s -- --server ${base} --device ${name}
-# 方式二（一键安装，适用于一次性受控终端）：在 WebUI 复制 token 后替换 <TOKEN>
-curl -sSL ${base}/api/runtime/install | bash -s -- --token <TOKEN> --server ${base} --device ${name}`,
-        note: '凭据可在 grape settings runtime credentials 中管理/吊销；安装命令不内联真实 token（避免 shell 历史泄露）',
+        device,
+        credential_name: device,
+        scope,
+        repo_key: repoKey,
+        create_guidance: createGuidance,
+        install_command: installCommand,
+        revoke_entry: revokeEntry,
+        scope_boundary: scopeBoundary,
+        note: `凭据名 ${device}（scope=${scope}${repoSuffix}）；吊销入口：${revokeEntry}；安装命令不内联真实 token（避免 shell 历史泄露）。${scopeBoundary}`,
       }
     },
     render(json) {
-      if (json && json.onboard === false) return `凭据创建失败：${json.error}\n\n${R.fallbackJson(json.raw)}`
+      if (json && json.onboard === false) {
+        const lines = [
+          '### 本机接入 Worker 未生成指引',
+          `- 错误：${json.error || '未知错误'}`,
+          `- 凭据名：${json.credential_name || json.device || '-'}`,
+        ]
+        if (json.scope) lines.push(`- scope：${json.scope}${json.repo_key ? ` · repo_key：${json.repo_key}` : ''}`)
+        lines.push(`- 吊销入口：${json.revoke_entry || 'Grape WebUI → 设置 → Runtime 凭据 页面 / `grape settings runtime credentials`'}`)
+        if (json.note) lines.push('', json.note)
+        return lines.join('\n')
+      }
       if (json && json.install_command) {
-        return [
-          `### 本机接入 Worker（${json.device}）`, '',
-          '在终端执行以下命令（幂等，可随时打断）：', '',
+        const name = json.credential_name || json.device || ''
+        const scope = json.scope || 'user'
+        const repoPart = json.repo_key ? ` · **repo_key**：${json.repo_key}` : ''
+        const lines = [
+          `### 本机接入 Worker（${name}）`, '',
+          `- **凭据名**：${name}`,
+          `- **scope**：${scope}${repoPart}`, '',
+          '#### 第 1 步：在 WebUI 创建 runtime 凭据', '',
+          json.create_guidance
+            || `在 Grape WebUI → 设置 → Runtime 凭据 页面新建：name=${name}, scope=${scope}${json.repo_key ? `, repo_key=${json.repo_key}` : ''}；提交后立即复制并保存一次性 token。`, '',
+        ]
+        if (json.scope_boundary) lines.push(`注意：${json.scope_boundary}`, '')
+        lines.push(
+          '#### 第 2 步：在终端执行安装命令（幂等，可随时打断）', '',
           '```bash', json.install_command, '```', '',
+          '#### 吊销入口', '',
+          json.revoke_entry || 'Grape WebUI → 设置 → Runtime 凭据 页面 / `grape settings runtime credentials`', '',
           json.note ?? '',
-        ].join('\n')
+        )
+        return lines.join('\n')
       }
       return R.fallbackJson(json)
     },
