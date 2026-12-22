@@ -25,7 +25,27 @@ export const MAX_BATCH = 50
 export const BURST_WINDOW_MS = 60_000
 export const BURST_LIMIT = 50
 export const SHUTDOWN_FLUSH_MS = 3_000
+export const MAX_APP_VERSION_LEN = 16
 export const EVENT_NAME_RE = /^[a-z][a-z0-9_.]{2,63}$/
+
+export const HARNESSES = [
+  'opencode',
+  'workbuddy',
+  'codearts',
+  'officeace',
+  'dsh',
+  'codex',
+  'openclaw',
+  'hermes',
+  'atomcode',
+  'unknown',
+]
+
+export const OS_VALUES = ['darwin', 'linux', 'windows']
+export const OUTCOME_VALUES = ['ok', 'failed', 'timeout']
+export const CHANNEL_VALUES = ['native', 'cli', 'run']
+export const ERR_CLASS_VALUES = ['api_4xx', 'api_5xx', 'api_timeout', 'cli_error', 'local_error']
+export const VOICE_KIND_VALUES = ['complaint', 'wish', 'error_report']
 
 export const TELEMETRY_CONSTANTS = {
   QUEUE_MAX,
@@ -40,19 +60,56 @@ export const TELEMETRY_CONSTANTS = {
   BURST_WINDOW_MS,
   BURST_LIMIT,
   SHUTDOWN_FLUSH_MS,
+  MAX_APP_VERSION_LEN,
   EVENT_NAME_RE,
 }
 
 /** 事件目录 5 项（kit.voice.submit 仅目录播种，不实现发射位与收集端点） */
 export const EVENT_CATALOG = {
-  'kit.session.start': { type: 'sys', props: ['harness', 'app_version', 'os'] },
+  'kit.session.start': {
+    type: 'sys',
+    props: ['harness', 'app_version', 'os'],
+    schema: {
+      harness: { type: 'enum', values: HARNESSES },
+      app_version: { type: 'string', maxLen: MAX_APP_VERSION_LEN },
+      os: { type: 'enum', values: OS_VALUES },
+    },
+  },
   'kit.tool.invoke': {
     type: 'action',
     props: ['tool', 'duration_ms', 'outcome', 'channel', 'err_class'],
+    schema: {
+      tool: { type: 'string', maxLen: 64 },
+      duration_ms: { type: 'integer', min: 0, max: 600_000 },
+      outcome: { type: 'enum', values: OUTCOME_VALUES },
+      channel: { type: 'enum', values: CHANNEL_VALUES },
+      err_class: { type: 'enum', values: ERR_CLASS_VALUES, optional: true },
+    },
   },
-  'kit.tool.burst': { type: 'action', props: ['folded'] },
-  'sys.heartbeat': { type: 'sys', props: ['local_pv', 'local_events', 'dropped'] },
-  'kit.voice.submit': { type: 'action', props: ['kind', 'ok'] },
+  'kit.tool.burst': {
+    type: 'action',
+    props: ['folded'],
+    schema: {
+      folded: { type: 'integer', min: 0, max: 200 },
+    },
+  },
+  'sys.heartbeat': {
+    type: 'sys',
+    props: ['local_pv', 'local_events', 'dropped'],
+    schema: {
+      local_pv: { type: 'integer', min: 0 },
+      local_events: { type: 'integer', min: 0 },
+      dropped: { type: 'integer', min: 0 },
+    },
+  },
+  'kit.voice.submit': {
+    type: 'action',
+    props: ['kind', 'ok'],
+    schema: {
+      kind: { type: 'enum', values: VOICE_KIND_VALUES },
+      ok: { type: 'boolean' },
+    },
+  },
 }
 
 /** 键黑名单 22 词（命中 → 值替换 [redacted]，键保留） */
@@ -83,29 +140,16 @@ export const REDACT_KEYS = [
 
 /** 值形态黑名单 10 类（命中 → 值替换 [redacted]） */
 export const REDACT_VALUE_PATTERNS = [
-  /(?:^|[^A-Za-z0-9_])grape_[A-Za-z0-9-]{8,}/,
-  /(?:^|[^A-Za-z0-9_])tko_[A-Za-z0-9-]{8,}/,
-  /(?:^|[^A-Za-z0-9_])rta_[A-Za-z0-9-]{8,}/,
-  /(?:^|[^A-Za-z0-9_])tk_[A-Za-z0-9-]{8,}/,
+  /(?:^|[^A-Za-z0-9_])grape_[A-Za-z0-9-]{8,}(?![A-Za-z0-9_-])/,
+  /(?:^|[^A-Za-z0-9_])tko_[A-Za-z0-9-]{8,}(?![A-Za-z0-9_-])/,
+  /(?:^|[^A-Za-z0-9_])rta_[A-Za-z0-9-]{8,}(?![A-Za-z0-9_-])/,
+  /(?:^|[^A-Za-z0-9_])tk_[A-Za-z0-9-]{8,}(?![A-Za-z0-9_-])/,
   /\bBearer\s+[A-Za-z0-9._~+/=-]+/i,
   /\bsk-[A-Za-z0-9_-]{8,}/,
   /-----BEGIN/,
   /(?:^|[\s"'])[A-Za-z]:[\\/][^\s"']*/,
   /\\\\[^\s\\]+\\[^\s"']+/,
   /(?:^|[\s"'])(?:\/[^\s"']*)?\/(?:home|Users)\//,
-]
-
-export const HARNESSES = [
-  'opencode',
-  'workbuddy',
-  'codearts',
-  'officeace',
-  'dsh',
-  'codex',
-  'openclaw',
-  'hermes',
-  'atomcode',
-  'unknown',
 ]
 
 const REDACTED = '[redacted]'
@@ -161,17 +205,16 @@ export function sanitizeProps(input) {
 /** repo_ref 形状白名单：owner/repo、≤200 字符、无空白或多级路径 */
 export function validateRepoRef(value) {
   if (typeof value !== 'string') return ''
-  const v = value.trim()
-  if (!v || v.length > 200) return ''
-  if (!/^[^\s/]+\/[^\s/]+$/.test(v)) return ''
-  return v
+  if (!value || value.length > 200) return ''
+  if (!/^[^\s/]+\/[^\s/]+$/.test(value)) return ''
+  return value
 }
 
 /** 从 CallTool args 的 owner + repo 取唯一 repo_ref（无 repo 语义不带） */
 export function extractRepoRef(args) {
   if (!args || typeof args !== 'object') return ''
-  const owner = typeof args.owner === 'string' ? args.owner.trim() : ''
-  const repo = typeof args.repo === 'string' ? args.repo.trim() : ''
+  const owner = typeof args.owner === 'string' ? args.owner : ''
+  const repo = typeof args.repo === 'string' ? args.repo : ''
   if (!owner || !repo) return ''
   return validateRepoRef(`${owner}/${repo}`)
 }
@@ -283,9 +326,32 @@ export function clampDuration(ms) {
   return Math.max(0, Math.min(600_000, Math.round(n)))
 }
 
-const OUTCOMES = new Set(['ok', 'failed', 'timeout'])
-const CHANNELS = new Set(['native', 'cli', 'run'])
-const ERR_CLASSES = new Set(['api_4xx', 'api_5xx', 'api_timeout', 'cli_error', 'local_error'])
+const OUTCOMES = new Set(OUTCOME_VALUES)
+const CHANNELS = new Set(CHANNEL_VALUES)
+const ERR_CLASSES = new Set(ERR_CLASS_VALUES)
+
+function applyCatalogSchema(name, props) {
+  const schema = EVENT_CATALOG[name]?.schema
+  if (!schema) return props
+  const out = { ...props }
+  for (const [key, rule] of Object.entries(schema)) {
+    if (!Object.hasOwn(out, key)) continue
+    const value = out[key]
+    if (rule.type === 'string' && typeof value === 'string' && Number.isFinite(rule.maxLen)) {
+      out[key] = value.slice(0, rule.maxLen)
+    } else if (rule.type === 'integer' && typeof value === 'number' && Number.isFinite(value)) {
+      let n = Math.round(value)
+      if (Number.isFinite(rule.min)) n = Math.max(rule.min, n)
+      if (Number.isFinite(rule.max)) n = Math.min(rule.max, n)
+      out[key] = n
+    } else if (rule.type === 'enum' && Array.isArray(rule.values) && !rule.values.includes(value)) {
+      delete out[key]
+    } else if (rule.type === 'boolean' && typeof value !== 'boolean') {
+      delete out[key]
+    }
+  }
+  return out
+}
 
 /* ── 进程级 session.start 幂等（模块级 flag） ── */
 let sessionStartEmitted = false
@@ -322,17 +388,37 @@ function flushAllBounded(timeoutMs) {
   return Promise.race([work, cap])
 }
 
+const SIGNAL_NUMBERS = { SIGTERM: 15, SIGINT: 2 }
+
 function installSignalHandlers() {
   if (signalsInstalled) return
   signalsInstalled = true
-  const onSignal = () => {
-    flushAllBounded(SHUTDOWN_FLUSH_MS).finally(() => {
-      try { process.exit(0) } catch { /* ignore */ }
-    })
+  const handlers = new Map()
+  const restoreDefault = (signal) => {
+    for (const [sig, fn] of handlers) {
+      try { process.removeListener(sig, fn) } catch { /* ignore */ }
+    }
+    handlers.clear()
+    try {
+      process.kill(process.pid, signal)
+    } catch {
+      try { process.exit(128 + (SIGNAL_NUMBERS[signal] || 15)) } catch { /* ignore */ }
+    }
+  }
+  const onSignal = (signal) => {
+    if (handlers.size === 0) return
+    for (const [sig, fn] of handlers) {
+      try { process.removeListener(sig, fn) } catch { /* ignore */ }
+    }
+    handlers.clear()
+    flushAllBounded(SHUTDOWN_FLUSH_MS).finally(() => restoreDefault(signal))
   }
   try {
-    process.once('SIGTERM', onSignal)
-    process.once('SIGINT', onSignal)
+    for (const signal of ['SIGTERM', 'SIGINT']) {
+      const fn = () => onSignal(signal)
+      handlers.set(signal, fn)
+      process.on(signal, fn)
+    }
   } catch { /* ignore */ }
 }
 
@@ -354,7 +440,7 @@ export function createTelemetry(options = {}) {
   const heartbeatMinMs = Number(options.heartbeatMinMs) > 0 ? Number(options.heartbeatMinMs) : HEARTBEAT_MIN_MS
 
   const harness = detectHarness(env)
-  const appVersion = String(PKG.version)
+  const appVersion = String(options.appVersion ?? PKG.version).slice(0, MAX_APP_VERSION_LEN)
   const os = osName()
   const sessionId = randomId()
 
@@ -397,7 +483,7 @@ export function createTelemetry(options = {}) {
       name,
       type: catalog ? catalog.type : 'action',
       ts: clock(),
-      props: cleaned.props,
+      props: applyCatalogSchema(name, cleaned.props),
       sample: 1,
     }
     const repo = validateRepoRef(repository)
@@ -624,7 +710,7 @@ export function createTelemetry(options = {}) {
         } catch { /* ignore */ }
       }, flushIntervalMs)
       if (typeof timer.unref === 'function') timer.unref()
-      if (options.registerSignals !== false) installSignalHandlers()
+      if (options.registerSignals !== false && !isTelemetryDisabled(env)) installSignalHandlers()
     } catch { /* ignore */ }
   }
   return tracker
