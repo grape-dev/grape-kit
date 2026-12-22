@@ -70,6 +70,15 @@ test('R2 retry_event 描述讲清「什么时候别用」+ 决策门在首句', 
   assert.match(d, /回读判据/, '必须带回读判据')
 })
 
+test('R2b list_runtime_credentials 描述同时写清「什么时候用」与「什么时候别用」', () => {
+  const d = findTool('grape_list_runtime_credentials').description
+  assert.match(d, /什么时候用/, 'AGENTS 五规矩第 1 条：必须写什么时候用')
+  assert.match(d, /什么时候别用/, 'AGENTS 五规矩第 1 条：只读工具同样要写什么时候别用')
+  assert.match(d, /grape_worker_onboard/, '须指明建凭据走 grape_worker_onboard')
+  assert.match(d, /grape_switch_credential_scope/, '须指明切 scope 走 grape_switch_credential_scope')
+  assert.match(d, /只读/, '须明示本工具只读无副作用')
+})
+
 test('R3 switch_credential_scope 描述讲清与 convert 的边界，且不指路不存在的工具', () => {
   const d = findTool('grape_switch_credential_scope').description
   const firstSentence = d.split('。')[0]
@@ -241,6 +250,40 @@ test('R16 retry_event render：恢复后给出跟进方式', () => {
   })
   assert.match(out, /grape_get_task_status|grape_get_issue_events/)
   assert.match(out, /30s/, '必须提示幂等回放窗口，避免误判重复派发')
+})
+
+test('R16b retry_event render：pending/completed/cancelled 等非失败非执行中状态也必须给下一步', () => {
+  for (const st of ['pending', 'completed', 'cancelled']) {
+    const out = findTool('grape_retry_event').render({
+      seq: 42, task_id: 9, verified_status: st,
+    })
+    assert.match(out, new RegExp(st), `应回显回读状态 ${st}`)
+    assert.match(out, /grape_get_task_status|grape_get_issue_events/, `${st} 分支必须给复核入口`)
+  }
+})
+
+test('R16c retry_event native 回填 local_only/refresh_binding，render 显式标注实际选项', async () => {
+  const s = stubFetch((u) => {
+    if (u.includes('/api/events/detail/')) return { status: 200, body: { status: 'running' } }
+    return { status: 200, body: { ok: true, seq: 42, task_id: 9 } }
+  })
+  try {
+    await withEnv(USER_ENV, async () => {
+      const t = findTool('grape_retry_event')
+      const out = await t.native({ seq: 42, local_only: true, refresh_binding: true })
+      const text = t.render(out)
+      assert.match(text, /本机重试/, 'native 必须回填 local_only 供 render 标注')
+      assert.match(text, /重建/, 'native 必须回填 refresh_binding 供 render 标注')
+    })
+  } finally { s.restore() }
+})
+
+test('R16d 源码注释不再残留旧工具数 54 口径（tools/list 54 / 54 工具）', async () => {
+  const { readFile } = await import('node:fs/promises')
+  for (const f of ['scripts/smoke.mjs', 'grape-kit.mjs']) {
+    const src = await readFile(new URL(`../${f}`, import.meta.url), 'utf8')
+    assert.doesNotMatch(src, /tools\/list 54|54 工具/, `${f} 残留旧工具数 54，应同步为 57`)
+  }
 })
 
 test('R17 switch_credential_scope render 给出复核动作', () => {
