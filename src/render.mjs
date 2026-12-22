@@ -268,8 +268,8 @@ export function renderIssueDetail(data) {
 }
 
 /** 节点链：vod → issue → coding → qa → sre，带状态标记 */
-const NODE_ICON = { completed: '✅', running: '🏃', queued: '📦', failed: '❌', skipped: '⏭️', pending: '⏳', takeover: '🤝' }
-const NODE_TAG = { completed: '[OK]', running: '[RUN]', queued: '[QUEUE]', failed: '[FAIL]', skipped: '[SKIP]', pending: '[WAIT]', takeover: '[TAKEOVER]' }
+const NODE_ICON = { completed: '✅', running: '🏃', queued: '📦', failed: '❌', skipped: '⏭️', pending: '⏳', takeover: '🤝', warning: '⚠️' }
+const NODE_TAG = { completed: '[OK]', running: '[RUN]', queued: '[QUEUE]', failed: '[FAIL]', skipped: '[SKIP]', pending: '[WAIT]', takeover: '[TAKEOVER]', warning: '[WARN]' }
 const ST_CLASS = { completed: 'done', running: 'run', takeover: 'run', failed: 'fail' }
 const stageIndexOf = (v) => STAGE_ORDER.indexOf(String(v ?? '').trim().toLowerCase())
 
@@ -428,19 +428,151 @@ export function renderPipeline(data) {
   return lines.join('\n')
 }
 
+/* ── Issue #80：Coding 交付校验三态（单一枚举定义，工具与渲染共用） ── */
+
+export const DELIVERY_STATES = Object.freeze({
+  DELIVERED: 'delivered',
+  UNVERIFIED: 'unverified',
+  MISSING: 'missing',
+})
+
+/** 三态 → 严重级别：unverified 只降级为 warning，不置 failed / 不派生 runtime_blocked */
+export const DELIVERY_SEVERITY = Object.freeze({
+  delivered: 'ok',
+  unverified: 'warning',
+  missing: 'failed',
+})
+
+export function normalizeDeliveryState(raw) {
+  const s = String(raw ?? '').trim().toLowerCase()
+  if (s === DELIVERY_STATES.DELIVERED || s === DELIVERY_STATES.UNVERIFIED || s === DELIVERY_STATES.MISSING) return s
+  if (/unverif|unknown|pending/.test(s)) return DELIVERY_STATES.UNVERIFIED
+  if (/miss|zero|none/.test(s)) return DELIVERY_STATES.MISSING
+  return DELIVERY_STATES.UNVERIFIED
+}
+
+export function deliverySeverity(raw) {
+  return DELIVERY_SEVERITY[normalizeDeliveryState(raw)] || 'warning'
+}
+
+const DELIVERY_ZERO_RE = /零交付|未交付/g
+const scrubZeroDeliveryText = (v) => String(v ?? '').replace(DELIVERY_ZERO_RE, '交付未证实')
+
+/** 线索归一：对象/历史结构 → 可读字符串（优先 clue.clue / URL，其次 PR #N），不输出原始 JSON */
+export function clueText(clue) {
+  if (clue === null || clue === undefined) return ''
+  if (typeof clue === 'string') return clue.trim()
+  if (typeof clue === 'number') return Number.isFinite(clue) && clue > 0 ? `PR #${clue}` : ''
+  if (typeof clue === 'object') {
+    const rawClue = clue.clue
+    if (typeof rawClue === 'string' && rawClue.trim()) return rawClue.trim()
+    for (const k of ['url', 'html_url', 'web_url']) {
+      const u = clue[k]
+      if (typeof u === 'string' && u.trim()) return u.trim()
+    }
+    const n = Number(clue.number ?? clue.pr_number ?? clue.iid ?? 0)
+    if (Number.isFinite(n) && n > 0) return `PR #${n}`
+  }
+  return ''
+}
+
+/**
+ * 从任务/事件 json 读取交付态：优先结构化 delivery / delivery_state；
+ * 历史事件仅有 failure_info.error_code=CODING_DELIVERY_UNVERIFIED 时按「文本是否提及 PR」兜底推断
+ * （提 PR → unverified + clue；未提也兜底 unverified，不做实际交叉核验不判 missing），
+ * 兼容旧归档事件且不再把可疑事件直接判零交付。
+ */
+export function inferDelivery(data) {
+  if (!data || typeof data !== 'object') return null
+  const d = (data.delivery && typeof data.delivery === 'object') ? data.delivery : null
+  if (d && d.state) {
+    const state = normalizeDeliveryState(d.state)
+    return { ...d, state, severity: deliverySeverity(state), clue: clueText(d.clue) || null }
+  }
+  if (data.delivery_state) {
+    const state = normalizeDeliveryState(data.delivery_state)
+    return { state, severity: deliverySeverity(state), pr: data.delivery_pr || null, clue: clueText(data.delivery_clue) || null, reason: data.delivery_reason || '' }
+  }
+  const fi = (data.failure_info && typeof data.failure_info === 'object') ? data.failure_info : {}
+  const code = String(fi.error_code ?? data.error_code ?? '')
+  const type = String(fi.error_type ?? data.error_type ?? '')
+  if (code === 'CODING_DELIVERY_UNVERIFIED' || type === 'DeliveryVerificationUnverified') {
+    const result = String(data.result ?? data.result_text ?? data.summary ?? '')
+    const clue = result.match(/https?:\/\/[^\s)]+\/(?:merge_requests|pull)\/\d+|(?:PR|MR)\s*#?\d+/i)
+    if (clue) return { state: DELIVERY_STATES.UNVERIFIED, severity: DELIVERY_SEVERITY.unverified, clue: clue[0], reason: '事件文本提及 PR，关联尚未证实' }
+    // P3：未做实际交叉核验时不得直接判 missing（零交付）——兜底 unverified，复查入口与判定同源
+    return { state: DELIVERY_STATES.UNVERIFIED, severity: DELIVERY_SEVERITY.unverified, reason: '交付校验未通过（历史事件，尚未交叉核验）' }
+  }
+  return null
+}
+
+/** 从任务/事件 json 提取 owner/repo（缺省用占位符，保证命令始终带必填参数） */
+function deliveryRepoScope(data) {
+  let owner = String(data?.owner ?? data?.payload?.owner ?? '').trim()
+  let repo = String(data?.repo ?? data?.payload?.repo ?? '').trim()
+  if (!owner || !repo) {
+    const raw = String(data?.repository ?? data?.repo_full_name ?? data?.repo_key ?? '').replace(/^gitcode:/, '')
+    const parts = raw.split('/').filter(Boolean)
+    if (parts.length >= 2) {
+      owner = owner || parts[0]
+      repo = repo || parts[1]
+    } else if (!repo && parts.length === 1 && !raw.includes('/')) {
+      repo = parts[0]
+    }
+  }
+  return { owner: owner || '<owner>', repo: repo || '<repo>' }
+}
+
+function deliveryRecoveryLine(delivery, seq, data) {
+  const hint = String(delivery.hint ?? '').trim()
+  if (delivery.channel_boundary === 'auth' || hint) {
+    const next = hint ? (/[。；;.\s]$/.test(hint) ? hint : `${hint}；`) : ''
+    const { owner, repo } = deliveryRepoScope(data)
+    return `下一步：${next}异通道：grape git-repo pulls list --owner ${owner} --repo ${repo} --state all / WebUI 核对 PR 交付（401/403 属凭据通道边界，勿用同一工具直接重试）`
+  }
+  return `复查方式：grape_get_task_status(seq=${seq})`
+}
+
+function deliveryRenderLine(delivery, seq, data) {
+  const state = delivery.state
+  if (state === DELIVERY_STATES.DELIVERED) {
+    const pr = delivery.pr || {}
+    const link = pr.url || pr.html_url || pr.web_url || (pr.number ? `PR #${pr.number}` : '')
+    return `交付: delivered（交付物已证实${link ? `：${link}` : ''}）`
+  }
+  if (state === DELIVERY_STATES.UNVERIFIED) {
+    const pr = delivery.pr || {}
+    const clue = clueText(delivery.clue) || clueText(pr)
+    const reason = delivery.reason || 'PR 关联尚未证实'
+    return `⚠️ 交付未证实（unverified）：${reason}${clue ? ` · 线索：${clue}` : ''}；不置 failed、不派生 runtime_blocked。${deliveryRecoveryLine(delivery, seq, data)}`
+  }
+  return `交付: missing（零交付）${delivery.reason ? `：${delivery.reason}` : ''}`
+}
+
 export function renderTaskStatus(data) {
   if (!data || typeof data !== 'object') return fallbackJson(data)
   const seq = data.seq ?? '-'
-  const st = String(data.status ?? '-').toLowerCase()
+  const delivery = inferDelivery(data)
+  const dstate = delivery?.state || ''
+  const scrubText = dstate === DELIVERY_STATES.DELIVERED || dstate === DELIVERY_STATES.UNVERIFIED
+  const rawSt = String(data.status ?? '-').toLowerCase()
+  const st = dstate === DELIVERY_STATES.DELIVERED ? 'completed' : dstate === DELIVERY_STATES.UNVERIFIED ? 'warning' : rawSt
   const agent = data.agent_type ?? data.agent ?? '-'
-  const done = ['completed', 'done', 'failed', 'cancelled'].includes(st)
+  const done = ['completed', 'done', 'failed', 'cancelled', 'warning'].includes(st)
   const lines = []
   lines.push(`┌─ 任务 seq=${seq}`)
   lines.push(`│  ${NODE_ICON[st] ?? '·'} ${agent.padEnd(8)} ${NODE_TAG[st] ?? data.status ?? '-'}`)
   lines.push(`│  进度 [${'█'.repeat(done ? 10 : st === 'running' ? 5 : 1)}${'░'.repeat(done ? 0 : st === 'running' ? 5 : 9)}] ${done ? 100 : st === 'running' ? 50 : 10}%`)
-  lines.push(`└─ ${st === 'completed' ? '已完成' : st === 'failed' ? '❌ 失败——可 force 重派：让 agent 调 grape_trigger_pipeline(force) 或重试' : st === 'running' ? '执行中——稍后说「查 seq ' + seq + '」继续跟' : data.status ?? '-'}`)
-  if (data.summary) lines.push('', `摘要: ${String(data.summary).slice(0, 600)}`)
-  if (data.result) lines.push('', `结果: ${String(data.result).slice(0, 1200)}`)
+  const verdict = dstate === DELIVERY_STATES.UNVERIFIED
+    ? '⚠️ 交付未证实（unverified warning）——不计失败、不派生 runtime_blocked'
+    : st === 'completed' ? '已完成' : st === 'failed' ? '❌ 失败——可 force 重派：让 agent 调 grape_trigger_pipeline(force) 或重试' : st === 'running' ? '执行中——稍后说「查 seq ' + seq + '」继续跟' : data.status ?? '-'
+  lines.push(`└─ ${verdict}`)
+  if (delivery) lines.push('', deliveryRenderLine(delivery, seq, data))
+  if (data.summary) lines.push('', `摘要: ${(scrubText ? scrubZeroDeliveryText(data.summary) : String(data.summary)).slice(0, 600)}`)
+  if (data.result) {
+    const result = scrubText ? scrubZeroDeliveryText(data.result) : String(data.result)
+    lines.push('', `结果: ${result.slice(0, 1200)}`)
+  }
   return lines.join('\n')
 }
 
@@ -450,9 +582,17 @@ export function renderEventTimeline(data) {
   return rows.slice(-20).map((e) => {
     const t = e.type ?? e.event_type ?? ''
     const agent = e.agent_type ?? e.agent ?? ''
-    const sum = String(e.summary ?? e.content ?? '').replace(/\n/g, ' ').slice(0, 150)
+    const delivery = inferDelivery(e)
+    const rawSum = String(e.summary ?? e.content ?? '')
+    const scrubSum = delivery?.state === DELIVERY_STATES.DELIVERED || delivery?.state === DELIVERY_STATES.UNVERIFIED
+    const sum = (scrubSum ? scrubZeroDeliveryText(rawSum) : rawSum).replace(/\n/g, ' ').slice(0, 150)
     const st = e.status ? ` [${e.status}]` : ''
-    return `- \`#${e.seq ?? '?'}\` **${t}** ${agent}${st} — ${sum}`
+    const mark = delivery?.state === DELIVERY_STATES.DELIVERED
+      ? ' ✅[delivered]'
+      : delivery?.state === DELIVERY_STATES.UNVERIFIED
+        ? ' ⚠️[unverified warning]'
+        : delivery?.state === DELIVERY_STATES.MISSING ? ' ❌[missing/零交付]' : ''
+    return `- \`#${e.seq ?? '?'}\` **${t}** ${agent}${st}${mark} — ${sum}`
   }).join('\n') || '_（无事件）_'
 }
 

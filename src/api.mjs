@@ -176,7 +176,7 @@ function requiredAuthHint(auth, path) {
   if (auth === AUTH_SESSION) {
     if (READONLY_PULL_PATH.test(p)) {
       return `${p} 只接受接管会话内的 tko_（或 worker 的 tk_），用户级 grape_ 会 403 属预期角色分工。`
-        + '仅在接管窗口可用：finish/abort 后 tko_ 已吊销，事后核对 PR 请改用 `grape git-repo pulls`（列表/详情/files）或 WebUI，不要重开接管只为读 PR。'
+        + '仅在接管窗口可用：finish/abort 后 tko_ 已吊销，事后核对 PR 请改用 `grape git-repo pulls list --owner <owner> --repo <repo> --state all`（详情/文件用 `pulls get` / `pulls files`）或 WebUI，不要重开接管只为读 PR。'
     }
     if (takeoverWrite) {
       return `${p} 只接受接管凭据 tko_（会话级 repo_session）。请在接管会话内调用（env.GRAPE_SESSION_TOKEN=tko_…；`

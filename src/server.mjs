@@ -47,7 +47,7 @@ export const INSTRUCTIONS = `Grape DevOps 流水线遥控（多 agent：vod→is
 - 写动作一律以**回读**为准：应用场景后列仓库场景；设默认后读 dev_scene；建单后读 issue 详情；交回后看 handoff 与事件。
 - 403 分五类：tk_ 专属端点（review-pass / review-reject）属通道边界，**不要重试**，改用 WebUI 或请用户执行；
   user_only 端点（confirm-done）方向相反，同样**不要重试**：它只放行**用户级** \`grape_\` / Web JWT，会话级 tk_ → 403；下一步换用户级凭据（或设 \`GRAPE_CLI_MODE=USER\`）后重试，或用 WebUI 确认完成；
-  session-only 只读 GET（\`grape_list_pulls\` / \`grape_get_pull\` / \`grape_get_pull_files\`）需会话级 tk_/tko_，用户级 grape_ 403 属预期边界——在接管会话内调用，**finish/abort 后 tko_ 吊销**，事后核对 PR 改用 \`grape git-repo pulls\` 或 WebUI，不要为读 PR 重开接管；
+  session-only 只读 GET（\`grape_list_pulls\` / \`grape_get_pull\` / \`grape_get_pull_files\`）需会话级 tk_/tko_，用户级 grape_ 403 属预期边界——在接管会话内调用，**finish/abort 后 tko_ 吊销**，事后核对 PR 改用 \`grape git-repo pulls list --owner <owner> --repo <repo> --state all\` 或 WebUI，不要为读 PR 重开接管；
   换券（有本地写盘副作用，需会话级 tk_/tko_）：\`grape_git_credential\` **不是只读 GET**——它换一次性本仓券（600s）并写 \`.grape/git-askpass.sh\`（Windows \`.cmd\`）与 \`.git/info/exclude\`，用户级 grape_ 403 同样属预期边界，但**不要按「只读端点」预期调用**，交回后无需再换券；
   仓库未纳管导致的 403（无权对该仓库发起 A2A）先用 \`grape_host_repo\` 纳管（需用户确认）。
 - 事件是事实源：QA 打回与评论从 \`grape_get_issue_events\` 读；下一节点是否已派发看 \`handoff.seq\` 与 issue 事件（\`next_seq\` 恒 0 不作判据），别重复派发。
