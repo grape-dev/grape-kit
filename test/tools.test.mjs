@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { TOOLS, toolDefs, findTool } from '../src/tools.mjs'
+import { GrapeApiError } from '../src/api.mjs'
 import * as R from '../src/render.mjs'
 
 test('工具面共 54 个且命名规范', () => {
@@ -1060,4 +1061,184 @@ test('#70 takeover_context：空/非字符串 prompt 不产围栏块', () => {
     const out = t.render({ task_id: 't72', prompt })
     assert.ok(!out.includes('```text'), `${JSON.stringify(prompt)} 不应产出空围栏块`)
   }
+})
+
+/* ── Issue #78：grape_create_issue 写后回读校验 ──
+ * seam：grape_create_issue.native / buildArgs / run / render（既有公开工具面）。
+ * 桩走真实 api.createIssue + 全局 fetch（POST 建单 → GET detail 回读），覆盖两通道同口径。 */
+
+async function withIssueFetch({ postResponse, getResponses = [] }, fn) {
+  const saved = { tok: process.env.GRAPE_API_TOKEN, base: process.env.GRAPE_BASE_URL, auth: process.env.GRAPE_AUTH_FILE }
+  const origFetch = globalThis.fetch
+  const stats = { postCalled: 0, getCalled: 0, lastPost: null }
+  globalThis.fetch = async (url, opts = {}) => {
+    const u = String(url)
+    const method = String(opts.method || 'GET').toUpperCase()
+    if (method === 'POST' && /\/api\/issues\/[^/]+\/[^/]+$/.test(u)) {
+      stats.postCalled += 1
+      stats.lastPost = opts.body ? JSON.parse(opts.body) : null
+      return new Response(JSON.stringify(postResponse), { status: 200, headers: { 'content-type': 'application/json' } })
+    }
+    if (method === 'GET' && /\/api\/issues\/[^/]+\/[^/]+\/\d+$/.test(u)) {
+      const idx = Math.min(stats.getCalled, Math.max(getResponses.length - 1, 0))
+      const r = getResponses[idx]
+      stats.getCalled += 1
+      if (r instanceof Error) throw r
+      return new Response(JSON.stringify(r ?? {}), { status: 200, headers: { 'content-type': 'application/json' } })
+    }
+    throw new Error(`unexpected fetch: ${method} ${u}`)
+  }
+  process.env.GRAPE_API_TOKEN = 'grape_fake_test'
+  process.env.GRAPE_BASE_URL = 'https://env.example'
+  delete process.env.GRAPE_AUTH_FILE
+  try {
+    return await fn(stats)
+  } finally {
+    globalThis.fetch = origFetch
+    if (saved.tok === undefined) delete process.env.GRAPE_API_TOKEN; else process.env.GRAPE_API_TOKEN = saved.tok
+    if (saved.base === undefined) delete process.env.GRAPE_BASE_URL; else process.env.GRAPE_BASE_URL = saved.base
+    if (saved.auth === undefined) delete process.env.GRAPE_AUTH_FILE; else process.env.GRAPE_AUTH_FILE = saved.auth
+  }
+}
+
+test('#78 create_issue 三类输入：title-only（空/纯空白正文）本地报错，不发建单请求', async () => {
+  const t = findTool('grape_create_issue')
+  for (const description of ['', '   ', '\n\t', undefined]) {
+    await withIssueFetch({ postResponse: { number: 1 } }, async (stats) => {
+      await assert.rejects(
+        () => t.native({ owner: 'o', repo: 'r', title: 'T', description }),
+        (e) => e instanceof GrapeApiError && e.status === 400 && /必填/.test(e.message) && /description/.test(e.message),
+      )
+      assert.equal(stats.postCalled, 0, '入参校验必须先于建单请求')
+    })
+  }
+  assert.throws(
+    () => t.buildArgs({ owner: 'o', repo: 'r', title: 'T', description: '  ' }),
+    (e) => e instanceof GrapeApiError && e.status === 400 && /必填/.test(e.message),
+    'buildArgs（CLI 回退通道）必须与 native 同口径拦截',
+  )
+})
+
+test('#78 create_issue 三类输入：带 description → 回读一致并渲染校验结论', async () => {
+  const t = findTool('grape_create_issue')
+  const description = '## 目标\n实现登录\n\n## 验收\n- [ ] 单测全绿'
+  await withIssueFetch({
+    postResponse: { number: 12, title: '登录' },
+    getResponses: [{ number: 12, title: '登录', body: description }],
+  }, async (stats) => {
+    const out = await t.native({ owner: 'o', repo: 'r', title: '登录', description })
+    assert.equal(out.verified, true)
+    assert.equal(stats.postCalled, 1)
+    assert.equal(stats.getCalled, 1, '正常路径只回读一次')
+    assert.deepEqual(stats.lastPost, { title: '登录', description })
+    const text = t.render(out)
+    assert.match(text, /Issue 已创建：\*\*#12\*\* 登录/)
+    assert.match(text, new RegExp(`正文已回读校验：${description.length} 字，与入参一致`))
+  })
+})
+
+test('#78 create_issue 三类输入：长 Markdown（≥2KB / ≥8KB，含围栏代码块）回读一致、不截断', async () => {
+  const t = findTool('grape_create_issue')
+  const fence = '```js\nconst token = 1\n```'
+  const cases = [
+    ['## 目标\n' + '说明 '.repeat(700) + '\n' + fence + '\n- [ ] 验收', 2 * 1024, '≥2KB'],
+    ['## 目标\n' + '需求正文 '.repeat(1800) + '\n' + fence + '\n- [ ] 验收', 8 * 1024, '≥8KB'],
+  ]
+  for (const [description, minBytes, label] of cases) {
+    assert.ok(Buffer.byteLength(description, 'utf8') >= minBytes, `${label} 用例正文应达标`)
+    await withIssueFetch({
+      postResponse: { number: 33, title: '长正文' },
+      getResponses: [{ number: 33, title: '长正文', body: description }],
+    }, async (stats) => {
+      const out = await t.native({ owner: 'o', repo: 'r', title: '长正文', description })
+      assert.equal(out.verified, true, `${label} 回读一致不得假失败`)
+      assert.equal(stats.lastPost.description, description, '长正文必须原样下发，不截断')
+      const text = t.render(out)
+      assert.match(text, new RegExp(`正文已回读校验：${description.trim().length} 字，与入参一致`))
+    })
+  }
+})
+
+test('#78 create_issue 错误路径：回读正文为空（重试后仍空）→ 非成功 + 可操作提示', async () => {
+  const t = findTool('grape_create_issue')
+  await withIssueFetch({
+    postResponse: { number: 7, title: '空正文' },
+    getResponses: [{ number: 7, body: '' }, { number: 7, body: '   ' }],
+  }, async (stats) => {
+    const out = await t.native({ owner: 'o', repo: 'r', title: '空正文', description: '目标与验收' })
+    assert.equal(out.verified, false)
+    assert.equal(out.status, 'failed')
+    assert.equal(stats.getCalled, 4, '首次回读 + 最多 3 次有界重试')
+    const text = t.render(out)
+    assert.match(text, /未完成|校验未通过/)
+    assert.match(text, /正文为空/)
+    assert.match(text, /重试建单/)
+    assert.match(text, /评论/)
+    assert.match(text, /WebUI/)
+    assert.doesNotMatch(text, /Issue 已创建/)
+  })
+})
+
+test('#78 create_issue 错误路径：回读不一致但非空 → 告警保留建单（不回显全文）', async () => {
+  const t = findTool('grape_create_issue')
+  const description = '入参正文'
+  const serverBody = '服务端归一化后的另一段正文'
+  await withIssueFetch({
+    postResponse: { issue_number: 9, title: '不一致' },
+    getResponses: [{ issue_number: 9, description: serverBody }],
+  }, async () => {
+    const out = await t.native({ owner: 'o', repo: 'r', title: '不一致', description })
+    assert.equal(out.verified, 'mismatch')
+    assert.equal(out.issue_number, 9, 'issue_number 别名可用且保留建单结果')
+    assert.match(out.warning, new RegExp(`入参 ${description.length} 字`))
+    assert.match(out.warning, new RegExp(`回读 ${serverBody.length} 字`))
+    const text = t.render(out)
+    assert.match(text, /不一致/)
+    assert.match(text, /告警/)
+    assert.ok(!text.includes(serverBody), '不回显回读全文')
+  })
+})
+
+test('#78 create_issue 错误路径：响应无 number/issue_number → unverified，不静默成功', async () => {
+  const t = findTool('grape_create_issue')
+  await withIssueFetch({
+    postResponse: { title: '缺编号' },
+    getResponses: [],
+  }, async (stats) => {
+    const out = await t.native({ owner: 'o', repo: 'r', title: '缺编号', description: '正文' })
+    assert.equal(out.status, 'unverified')
+    assert.equal(out.verified, false)
+    assert.equal(stats.getCalled, 0, '无编号不猜测、不回读')
+    const text = t.render(out)
+    assert.match(text, /无法回读/)
+    assert.match(text, /重试建单/)
+    assert.match(text, /WebUI/)
+    assert.doesNotMatch(text, /Issue 已创建/)
+  })
+})
+
+test('#78 create_issue 两通道同口径：首尾空白归一化判一致，native 与 CLI 回退结论/文案一致', async () => {
+  const t = findTool('grape_create_issue')
+  const description = '  正文内容  \n'
+  let nativeOut
+  await withIssueFetch({
+    postResponse: { number: 5, title: 'T' },
+    getResponses: [{ number: 5, title: 'T', body: '正文内容   ' }],
+  }, async () => {
+    nativeOut = await t.native({ owner: 'o', repo: 'r', title: 'T', description })
+  })
+  assert.equal(nativeOut.verified, true, '去首尾空白后相等应判一致')
+
+  const cliOut = await t.run({ owner: 'o', repo: 'r', title: 'T', description }, {
+    runGrape: async (args) => {
+      assert.deepEqual(args.slice(0, 2), ['issues', 'create'])
+      return { json: { number: 5, title: 'T' } }
+    },
+    apiModule: {
+      createIssue: async () => { throw new GrapeApiError('Missing token', { status: 401 }) },
+      issueDetail: async () => ({ number: 5, title: 'T', body: '正文内容   ' }),
+    },
+  })
+  assert.equal(cliOut.verified, nativeOut.verified)
+  assert.equal(t.render(cliOut), t.render(nativeOut), '两通道通过判据与文案必须一致')
 })
