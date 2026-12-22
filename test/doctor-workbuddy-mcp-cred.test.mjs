@@ -24,25 +24,31 @@ after(() => {
 })
 
 /** 隔离 HOME 与凭据通道：shell 三档默认清零，由用例显式注入 */
-function runDoctor(h, extraEnv = {}) {
-  const r = spawnSync(process.execPath, [BIN, 'doctor', '--target', 'workbuddy'], {
+function doctorEnv(h, extraEnv = {}) {
+  return {
+    ...process.env,
+    HOME: h,
+    GRAPE_HOME: join(h, '.grape'),
+    GRAPE_AUTH_FILE: join(h, 'auth.json'),
+    GRAPE_API_TOKEN: '',
+    GRAPE_API_TOKEN_ONCE: '',
+    GRAPE_BASE_URL: '',
+    GRAPE_KIT_SKIP_UPDATE_CHECK: '1',
+    ...extraEnv,
+  }
+}
+function runDoctorCli(h, args, extraEnv = {}) {
+  const r = spawnSync(process.execPath, [BIN, ...args], {
     cwd: h,
     encoding: 'utf8',
     timeout: 60_000,
-    env: {
-      ...process.env,
-      HOME: h,
-      GRAPE_HOME: join(h, '.grape'),
-      GRAPE_AUTH_FILE: join(h, 'auth.json'),
-      GRAPE_API_TOKEN: '',
-      GRAPE_API_TOKEN_ONCE: '',
-      GRAPE_BASE_URL: '',
-      GRAPE_KIT_SKIP_UPDATE_CHECK: '1',
-      ...extraEnv,
-    },
+    env: doctorEnv(h, extraEnv),
   })
-  assert.equal(r.status, 0, `doctor 应 exit 0：${r.stderr}`)
+  assert.equal(r.status, 0, `${args.join(' ')} 应 exit 0：${r.stderr}`)
   return r
+}
+function runDoctor(h, extraEnv = {}) {
+  return runDoctorCli(h, ['doctor', '--target', 'workbuddy'], extraEnv)
 }
 
 function writeWorkbuddyMcp(h, cfg) {
@@ -79,6 +85,11 @@ test('① MCP env 命中 + shell 三档未命中：shell 行结论降级为 note
   assert.match(tokenLine, /MCP 进程实际生效/, `降级说明应指向 MCP 生效通道：${tokenLine}`)
   assert.doesNotMatch(r.stdout, /\[!!\][^\n]*GRAPE_API_TOKEN/, 'MCP 已生效时不得把 shell 侧缺失渲染为 [!!]')
   assert.doesNotMatch(r.stdout, /\[!!\][^\n]*当前生效凭据来源/, '凭据来源行同样按 note 降级')
+
+  const sourceLine = lineOf(r.stdout, '当前生效凭据来源')
+  assert.match(sourceLine, /^\s*\[--\]/, `凭据来源行应为 [--] note：${sourceLine}`)
+  const noteOf = (l) => (l.match(/note（.*）/) || [''])[0]
+  assert.equal(noteOf(tokenLine), noteOf(sourceLine), 'shell 侧两行降级说明应同源措辞（防措辞漂移）')
 
   assertNoPlaintext(r, TOKEN)
 })
@@ -146,4 +157,36 @@ test('⑤ skill 副本行给出影响面（工具面 / 引导面），不再只�
   writeFileSync(join(h2, '.workbuddy', 'skills', 'grape-remote', 'SKILL.md'), '# skill\n')
   const presentLine = lineOf(runDoctor(h2).stdout, 'workbuddy skill 副本')
   assert.match(presentLine, /^\s*\[ok\]/, `已装副本仍报 ok：${presentLine}`)
+})
+
+test('⑥ 裸 doctor / 裸 doctor --probe（汇总入口）同样识别宿主 MCP 生效凭据，shell 侧按 note 降级', () => {
+  const TOKEN = 'grape_fake_wb_bare_0006'
+  for (const args of [['doctor'], ['doctor', '--probe']]) {
+    const h = home()
+    writeWorkbuddyMcp(h, {
+      mcpServers: { 'grape-kit': { command: 'npx', args: ['-y', '-p', '@grape-dev/grape-kit', 'grape-kit-mcp'], env: { GRAPE_API_TOKEN: TOKEN } } },
+    })
+
+    // --probe 走本地不可达地址，避免用例访问外网；无 shell token 时不会发鉴权请求
+    const r = runDoctorCli(h, args, args.includes('--probe') ? { GRAPE_BASE_URL: 'http://127.0.0.1:9' } : {})
+    const tag = args.join(' ')
+    const mcpLine = lineOf(r.stdout, 'workbuddy MCP 进程实际生效凭据')
+    assert.match(mcpLine, /^\s*\[ok\]/, `${tag} 应输出 [ok] 宿主 MCP 生效凭据行：${mcpLine}`)
+    assert.match(mcpLine, /已注入 MCP 进程/, `${tag} MCP 行应说明凭据注入落点：${mcpLine}`)
+
+    const tokenLine = lineOf(r.stdout, '[--] GRAPE_API_TOKEN')
+    assert.ok(tokenLine, `${tag} shell 侧 GRAPE_API_TOKEN 行应降级为 [--] note：\n${r.stdout}`)
+    assert.match(tokenLine, /note（shell 侧未命中/, `${tag} 应标明 shell 侧未命中：${tokenLine}`)
+    assert.match(tokenLine, /MCP 进程实际生效/, `${tag} 降级说明应指向 MCP 生效通道：${tokenLine}`)
+    assert.doesNotMatch(r.stdout, /\[!!\][^\n]*GRAPE_API_TOKEN/, `${tag} 不得把 shell 侧缺失误报成 [!!]`)
+    assert.doesNotMatch(r.stdout, /\[!!\][^\n]*当前生效凭据来源/, `${tag} 凭据来源行同样按 note 降级`)
+
+    const sourceLine = lineOf(r.stdout, '当前生效凭据来源')
+    assert.equal(
+      (tokenLine.match(/note（.*）/) || [''])[0],
+      (sourceLine.match(/note（.*）/) || [''])[0],
+      `${tag} 两行 shell 侧降级说明应同源措辞`,
+    )
+    assertNoPlaintext(r, TOKEN)
+  }
 })
