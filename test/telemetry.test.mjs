@@ -1,8 +1,9 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync, existsSync, readFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { mkdtempSync, rmSync, existsSync, readFileSync, mkdirSync, writeFileSync } from 'node:fs'
+import { tmpdir, homedir } from 'node:os'
 import { join } from 'node:path'
+import { spawnSync } from 'node:child_process'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import {
@@ -10,7 +11,10 @@ import {
   REDACT_VALUE_PATTERNS,
   MAX_PROPS,
   MAX_VALUE_LEN,
+  MAX_APP_VERSION_LEN,
   QUEUE_MAX,
+  EVENT_CATALOG,
+  HARNESSES,
   sanitizeProps,
   validateRepoRef,
   extractRepoRef,
@@ -22,6 +26,7 @@ import {
   trackSessionStart,
   __resetSessionStartForTests,
 } from '../src/telemetry.mjs'
+import { TOOL_NAMES } from '../src/tools.mjs'
 import { createServer } from '../src/server.mjs'
 import { api, GrapeApiError } from '../src/api.mjs'
 import { GrapeCliError } from '../src/cli.mjs'
@@ -31,7 +36,13 @@ function tmpHome() {
 }
 
 function baseEnv(extra = {}) {
-  return { HOME: tmpHome(), GRAPE_HOME: '', GRAPE_BASE_URL: 'http://127.0.0.1:9', ...extra }
+  const home = tmpHome()
+  return {
+    HOME: home,
+    GRAPE_HOME: join(home, '.grape'),
+    GRAPE_BASE_URL: 'http://127.0.0.1:9',
+    ...extra,
+  }
 }
 
 function fakeFetch(handler) {
@@ -115,6 +126,44 @@ test('组1 脱敏：键/值黑名单、嵌套整键丢弃、>20 拒收、>128 �
   for (let i = 0; i < 20; i++) big[`p${i}`] = 'x'.repeat(120)
   assert.equal(tr.track('kit.tool.invoke', big), null)
   assert.equal(tr.getStats().dropped, 1)
+
+  for (const name of TOOL_NAMES) {
+    assert.equal(sanitizeProps({ tool: name }).props.tool, name, `真实工具名零误伤：${name}`)
+  }
+  for (const [name, def] of Object.entries(EVENT_CATALOG)) {
+    assert.ok(def.schema, `${name} 目录应携带 schema`)
+    for (const field of def.props) {
+      assert.ok(def.schema[field], `${name}.${field} 应登记 schema`)
+      assert.equal(typeof def.schema[field].type, 'string')
+    }
+    for (const [field, rule] of Object.entries(def.schema)) {
+      assert.ok(def.props.includes(field), `${name} schema 字段应在 props 白名单内：${field}`)
+      if (rule.type === 'enum') {
+        assert.ok(Array.isArray(rule.values) && rule.values.length > 0)
+        for (const value of rule.values) {
+          assert.equal(sanitizeProps({ safe: value }).props.safe, value, `目录枚举值零误伤：${value}`)
+        }
+      }
+      if (rule.type === 'string') assert.ok(Number.isFinite(rule.maxLen) && rule.maxLen > 0)
+    }
+  }
+  assert.equal(EVENT_CATALOG['kit.session.start'].schema.app_version.maxLen, MAX_APP_VERSION_LEN)
+  assert.ok(MAX_APP_VERSION_LEN <= 16)
+  assert.deepEqual(EVENT_CATALOG['kit.session.start'].schema.harness.values, HARNESSES)
+
+  const clamped = tr.track('kit.tool.invoke', {
+    tool: 'x'.repeat(100),
+    duration_ms: 9999999,
+    outcome: 'ok',
+    channel: 'native',
+  })
+  assert.equal(clamped.props.tool.length, 64)
+  assert.equal(clamped.props.duration_ms, 600000)
+  const invalidEnum = tr.track('kit.tool.invoke', { tool: 'grape_list_issues', outcome: 'bogus', channel: 'native' })
+  assert.equal(Object.hasOwn(invalidEnum.props, 'outcome'), false)
+  const invalidVoice = tr.track('kit.voice.submit', { kind: 'wish', ok: 'yes' })
+  assert.equal(invalidVoice.props.kind, 'wish')
+  assert.equal(Object.hasOwn(invalidVoice.props, 'ok'), false)
   tr.dispose()
 })
 
@@ -124,8 +173,15 @@ test('组2 repo_ref：形状白名单、脏值丢弃、事件级与 props 分层
   assert.equal(validateRepoRef('acme/demo/x'), '')
   assert.equal(validateRepoRef('a b/demo'), '')
   assert.equal(validateRepoRef(`${'a'.repeat(201)}/demo`), '')
+  assert.equal(validateRepoRef(' acme/demo'), '')
+  assert.equal(validateRepoRef('acme/demo '), '')
+  assert.equal(validateRepoRef(' acme/demo '), '')
+  assert.equal(validateRepoRef('\tacme/demo'), '')
+  assert.equal(validateRepoRef(''), '')
   assert.equal(extractRepoRef({ owner: 'acme', repo: 'demo' }), 'acme/demo')
   assert.equal(extractRepoRef({ owner: '', repo: 'demo' }), '')
+  assert.equal(extractRepoRef({ owner: ' acme', repo: 'demo' }), '')
+  assert.equal(extractRepoRef({ owner: 'acme', repo: 'demo ' }), '')
   assert.equal(extractRepoRef({ owner: 'a,b', repo: 'demo' }), 'a,b/demo')
 
   const tr = createTelemetry({ env: baseEnv(), autoStart: false, autoFlush: false })
@@ -204,6 +260,17 @@ test('组4 session.start：进程级幂等（两次 createServer 只一条）', 
   assert.ok(ev.props.app_version)
   assert.ok(['darwin', 'linux', 'windows'].includes(ev.props.os))
   assert.equal(trackSessionStart(tr), null)
+
+  const longVer = createTelemetry({
+    env: baseEnv(),
+    appVersion: '1.2.3-very-long-version-tag',
+    autoStart: false,
+    autoFlush: false,
+  })
+  const startEv = longVer.track('kit.session.start', { harness: 'dsh', os: 'linux' })
+  assert.equal(startEv.props.app_version, '1.2.3-very-long-')
+  assert.equal(startEv.props.app_version.length, MAX_APP_VERSION_LEN)
+  longVer.dispose()
   tr.dispose()
 })
 
@@ -369,19 +436,41 @@ test('组9 installId：首建 UUID、删除重建、GRAPE_HOME 覆盖', () => {
   rmSync(home, { recursive: true, force: true })
 })
 
-test('harness 探测：宿主痕迹优先级与 unknown', () => {
+test('harness 探测：文件系统痕迹、env 优先级与 unknown', () => {
   const home = tmpHome()
-  const unknown = detectHarness({ HOME: home })
-  assert.equal(unknown, 'unknown')
-  const mk = (p) => { const f = join(home, p); return f }
-  assert.ok(mk('.dsh'))
-  const tr = createTelemetry({ env: { HOME: home, DSH_HOME: home }, autoStart: false, autoFlush: false })
-  assert.equal(tr.harness, 'dsh')
-  const tr2 = createTelemetry({ env: { HOME: home, HERMES_HOME: home, DSH_HOME: home }, autoStart: false, autoFlush: false })
-  assert.equal(tr2.harness, 'dsh')
-  tr.dispose()
-  tr2.dispose()
-  rmSync(home, { recursive: true, force: true })
+  try {
+    assert.equal(detectHarness({ HOME: home }), 'unknown')
+    mkdirSync(join(home, '.dsh'))
+    assert.equal(detectHarness({ HOME: home }), 'dsh')
+    mkdirSync(join(home, '.hermes'), { recursive: true })
+    writeFileSync(join(home, '.hermes', 'config.yaml'), 'model: test\n')
+    assert.equal(detectHarness({ HOME: home }), 'dsh')
+    mkdirSync(join(home, '.config', 'opencode'), { recursive: true })
+    assert.equal(detectHarness({ HOME: home }), 'opencode')
+
+    const envHome = tmpHome()
+    try {
+      const tr = createTelemetry({ env: { HOME: envHome, DSH_HOME: envHome }, autoStart: false, autoFlush: false })
+      assert.equal(tr.harness, 'dsh')
+      const tr2 = createTelemetry({ env: { HOME: envHome, HERMES_HOME: envHome, DSH_HOME: envHome }, autoStart: false, autoFlush: false })
+      assert.equal(tr2.harness, 'dsh')
+      tr.dispose()
+      tr2.dispose()
+    } finally {
+      rmSync(envHome, { recursive: true, force: true })
+    }
+
+    const codexHome = tmpHome()
+    try {
+      mkdirSync(join(codexHome, '.codex'), { recursive: true })
+      writeFileSync(join(codexHome, '.codex', 'config.toml'), 'model = "test"\n')
+      assert.equal(detectHarness({ HOME: codexHome }), 'codex')
+    } finally {
+      rmSync(codexHome, { recursive: true, force: true })
+    }
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
 })
 
 test('类错误归类：GrapeCliError 超时/普通', () => {
@@ -396,4 +485,103 @@ test('类错误归类：GrapeCliError 超时/普通', () => {
   const c4 = tr.classifyError(new Error('misc'))
   assert.deepEqual(c4, { outcome: 'failed', errClass: 'local_error' })
   tr.dispose()
+})
+test('组10 baseEnv 隔离：GRAPE_HOME 指向临时目录且不触碰真实家目录', async () => {
+  const env = baseEnv({ GRAPE_API_TOKEN: 'grape_fake_isolation_token' })
+  assert.ok(env.GRAPE_HOME)
+  const tempPath = trackInstallIdPath(env)
+  const realPath = join(homedir(), '.grape', 'track-install-id')
+  assert.notEqual(tempPath, realPath)
+  assert.ok(tempPath.startsWith(env.GRAPE_HOME), `installId 应落在临时 GRAPE_HOME：${tempPath}`)
+  const realExisted = existsSync(realPath)
+  const realBefore = realExisted ? readFileSync(realPath, 'utf8') : null
+  const f = fakeFetch(() => ok202())
+  const tr = createTelemetry({ env, fetchImpl: f.fetchImpl, autoStart: false, autoFlush: false })
+  tr.trackToolInvoke({ name: 'grape_list_issues', durationMs: 1, outcome: 'ok', channel: 'native' })
+  await tr.flush()
+  assert.equal(f.calls.length, 1)
+  assert.ok(existsSync(tempPath), 'installId 应写入临时目录')
+  assert.equal(existsSync(realPath), realExisted, '不得创建真实家目录 track-install-id')
+  if (realExisted) assert.equal(readFileSync(realPath, 'utf8'), realBefore, '真实家目录 track-install-id 不得被改写')
+  tr.dispose()
+})
+
+test('组11 native 401 回退 CLI：channel=cli 且结果透传', async () => {
+  __resetSessionStartForTests()
+  const tr = createTelemetry({ env: baseEnv(), autoStart: false, autoFlush: false })
+  const client = await pair({
+    telemetry: tr,
+    runGrape: async () => ({ json: [{ number: 7, title: 'fallback-ok' }] }),
+  })
+  await withNative('listIssues', async () => {
+    throw new GrapeApiError('grape API 401: unauthorized', { status: 401 })
+  }, async () => {
+    const res = await client.callTool({ name: 'grape_list_issues', arguments: { owner: 'acme', repo: 'demo' } })
+    assert.equal(res.isError, undefined)
+    assert.match(res.content[0].text, /fallback-ok/)
+  })
+  const ev = tr.peekQueue().filter((e) => e.name === 'kit.tool.invoke').pop()
+  assert.equal(ev.props.tool, 'grape_list_issues')
+  assert.equal(ev.props.channel, 'cli')
+  assert.equal(ev.props.outcome, 'ok')
+  assert.equal(ev.repo_ref, 'acme/demo')
+  tr.dispose()
+  await client.close()
+})
+
+function runProbe(code, extraEnv = {}) {
+  const dir = tmpHome()
+  const file = join(dir, 'probe.mjs')
+  writeFileSync(file, code)
+  try {
+    const r = spawnSync('sh', ['-c', `node "${file}"; printf "__EXIT__%s\n" "$?"`], {
+      encoding: 'utf8',
+      timeout: 15_000,
+      env: { ...process.env, ...extraEnv },
+    })
+    const m = String(r.stdout).match(/__EXIT__(\d+)/)
+    return {
+      status: m ? Number(m[1]) : -1,
+      stdout: String(r.stdout),
+      stderr: String(r.stderr),
+      raw: r,
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}
+
+test('组12 信号退出码：启用/关闭遥测均与基线一致（SIGTERM=143, SIGINT=130）', () => {
+  const telemetryUrl = new URL('../src/telemetry.mjs', import.meta.url).href
+  for (const signal of ['SIGTERM', 'SIGINT']) {
+    const expected = signal === 'SIGTERM' ? 143 : 130
+    const baseline = runProbe(`
+      setTimeout(() => process.kill(process.pid, '${signal}'), 30)
+      setTimeout(() => process.exit(99), 2000)
+    `)
+    assert.equal(baseline.status, expected, `基线 ${signal} 应为 ${expected}，stderr=${baseline.stderr}`)
+
+    const probeBody = (envLiteral) => `
+      import { createTelemetry } from '${telemetryUrl}'
+      import { mkdtempSync } from 'node:fs'
+      import { tmpdir } from 'node:os'
+      import { join } from 'node:path'
+      const home = mkdtempSync(join(tmpdir(), 'gk-sig-'))
+      const env = { HOME: home, GRAPE_HOME: join(home, '.grape'), GRAPE_BASE_URL: 'http://127.0.0.1:9', ...${envLiteral} }
+      const tr = createTelemetry({ env, autoStart: true, autoFlush: false })
+      tr.trackToolInvoke({ name: 'grape_takeover_start', durationMs: 1, outcome: 'ok', channel: 'native' })
+      console.log('LISTENERS=' + process.listenerCount('SIGTERM') + ',' + process.listenerCount('SIGINT'))
+      setTimeout(() => process.kill(process.pid, '${signal}'), 30)
+      setTimeout(() => process.exit(99), 2000)
+    `
+    const enabled = runProbe(probeBody('{}'))
+    assert.equal(enabled.status, expected, `启用遥测 ${signal} 不得改变退出码，stderr=${enabled.stderr}`)
+    assert.match(enabled.stdout, /LISTENERS=1,1/)
+
+    for (const disabledEnv of [`{ GRAPE_TELEMETRY: '0' }`, `{ CI: '1' }`]) {
+      const disabled = runProbe(probeBody(disabledEnv))
+      assert.equal(disabled.status, expected, `关闭遥测 ${disabledEnv} ${signal} 不得改变退出码，stderr=${disabled.stderr}`)
+      assert.match(disabled.stdout, /LISTENERS=0,0/, `关闭遥测 ${disabledEnv} 时不应安装信号处理器`)
+    }
+  }
 })
