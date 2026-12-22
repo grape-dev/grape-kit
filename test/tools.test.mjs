@@ -5,7 +5,6 @@ import { tmpdir } from 'node:os'
 import { TOOLS, TOOL_NAMES, toolDefs, findTool } from '../src/tools.mjs'
 import { GrapeApiError } from '../src/api.mjs'
 import * as R from '../src/render.mjs'
-import { GrapeApiError } from '../src/api.mjs'
 
 test('工具面数量与 TOOL_NAMES 同源且命名规范', () => {
   assert.equal(TOOLS.length, TOOL_NAMES.size)
