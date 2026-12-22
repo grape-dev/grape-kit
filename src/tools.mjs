@@ -1761,7 +1761,19 @@ export const TOOLS = [
       // 回读事实：重派回执 200 不代表节点已恢复，补一次事件详情
       let verify = null
       try { verify = await api.eventDetail(seq) } catch { verify = null }
-      return { ...(json || {}), seq, verified_status: verify?.status ?? 'unknown', verified: verify }
+      const localOnly = json?.local_only ?? (a.local_only === true)
+      const refreshBinding = json?.refresh_binding ?? (a.refresh_binding === true)
+      const selfLoopCleared = json?.self_loop_cleared
+        ?? (a.clear_self_loop === true ? (String(a.reason || '').trim() || '已清除') : false)
+      return {
+        ...(json || {}),
+        seq,
+        local_only: localOnly,
+        refresh_binding: refreshBinding,
+        self_loop_cleared: selfLoopCleared,
+        verified_status: verify?.status ?? 'unknown',
+        verified: verify,
+      }
     },
     render(json) {
       if (json && typeof json === 'object' && json.required_auth) return R.renderRequiredAuth(json)
@@ -1785,6 +1797,9 @@ export const TOOLS = [
           + '同一 seq 30s 内重复调用会回放上次回执，不要据此判断重复派发。_')
       } else if (st === 'unknown') {
         lines.push('', '_状态回读失败：用 grape_get_task_status(seq) 人工确认节点是否恢复。_')
+      } else {
+        lines.push('', `_回读状态为 ${st}：用 grape_get_task_status(seq=${seq}) 复核任务进展，`
+          + '或用 grape_get_issue_events 查看事件流是否继续推进。_')
       }
       return lines.join('\n')
     },
@@ -1795,6 +1810,7 @@ export const TOOLS = [
     name: 'grape_list_runtime_credentials',
     description: '列出本账号可见的 runtime 凭据（设备），用于拿到切换 scope 所需的 cid。'
       + '什么时候用：要调 grape_switch_credential_scope 但不知道 cid；或排查「某仓库为什么没有可用引擎」。'
+      + '什么时候别用：要新建/接入执行引擎用 grape_worker_onboard；要切换个人 ↔ 仓库 scope 用 grape_switch_credential_scope（本工具只读列表，不改 scope/绑定）；改仓库归属组织不在本工具范围。'
       + '只读，无副作用。返回 id / name / scope(global|repo|user) / owner / status / repo_keys。',
     schema: { type: 'object', properties: { scope: str('按 scope 过滤：global / repo / user（可选）') } },
     buildArgs() { return ['settings', 'runtime', 'credentials'] },

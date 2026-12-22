@@ -278,11 +278,12 @@ test('R16c retry_event native 回填 local_only/refresh_binding，render 显式�
   } finally { s.restore() }
 })
 
-test('R16d 源码注释不再残留旧工具数 54 口径（tools/list 54 / 54 工具）', async () => {
+test('R16d 源码注释不再残留旧工具数 54 口径', async () => {
   const { readFile } = await import('node:fs/promises')
+  const stale = new RegExp(['tools/list ', '54', '|54 ', '工具'].join(''))
   for (const f of ['scripts/smoke.mjs', 'grape-kit.mjs']) {
     const src = await readFile(new URL(`../${f}`, import.meta.url), 'utf8')
-    assert.doesNotMatch(src, /tools\/list 54|54 工具/, `${f} 残留旧工具数 54，应同步为 57`)
+    assert.doesNotMatch(src, stale, `${f} 残留旧工具数，应同步为 58`)
   }
 })
 
@@ -356,7 +357,7 @@ test('R21 三个工具在 required_auth 时返回可渲染结构而非抛异常'
 
 /* ── 死代码清理（QA#N3）：migrateRepo 无工具消费者、无测试，超出三工具范围 ── */
 
-test('R22 api 不残留无消费者的 migrateRepo（工具面 57 项无 grape_migrate_repo）', () => {
+test('R22 api 不残留无消费者的 migrateRepo（工具面 58 项无 grape_migrate_repo）', () => {
   assert.equal(TOOL_NAMES.has('grape_migrate_repo'), false)
   assert.equal(typeof api.migrateRepo, 'undefined', 'migrateRepo 无工具消费者即死代码，应删除')
 })
