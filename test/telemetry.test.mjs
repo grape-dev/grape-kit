@@ -1,0 +1,399 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync, existsSync, readFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { Client } from '@modelcontextprotocol/sdk/client/index.js'
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
+import {
+  REDACT_KEYS,
+  REDACT_VALUE_PATTERNS,
+  MAX_PROPS,
+  MAX_VALUE_LEN,
+  QUEUE_MAX,
+  sanitizeProps,
+  validateRepoRef,
+  extractRepoRef,
+  detectHarness,
+  isTelemetryDisabled,
+  readOrCreateInstallId,
+  trackInstallIdPath,
+  createTelemetry,
+  trackSessionStart,
+  __resetSessionStartForTests,
+} from '../src/telemetry.mjs'
+import { createServer } from '../src/server.mjs'
+import { api, GrapeApiError } from '../src/api.mjs'
+import { GrapeCliError } from '../src/cli.mjs'
+
+function tmpHome() {
+  return mkdtempSync(join(tmpdir(), 'grape-kit-telemetry-'))
+}
+
+function baseEnv(extra = {}) {
+  return { HOME: tmpHome(), GRAPE_HOME: '', GRAPE_BASE_URL: 'http://127.0.0.1:9', ...extra }
+}
+
+function fakeFetch(handler) {
+  const calls = []
+  const fetchImpl = async (url, init) => {
+    const body = typeof init?.body === 'string' ? JSON.parse(init.body) : init?.body
+    const call = { url: String(url), init, headers: init?.headers || {}, body }
+    calls.push(call)
+    return handler(call, calls.length)
+  }
+  return { calls, fetchImpl }
+}
+
+function ok202() {
+  return { ok: true, status: 202, async json() { return { accepted: 1 } } }
+}
+
+async function pair(deps) {
+  const savedAuth = process.env.GRAPE_AUTH_FILE
+  const savedTok = process.env.GRAPE_API_TOKEN
+  process.env.GRAPE_AUTH_FILE = '/nonexistent/grape-kit-test-auth.json'
+  delete process.env.GRAPE_API_TOKEN
+  const server = createServer(deps)
+  const client = new Client({ name: 'test-client', version: '0.0.1' })
+  const [cT, sT] = InMemoryTransport.createLinkedPair()
+  await Promise.all([server.connect(sT), client.connect(cT)])
+  const origClose = client.close.bind(client)
+  client.close = async () => {
+    try { await origClose() } finally {
+      if (savedAuth) process.env.GRAPE_AUTH_FILE = savedAuth
+      else delete process.env.GRAPE_AUTH_FILE
+      if (savedTok) process.env.GRAPE_API_TOKEN = savedTok
+      else delete process.env.GRAPE_API_TOKEN
+    }
+  }
+  return client
+}
+
+async function withNative(method, impl, fn) {
+  const orig = api[method]
+  api[method] = impl
+  try { return await fn() } finally { api[method] = orig }
+}
+
+test('组1 脱敏：键/值黑名单、嵌套整键丢弃、>20 拒收、>128 截断、>2KB 拒收', () => {
+  assert.equal(REDACT_KEYS.length, 22)
+  assert.equal(REDACT_VALUE_PATTERNS.length, 10)
+  for (const key of REDACT_KEYS) {
+    const r = sanitizeProps({ [key]: 'plain-value' })
+    assert.equal(r.props[key], '[redacted]', `键黑名单应替换 ${key}`)
+  }
+  const badValues = [
+    'grape_abcdefghijk',
+    'tko_abcdefghijk',
+    'rta_abcdefghijk',
+    'tk_abcdefghijk',
+    'Bearer abcdefghijk',
+    'sk-abcdefghijk',
+    '-----BEGIN RSA PRIVATE KEY-----',
+    'C:\\Users\\bob\\secret.txt',
+    '\\\\server\\share\\secret.txt',
+    '/home/bob/secret.txt',
+    '/Users/bob/secret.txt',
+  ]
+  for (const v of badValues) {
+    assert.equal(sanitizeProps({ safe: v }).props.safe, '[redacted]', `值形态应脱敏：${v}`)
+  }
+  const nested = sanitizeProps({ obj: { a: 1 }, arr: [1, 2], ok: 'v' })
+  assert.deepEqual(nested.props, { ok: 'v' })
+
+  const many = {}
+  for (let i = 0; i < MAX_PROPS + 1; i++) many[`k${i}`] = 'v'
+  assert.equal(sanitizeProps(many).rejected, true)
+
+  const long = 'x'.repeat(MAX_VALUE_LEN + 50)
+  const trunc = sanitizeProps({ note: long }).props.note
+  assert.equal(trunc.length, MAX_VALUE_LEN)
+
+  const tr = createTelemetry({ env: baseEnv(), autoStart: false, autoFlush: false })
+  const big = {}
+  for (let i = 0; i < 20; i++) big[`p${i}`] = 'x'.repeat(120)
+  assert.equal(tr.track('kit.tool.invoke', big), null)
+  assert.equal(tr.getStats().dropped, 1)
+  tr.dispose()
+})
+
+test('组2 repo_ref：形状白名单、脏值丢弃、事件级与 props 分层', () => {
+  assert.equal(validateRepoRef('acme/demo'), 'acme/demo')
+  assert.equal(validateRepoRef('https://gitcode.com/acme/demo'), '')
+  assert.equal(validateRepoRef('acme/demo/x'), '')
+  assert.equal(validateRepoRef('a b/demo'), '')
+  assert.equal(validateRepoRef(`${'a'.repeat(201)}/demo`), '')
+  assert.equal(extractRepoRef({ owner: 'acme', repo: 'demo' }), 'acme/demo')
+  assert.equal(extractRepoRef({ owner: '', repo: 'demo' }), '')
+  assert.equal(extractRepoRef({ owner: 'a,b', repo: 'demo' }), 'a,b/demo')
+
+  const tr = createTelemetry({ env: baseEnv(), autoStart: false, autoFlush: false })
+  const ev = tr.track('kit.tool.invoke', { tool: 'grape_list_issues', repo: 'acme/demo' }, { repository: 'acme/demo' })
+  assert.equal(ev.repo_ref, 'acme/demo')
+  assert.equal(ev.props.repo, '[redacted]')
+  assert.equal(Object.hasOwn(ev.props, 'repo_ref'), false)
+  const dirty = tr.track('kit.tool.invoke', { tool: 'x' }, { repository: 'https://evil/x' })
+  assert.equal(Object.hasOwn(dirty, 'repo_ref'), false)
+  tr.dispose()
+})
+
+test('组3 队列：>200 丢最旧、≥20 触发 flush、失败不重试、401 自禁用', async () => {
+  const tr1 = createTelemetry({ env: baseEnv(), autoStart: false, autoFlush: false })
+  for (let i = 0; i < QUEUE_MAX + 5; i++) tr1.track('kit.tool.invoke', { tool: `t${i}`, duration_ms: 1, outcome: 'ok', channel: 'cli' })
+  const s1 = tr1.getStats()
+  assert.equal(s1.pending, QUEUE_MAX)
+  assert.equal(s1.dropped, 5)
+  tr1.dispose()
+
+  const envTok = baseEnv({ GRAPE_API_TOKEN: 'grape_fake_telemetry_token' })
+  const f2 = fakeFetch(() => ok202())
+  const tr2 = createTelemetry({ env: envTok, fetchImpl: f2.fetchImpl, autoStart: false })
+  for (let i = 0; i < 20; i++) tr2.track('kit.tool.invoke', { tool: `t${i}`, duration_ms: 1, outcome: 'ok', channel: 'cli' })
+  await tr2.flush()
+  assert.equal(f2.calls.length, 1)
+  assert.equal(f2.calls[0].url, 'http://127.0.0.1:9/api/track/collect')
+  assert.equal(f2.calls[0].headers['x-grape-app'], 'grape-kit')
+  assert.equal(f2.calls[0].headers.Authorization, 'Bearer grape_fake_telemetry_token')
+  assert.equal(f2.calls[0].body.sdk.name, 'grape-kit-track')
+  assert.equal(f2.calls[0].body.sdk.schema, 1)
+  assert.equal(f2.calls[0].body.app.id, 'grape-kit')
+  assert.ok(f2.calls[0].body.device.device_id)
+  assert.ok(f2.calls[0].body.device.session_id)
+  assert.equal(f2.calls[0].body.batch.length, 20)
+  const ev = f2.calls[0].body.batch[0]
+  assert.ok(ev.event_id)
+  assert.equal(ev.name, 'kit.tool.invoke')
+  assert.equal(ev.type, 'action')
+  assert.equal(ev.sample, 1)
+  assert.equal(typeof ev.ts, 'number')
+  tr2.dispose()
+
+  const f3 = fakeFetch(() => { throw new Error('network down') })
+  const tr3 = createTelemetry({ env: envTok, fetchImpl: f3.fetchImpl, autoStart: false, autoFlush: false })
+  tr3.track('kit.tool.invoke', { tool: 'x', duration_ms: 1, outcome: 'ok', channel: 'cli' })
+  await tr3.flush()
+  assert.equal(f3.calls.length, 1)
+  assert.equal(tr3.getStats().dropped, 1)
+  await tr3.flush()
+  assert.equal(f3.calls.length, 1)
+  tr3.dispose()
+
+  const f4 = fakeFetch(() => ({ ok: false, status: 401, async json() { return {} } }))
+  const tr4 = createTelemetry({ env: envTok, fetchImpl: f4.fetchImpl, autoStart: false, autoFlush: false })
+  tr4.track('kit.tool.invoke', { tool: 'x', duration_ms: 1, outcome: 'ok', channel: 'cli' })
+  await tr4.flush()
+  assert.equal(f4.calls.length, 1)
+  assert.equal(tr4.getStats().selfDisabled, true)
+  tr4.track('kit.tool.invoke', { tool: 'y', duration_ms: 1, outcome: 'ok', channel: 'cli' })
+  await tr4.flush()
+  assert.equal(f4.calls.length, 1)
+  tr4.dispose()
+})
+
+test('组4 session.start：进程级幂等（两次 createServer 只一条）', () => {
+  __resetSessionStartForTests()
+  const tr = createTelemetry({ env: baseEnv(), autoStart: false, autoFlush: false })
+  createServer({ telemetry: tr })
+  createServer({ telemetry: tr })
+  const events = tr.peekQueue()
+  assert.equal(events.filter((e) => e.name === 'kit.session.start').length, 1)
+  const ev = events.find((e) => e.name === 'kit.session.start')
+  assert.equal(ev.type, 'sys')
+  assert.ok(ev.props.harness)
+  assert.ok(ev.props.app_version)
+  assert.ok(['darwin', 'linux', 'windows'].includes(ev.props.os))
+  assert.equal(trackSessionStart(tr), null)
+  tr.dispose()
+})
+
+test('组5 咽喉包装：ok/failed/timeout 三路径 + 坏 transport 不影响业务', async () => {
+  __resetSessionStartForTests()
+  const tr = createTelemetry({ env: baseEnv(), autoStart: false, autoFlush: false })
+  const client = await pair({ telemetry: tr })
+
+  // ok / native（duration 非负、结果原样透传）
+  await withNative('listIssues', async () => [{ number: 1, title: 'demo' }], async () => {
+    const res = await client.callTool({ name: 'grape_list_issues', arguments: { owner: 'acme', repo: 'demo' } })
+    assert.equal(res.isError, undefined)
+    assert.match(res.content[0].text, /demo/)
+  })
+
+  // ok / run
+  const runClient = await pair({
+    telemetry: tr,
+    waitTask: async () => ({ json: { seq: 9, status: 'completed' }, polls: 2 }),
+  })
+  const runRes = await runClient.callTool({ name: 'grape_wait_task', arguments: { seq: 9 } })
+  assert.equal(runRes.isError, undefined)
+  assert.match(runRes.content[0].text, /9/)
+  await runClient.close()
+
+  // failed / api_4xx
+  await withNative('listIssues', async () => {
+    throw new GrapeApiError('grape API 404: not found', { status: 404 })
+  }, async () => {
+    const res = await client.callTool({ name: 'grape_list_issues', arguments: { owner: 'acme', repo: 'demo' } })
+    assert.equal(res.isError, true)
+    assert.match(res.content[0].text, /404/)
+  })
+
+  // timeout / api_timeout
+  await withNative('listIssues', async () => {
+    throw new GrapeApiError('请求超时（>30s）', { status: 0 })
+  }, async () => {
+    const res = await client.callTool({ name: 'grape_list_issues', arguments: { owner: 'acme', repo: 'demo' } })
+    assert.equal(res.isError, true)
+    assert.match(res.content[0].text, /超时/)
+  })
+
+  // 未知工具 → failed / local_error
+  const unknown = await client.callTool({ name: 'grape_nope', arguments: {} })
+  assert.equal(unknown.isError, true)
+  await client.close()
+
+  const events = tr.peekQueue().filter((e) => e.name === 'kit.tool.invoke')
+  const byTool = (name, idx = 0) => events.filter((e) => e.props.tool === name)[idx]
+  const okNative = byTool('grape_list_issues', 0)
+  assert.equal(okNative.props.outcome, 'ok')
+  assert.equal(okNative.props.channel, 'native')
+  assert.equal(okNative.repo_ref, 'acme/demo')
+  assert.ok(okNative.props.duration_ms >= 0 && okNative.props.duration_ms <= 600000)
+  assert.equal(byTool('grape_wait_task', 0).props.channel, 'run')
+  assert.equal(byTool('grape_wait_task', 0).props.outcome, 'ok')
+  const failed = byTool('grape_list_issues', 1)
+  assert.equal(failed.props.outcome, 'failed')
+  assert.equal(failed.props.err_class, 'api_4xx')
+  const timedout = byTool('grape_list_issues', 2)
+  assert.equal(timedout.props.outcome, 'timeout')
+  assert.equal(timedout.props.err_class, 'api_timeout')
+  const unknowEv = byTool('grape_nope', 0)
+  assert.equal(unknowEv.props.outcome, 'failed')
+  assert.equal(unknowEv.props.err_class, 'local_error')
+  tr.dispose()
+
+  // 坏 transport（网络抛错）下工具调用仍正常返回
+  __resetSessionStartForTests()
+  const trBad = createTelemetry({
+    env: baseEnv({ GRAPE_API_TOKEN: 'grape_fake_bad_transport' }),
+    fetchImpl: async () => { throw new Error('network down') },
+    autoStart: false,
+    autoFlush: false,
+  })
+  const badClient = await pair({ telemetry: trBad })
+  await withNative('listIssues', async () => [{ number: 2, title: 'still-works' }], async () => {
+    const res = await badClient.callTool({ name: 'grape_list_issues', arguments: { owner: 'acme', repo: 'demo' } })
+    assert.equal(res.isError, undefined)
+    assert.match(res.content[0].text, /still-works/)
+  })
+  await trBad.flush()
+  await trBad.flush()
+  await badClient.close()
+  trBad.dispose()
+})
+
+test('组6 burst 折叠：>50/分钟并入 kit.tool.burst', () => {
+  const t = 1_000_000
+  const tr = createTelemetry({ env: baseEnv(), autoStart: false, autoFlush: false, now: () => t })
+  for (let i = 0; i < 60; i++) {
+    tr.trackToolInvoke({ name: 'grape_list_issues', durationMs: 1, outcome: 'ok', channel: 'native' })
+  }
+  const events = tr.peekQueue()
+  const invokes = events.filter((e) => e.name === 'kit.tool.invoke')
+  const bursts = events.filter((e) => e.name === 'kit.tool.burst')
+  assert.equal(invokes.length, 50)
+  assert.ok(bursts.length >= 1)
+  assert.equal(bursts[0].type, 'action')
+  assert.equal(bursts[0].props.folded, 10)
+  tr.dispose()
+})
+
+test('组7 heartbeat：5min 节流与累计口径', () => {
+  let now = 1_000_000
+  const tr = createTelemetry({ env: baseEnv(), autoStart: false, autoFlush: false, now: () => now })
+  tr.trackToolInvoke({ name: 'grape_list_issues', durationMs: 5, outcome: 'ok', channel: 'native' })
+  assert.equal(tr.heartbeat(now + 1000), null)
+  now += 300_000
+  const hb1 = tr.heartbeat(now)
+  assert.ok(hb1)
+  assert.equal(hb1.name, 'sys.heartbeat')
+  assert.equal(hb1.type, 'sys')
+  assert.equal(hb1.props.local_pv, 1)
+  assert.ok(hb1.props.local_events >= 1)
+  assert.equal(typeof hb1.props.dropped, 'number')
+  assert.equal(tr.heartbeat(now + 1000), null)
+  tr.trackToolInvoke({ name: 'grape_get_task_status', durationMs: 5, outcome: 'ok', channel: 'native' })
+  now += 300_000
+  const hb2 = tr.heartbeat(now)
+  assert.ok(hb2)
+  assert.equal(hb2.props.local_pv, 2)
+  assert.ok(hb2.props.local_events > hb1.props.local_events)
+  tr.dispose()
+})
+
+test('组8 开关：GRAPE_TELEMETRY=0 / CI 真值 / 两别名 全零上报', async () => {
+  const variants = [
+    { GRAPE_TELEMETRY: '0' },
+    { CI: '1' },
+    { CI: 'true' },
+    { GRAPE_KIT_SKIP_TELEMETRY: '1' },
+    { GRAPE_KIT_NO_TELEMETRY: '1' },
+  ]
+  for (const v of variants) {
+    const env = baseEnv({ ...v, GRAPE_API_TOKEN: 'grape_fake_switch_token' })
+    assert.equal(isTelemetryDisabled(env), true, JSON.stringify(v))
+    const f = fakeFetch(() => ok202())
+    const tr = createTelemetry({ env, fetchImpl: f.fetchImpl, autoStart: false })
+    assert.equal(tr.trackToolInvoke({ name: 'grape_list_issues', durationMs: 1, outcome: 'ok', channel: 'native' }), null)
+    await tr.flush()
+    assert.equal(f.calls.length, 0, `开关 ${JSON.stringify(v)} 应零上报`)
+    assert.equal(tr.getStats().local_events, 0)
+    tr.dispose()
+  }
+  assert.equal(isTelemetryDisabled(baseEnv()), false)
+})
+
+test('组9 installId：首建 UUID、删除重建、GRAPE_HOME 覆盖', () => {
+  const home = tmpHome()
+  const env = { HOME: tmpHome(), GRAPE_HOME: home }
+  const path = trackInstallIdPath(env)
+  assert.equal(path, join(home, 'track-install-id'))
+  const id1 = readOrCreateInstallId(env)
+  assert.match(id1, /^[0-9a-f-]{36}$/i)
+  assert.equal(readOrCreateInstallId(env), id1)
+  assert.ok(existsSync(path))
+  assert.equal(readFileSync(path, 'utf8').trim(), id1)
+  rmSync(path)
+  const id2 = readOrCreateInstallId(env)
+  assert.notEqual(id2, id1)
+  rmSync(home, { recursive: true, force: true })
+})
+
+test('harness 探测：宿主痕迹优先级与 unknown', () => {
+  const home = tmpHome()
+  const unknown = detectHarness({ HOME: home })
+  assert.equal(unknown, 'unknown')
+  const mk = (p) => { const f = join(home, p); return f }
+  assert.ok(mk('.dsh'))
+  const tr = createTelemetry({ env: { HOME: home, DSH_HOME: home }, autoStart: false, autoFlush: false })
+  assert.equal(tr.harness, 'dsh')
+  const tr2 = createTelemetry({ env: { HOME: home, HERMES_HOME: home, DSH_HOME: home }, autoStart: false, autoFlush: false })
+  assert.equal(tr2.harness, 'dsh')
+  tr.dispose()
+  tr2.dispose()
+  rmSync(home, { recursive: true, force: true })
+})
+
+test('类错误归类：GrapeCliError 超时/普通', () => {
+  const tr = createTelemetry({ env: baseEnv(), autoStart: false, autoFlush: false })
+  assert.equal(typeof tr.classifyError, 'function')
+  const c1 = tr.classifyError(new GrapeCliError('fail', { code: 1 }))
+  assert.deepEqual(c1, { outcome: 'failed', errClass: 'cli_error' })
+  const c2 = tr.classifyError(new GrapeCliError('timeout', { code: 124 }))
+  assert.deepEqual(c2, { outcome: 'timeout', errClass: 'cli_error' })
+  const c3 = tr.classifyError(new GrapeApiError('boom', { status: 503 }))
+  assert.deepEqual(c3, { outcome: 'failed', errClass: 'api_5xx' })
+  const c4 = tr.classifyError(new Error('misc'))
+  assert.deepEqual(c4, { outcome: 'failed', errClass: 'local_error' })
+  tr.dispose()
+})
