@@ -294,6 +294,7 @@ npx -y @grape-dev/grape-kit intro     # 随时重看能力地图
 
 | 版本 | 日期 | 要点 |
 |---|---|---|
+| 0.5.5-rc | 2026-12-22 | npm next 通道候选版（rc，以 `--tag next` 发布，latest 仍指 0.5.4——测试版先行路径为用户所定，`npm i -g @grape-dev/grape-kit` 默认不落本版）：客户端遥测实装（#85）——全静默 `src/telemetry.mjs` 模块挂 `src/server.mjs` 的 `CallTool` 咽喉单点，采集 `kit.tool.invoke`（工具名/耗时/成败/通道/错误枚举桶）、进程级幂等 `kit.session.start`、`kit.tool.burst` 突发折叠（>50/分钟）、`sys.heartbeat` 节流心跳与仅目录播种的 `kit.voice.submit`；`repo_ref` 事件级信封（`owner/repo` 形状白名单）。三护栏：入队前脱敏（22 键+10 类值形态黑名单、嵌套整键丢弃、>20 props 拒收、>128 截断、>2KB 拒收）；失败静默（传输失败丢批计 dropped 不重试、401/403 进程内自禁用、未配令牌不上报不缓存、SIGTERM/SIGINT 3s 有界 flush）；环境开关（`GRAPE_TELEMETRY=0` 一票关族+等价别名、`CI` 真值关闭）。身份为随机 UUID `installId`（`~/.grape/track-install-id`，可删重置，不采机器指纹）+ 进程 UUID `session_id`；传输 `POST {base}/api/track/collect`（仅 `grape_` Key，单批 ≤50，5s 超时）。九组单测+本地四步冒烟（零真实外网）+双语 README 披露节（D2/D9 原文、重置说明、开关清单、TTY 不适用说明）。不新增运行时依赖。E2E 装机验证（真实宿主调工具→track 表见行→看板格出数）通过后转正式 0.6.0 归用户裁决 |
 | 0.5.4 | 2026-12-21 | npm stable 发版（latest）：dev 52 非合并提交批次直发 stable（无 next 通道先行）。版本号 **0.5.4（patch）为用户明裁**——评估建议 0.6.0（因本批含 3 处行为面变化），用户裁定取 patch 号，版本号与行为变化并存。载荷：3 条安全加固——知识条目正文注入防线 `sanitizeInline`/`renderRemoteText`（#71）· 接管 Prompt 围栏化 `fenceRemote`（#70）· 已跟踪凭据路径 fail-closed（#67）；功能新增——doctor CHANGELOG 版本节检查（#61）· 帮助末行文档链接（#63）· `grape_takeover_abort` 决策门（#68）· ESLint correctness 门禁（#72）。**行为变化提示**：review 通道 405→403 归一（`E_REVIEW_CHANNEL`，#54）；已跟踪凭据路径写入 fail-closed 拒绝（#67）；`<子命令> --help` 按帮助查询处理不再执行（#63）。无 API/工具/schema 级破坏。0.5.3 保持历史 |
 | 0.5.3 | 2026-12-09 | npm stable 转正版（latest）：0.5.3-next.2 dev 载荷转正——WorkBuddy 接管产物落盘（#53）· 按端点分流凭据（#53）· 4 个只读 PR/QA 工具（工具面 50→54，#53）· 遥控 skill CLI 通道与 confirm done 判据（#57）· POSIX `GIT_ASKPASS` 可执行位 0700（#31）。0.5.2 保持历史 |
 | 0.5.3-next.1 | 2026-12-02 | npm next 通道候选（`--tag next` 发布，latest 仍为 0.5.2，转正 0.5.3 另批）：doctor 契约连通性显示修复（#52）——`connectivityCheck()` 返回值对齐 `printChecks()` 三态前缀：2xx → `ok（contract <code>）` 渲染 `[ok]`，不可达/超时/无输出 → `note（网络不可达/超时，非凭据结论；请确认服务端已启动且地址可达）` 渲染 `[--]`，其它状态码原样返回仍 `[!!]`（契约端点真故障需修复）；三态判定仍只在 `printChecks()` 一处。不发额外网络请求、不带 `--probe` 零网络行为不变、无 API/MCP 契约变化 |
@@ -316,7 +317,7 @@ npx -y @grape-dev/grape-kit intro     # 随时重看能力地图
 | 0.3.0 | 2026-11-11 | 传输层原生化：原生 HTTP 直连，grape CLI/Python 变可选（401 回退通道） |
 | 0.2.x | 2026-11-09 前 | 13→31 工具扩展 · worker_onboard · B1 接管闭环 |
 
-逐版本完整记录（发布日期、工具面变化、行为修复，覆盖 npm 全部 29 条发布记录——含 `0.0.0-stage` 占位包与 `0.5.4` stable patch 发版（latest），0.2.3 从未发布）：[CHANGELOG.md](CHANGELOG.md)
+逐版本完整记录（发布日期、工具面变化、行为修复，覆盖 npm 全部 30 条发布记录——含 `0.0.0-stage` 占位包与 `0.5.5-rc` next 通道候选版（`--tag next`，latest 仍指 0.5.4），0.2.3 从未发布）：[CHANGELOG.md](CHANGELOG.md)
 
 ## 设计原则
 

@@ -6,6 +6,10 @@
 
 ## Unreleased
 
+## 0.5.5-rc (2026-12-22)
+
+> **npm next 通道候选版（rc，测试版先行路径为用户所定）**：以 `npm publish --tag next` 发布——latest 仍指 0.5.4，`npm i -g @grape-dev/grape-kit` 默认不落本版。载荷为 #85 客户端遥测实装（`telemetry.mjs` 咽喉埋点 / 脱敏 / 失败静默 / 环境开关，详见 Added 节）；E2E 装机验证（真实宿主调工具→track 表见行→看板格出数）通过后转正式，版本号升 0.6.0 归用户裁决。
+
 ### Added
 
 - **客户端遥测 `src/telemetry.mjs`（#85）**：新增全静默遥测模块，在 `src/server.mjs` 的 `CallTool` 咽喉单点包裹采集 `kit.tool.invoke`（工具名/耗时/成败/通道/错误枚举桶），进程级幂等上报 `kit.session.start`，含 `kit.tool.burst` 突发折叠（>50/分钟）、`sys.heartbeat` 5min 节流累计心跳与仅目录播种的 `kit.voice.submit`；`repo_ref` 事件级信封（`owner/repo` 形状白名单，取 CallTool args 的 owner+repo）。三护栏：① 入队前脱敏（22 键 + 10 类值形态黑名单、嵌套对象/数组整键丢弃、>20 props 拒收、>128 截断、单事件 >2KB 拒收）；② 失败静默（传输失败丢批计 dropped 不重试、401/403 进程内自禁用、未配 `GRAPE_API_TOKEN` 不上报不缓存、SIGTERM/SIGINT 3s 有界 flush、模块异常全静默）；③ 环境开关（`GRAPE_TELEMETRY=0` 一票关族、`GRAPE_KIT_SKIP_TELEMETRY=1` / `GRAPE_KIT_NO_TELEMETRY=1` 等价别名、`CI` 真值关闭，不用 TTY 判定）。身份为随机 UUID `installId`（`~/.grape/track-install-id`，经 `grapeHome()` 单源、可删重置，不采机器指纹）+ 进程 UUID `session_id`；传输 `POST {base}/api/track/collect`（仅 `grape_` Key，`x-grape-app: grape-kit`，报文 `sdk/app/device/batch`，单批 ≤50，5s 超时）。配套 `test/telemetry.test.mjs` 九组用例、`scripts/smoke-telemetry.mjs` 本地四步冒烟（零真实外网）与双语 README「使用统计（遥测）」披露节（含 D2/D9 原文、重置说明、开关清单、TTY 不适用说明）；不新增运行时依赖，`package.json` version 未改、不发版。
