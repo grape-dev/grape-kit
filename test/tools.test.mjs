@@ -131,27 +131,43 @@ test('交付校验三态：先 PR 后事件（PR 列表数组形状命中 head �
   const apiModule = { listPulls: async () => [realPull()] }
   const r = await runWaitTask(apiModule, json)
   assert.equal(r.json.delivery_state, 'delivered', '先 PR 后事件应判 delivered')
+  assert.equal(r.json.delivery.pr.source, 'head-branch', '交付判定只由 head 分支命中产生')
   assert.notEqual(r.json.status, 'failed', 'PR 已存在不得判 failed')
   const text = findTool('grape_wait_task').render(r.json)
   assert.match(text, /https:\/\/gitcode\.com\/acme\/demo\/merge_requests\/7/, '输出应含 PR 链接')
   assert.doesNotMatch(text, /零交付|未交付/, 'PR 已存在不得出现零交付/未交付措辞')
 })
 
-test('交付校验三态：真实 PR 形状以 close_related_issue 结构化关联命中 → delivered，不依赖 Issue detail 的 pulls 字段', async () => {
-  const pr = realPull({
+test('交付校验三态：真实 PR 形状不构成结构化 Issue 关联，非 head 分支命中仅作低置信线索', async () => {
+  // 真实响应取值：列表项 close_related_issue 恒为数值 0、详情 related_issue_nums 为 null
+  const unrelated = realPull({
     number: 11,
     head: { label: 'feat/unrelated', ref: 'feat/unrelated', sha: 'x' },
-    close_related_issue: 80,
+    close_related_issue: 0,
+    related_issue_nums: null,
     html_url: 'https://gitcode.com/acme/demo/merge_requests/11',
   })
   let issueCalls = 0
   const apiModule = {
-    listPulls: async () => [pr],
+    listPulls: async () => [unrelated],
     issueDetail: async () => { issueCalls += 1; return { number: 80 } },
   }
   const r = await runWaitTask(apiModule, codingDeliveryFailure())
-  assert.equal(r.json.delivery_state, 'delivered', 'close_related_issue=80 应判 delivered')
+  assert.equal(r.json.delivery_state, 'unverified', '真实字段无关联值且非 head 分支命中：只能判 unverified')
+  assert.equal(r.json.delivery.pr?.source, 'text-mention', '关联来源只能是自由文本低置信线索，不存在结构化关联支路')
   assert.equal(issueCalls, 0, '不得依赖真实 /api/issues 响应中不存在的 pulls/pull_requests 字段')
+  assert.match(R.renderTaskStatus(r.json), /merge_requests\/11/, '低置信线索仍应展示 PR 链接')
+
+  // 无自由文本提及的同类 PR（close_related_issue=0）：不构成交付，分页穷尽后判 missing
+  const silent = realPull({
+    number: 12,
+    head: { label: 'feat/unrelated', ref: 'feat/unrelated', sha: 'x' },
+    close_related_issue: 0,
+    title: 'chore: 无关改动',
+    body: '无关联提及',
+  })
+  const absent = await runWaitTask({ listPulls: async () => [silent] }, codingDeliveryFailure())
+  assert.equal(absent.json.delivery_state, 'missing', 'close_related_issue=0 不得触发 delivered/unverified')
 })
 
 test('交付校验三态：真零交付（PR 列表分页穷尽均无命中）→ missing 且保留零交付文案', async () => {
@@ -197,7 +213,8 @@ test('交付校验三态：PR 查询遇 401/403/required_auth 立即 fail-open �
     assert.equal(r.json.delivery_state, 'unverified', `${label} 应 fail-open 到 unverified`)
     assert.equal(r.json.delivery.hint, err.hint, '保留 GrapeApiError.hint')
     const text = findTool('grape_wait_task').render(r.json)
-    assert.match(text, /grape git-repo pulls/, '应给出 grape git-repo pulls 异通道')
+    assert.match(text, /grape git-repo pulls list --owner \S+ --repo \S+ --state all/, '异通道应给带必填 --owner/--repo/--state all 的完整命令')
+    assert.doesNotMatch(text, /grape git-repo pulls list --state all/, '不得给出缺必填参数的不可执行命令')
     assert.match(text, /WebUI/, '应给出 WebUI 异通道')
     assert.doesNotMatch(text, /复查方式：grape_get_task_status/, '不得只指向会再次失败的同一工具')
     assert.match(text, /线索：PR #7/, '线索应为可读文案')
@@ -371,6 +388,46 @@ test('交付校验三态：首轮成功空结果 → 次轮 PR 查询失败 → 
   assert.match(r.json.delivery.reason, /PR 查询失败/)
 })
 
+test('交付校验三态：首轮仅低置信线索（关闭 PR）→ 次轮列表空结果 → missing（inconclusive 按轮重置）', async () => {
+  const json = codingDeliveryFailure()
+  const closedPr = realPull({
+    number: 10,
+    state: 'closed',
+    closed_at: '2026-12-21T00:00:00Z',
+    html_url: 'https://gitcode.com/acme/demo/merge_requests/10',
+  })
+  let page1Calls = 0
+  const apiModule = {
+    listPulls: async (_owner, _repo, opts) => {
+      if (opts.page !== 1) return []
+      page1Calls += 1
+      return page1Calls === 1 ? [closedPr] : []
+    },
+  }
+  const t = findTool('grape_wait_task')
+  const r = await t.run({ seq: json.seq }, {
+    waitTask: async () => ({ json: { ...json }, polls: 1, elapsedMs: 10 }),
+    apiModule,
+    sleep: async () => {},
+    deliveryOptions: { backoffMs: 0, maxRetries: 1 },
+  })
+  assert.equal(page1Calls, 2, '应执行到次轮重试')
+  assert.equal(r.json.delivery_state, 'missing', '末轮列表为空且无线索时应判 missing，不得残留首轮旧线索')
+  assert.equal(r.json.status, 'failed', '末轮确认为零交付仍为 failed')
+})
+
+test('交付校验三态：异通道下一步命令带 --owner/--repo/--state all 必填参数（已知仓库时填实值）', () => {
+  const text = R.renderTaskStatus({
+    seq: 501,
+    status: 'warning',
+    agent_type: 'coding',
+    repository: 'acme/demo',
+    delivery: { state: 'unverified', severity: 'warning', reason: 'PR 查询失败：403 forbidden', hint: '403 forbidden', channel_boundary: 'auth' },
+  })
+  assert.match(text, /grape git-repo pulls list --owner acme --repo demo --state all/, '应输出可直接执行的完整命令（含 owner/repo/state all）')
+  assert.doesNotMatch(text, /grape git-repo pulls list --state all/, '不得输出缺必填参数的不可执行命令')
+})
+
 test('交付校验三态：PR 列表按真实数组形状翻页，目标 PR 在后续页仍可命中 delivered', async () => {
   const page1 = Array.from({ length: 100 }, (_, i) => realPull({
     number: i + 1,
@@ -471,11 +528,14 @@ test('交付校验三态：工具 description 写明 403 通道边界与异通�
   assert.match(statusDesc.split('。')[0], /别用/, 'get_task_status 首句应写什么时候别用')
   assert.match(statusDesc.split('。')[0], /grape_wait_task/, '应指出等待终态用 grape_wait_task')
   assert.match(statusDesc, /401\/403|required_auth/, '应声明 401/403/required_auth 通道边界')
-  assert.match(statusDesc, /grape git-repo pulls/, '应给出 grape git-repo pulls 异通道')
   assert.match(statusDesc, /WebUI/, '应给出 WebUI 异通道')
   assert.match(waitDesc, /401\/403|required_auth/, 'wait_task 应声明 401/403/required_auth 通道边界')
-  assert.match(waitDesc, /grape git-repo pulls/, 'wait_task 应给出 grape git-repo pulls 异通道')
   assert.match(waitDesc, /WebUI/, 'wait_task 应给出 WebUI 异通道')
+  for (const [label, desc] of [['get_task_status', statusDesc], ['wait_task', waitDesc]]) {
+    assert.match(desc, /grape git-repo pulls list --owner \S+ --repo \S+ --state all/, `${label} 异通道应给带必填参数的完整命令`)
+    assert.doesNotMatch(desc, /grape git-repo pulls list --state all/, `${label} 不得给缺必填参数的不可执行命令`)
+    assert.doesNotMatch(desc, /close_related_issue/, `${label} 不得声明真实响应中恒为 0/false 的结构化关联支路`)
+  }
 })
 
 test('render: issues 表格 / pipeline 节点链 / 打回事件', () => {
