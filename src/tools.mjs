@@ -1658,28 +1658,6 @@ function pullDeliverable(p) {
   return pullIsMerged(p) || pullIsOpen(p)
 }
 
-function fieldMentionsIssue(val, issueNumber) {
-  if (val === null || val === undefined || val === false) return false
-  if (Array.isArray(val)) return val.some((v) => fieldMentionsIssue(v, issueNumber))
-  if (typeof val === 'object') {
-    return fieldMentionsIssue(val.number ?? val.iid ?? val.issue_number ?? '', issueNumber)
-  }
-  if (typeof val === 'number') return val > 0 && val === issueNumber
-  const s = String(val).trim()
-  if (!s || s === '0') return false
-  if (/^\d+$/.test(s)) return Number(s) === issueNumber
-  return new RegExp(`(?:^|[^0-9])${issueNumber}(?:[^0-9]|$)`).test(s)
-}
-
-/** 结构化 Issue 关联（优先 close_related_issue / related_issue_nums 等字段，S2） */
-function pullStructuredAssociatedWithIssue(p, issueNumber) {
-  if (!issueNumber) return false
-  for (const k of ['close_related_issue', 'related_issue_nums', 'issue_numbers', 'issues', 'issue_number', 'related_issue_num']) {
-    if (fieldMentionsIssue(p?.[k], issueNumber)) return true
-  }
-  return false
-}
-
 /** title/body 自由文本提及仅作低置信线索，不算结构化关联 */
 function pullTextMentionsIssue(p, issueNumber) {
   if (!issueNumber) return false
@@ -1688,8 +1666,11 @@ function pullTextMentionsIssue(p, issueNumber) {
 }
 
 /**
- * 双向匹配：head 分支 feat/issue-N（或以 /issue-N 结尾）或结构化 Issue 关联字段命中。
- * 返回 { deliverable, reason }：命中但 PR 关闭未合并或仅自由文本提及 → deliverable=false（线索，S2/S3）。
+ * 按真实响应可用字段匹配：仅 head 分支 feat/issue-N（或以 /issue-N 结尾）命中。
+ * 真实 pulls 响应中 close_related_issue 恒为 0/false、related_issue_nums 为 null 或不存在，
+ * 不作为关联判据（已移除该无效支路，避免自造取值盖章）。
+ * 返回 { deliverable, reason }：命中但 PR 关闭未合并 → deliverable=false（线索）；
+ * 未命中但标题/正文提及仅作低置信线索（text-mention）。
  */
 export function matchLinkedPr(pulls, issueNumber) {
   const rows = pullRows(pulls)
@@ -1699,13 +1680,12 @@ export function matchLinkedPr(pulls, issueNumber) {
   for (const p of rows) {
     const head = pullBranchOf(p)
     const branchHit = head === `feat/issue-${issueNumber}` || new RegExp(`(?:^|/)issue-${issueNumber}$`).test(head)
-    const assocHit = pullStructuredAssociatedWithIssue(p, issueNumber)
-    if (branchHit || assocHit) {
+    if (branchHit) {
       const info = {
         number: pullNumberOf(p),
         url: pullUrlOf(p),
         branch: head,
-        source: branchHit ? 'head-branch' : 'issue-association',
+        source: 'head-branch',
       }
       if (pullDeliverable(p)) return { ...info, deliverable: true }
       if (!closedCandidate) {
@@ -1769,8 +1749,8 @@ async function listAllPulls(apiModule, owner, repo, { pageSize, maxPages } = {})
 }
 
 /**
- * 交叉核验 Coding 交付：按真实数组形状分页全量查询 PR 列表（head 分支 feat/issue-N 或 PR 结构化
- * close_related_issue 等关联字段），非通道边界失败做 ≤ maxRetries 次退避重试。
+ * 交叉核验 Coding 交付：按真实数组形状分页全量查询 PR 列表（仅以 head 分支 feat/issue-N 判交付，
+ * 标题/正文提及仅作低置信线索），非通道边界失败做 ≤ maxRetries 次退避重试。
  * 401/403/required_auth 立即 fail-open（不重试），保留 GrapeApiError.hint 供渲染给异通道；
  * 分页未查完同样 fail-open 到 unverified；仅在完整查询成功且无命中时判 missing。
  * 结果文本自带 PR 线索但列表尚未回写时判 unverified（带可读线索字符串），不判零交付。
@@ -1791,11 +1771,12 @@ export async function verifyCodingDelivery(json, options = {}) {
   let truncated = false
   let inconclusive = null
   for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
-    // 错误状态按轮重置：以末轮结果定论，避免前轮瞬断污染次轮成功空结果（落不到 missing）
+    // 错误/线索状态按轮重置：以末轮结果定论，避免前轮瞬断或旧线索污染次轮成功空结果（落不到 missing）
     listError = ''
     listHint = ''
     channelBoundary = ''
     truncated = false
+    inconclusive = null
     try {
       const listed = await listAllPulls(apiModule, owner, repo, {
         pageSize: options.pullPageSize,
@@ -1905,10 +1886,10 @@ export const TOOLS = [
     name: 'grape_get_task_status',
     description:
       '什么时候用：按事件序列号（trigger 返回的 seq）查询流水线任务当前状态，也是 `grape_wait_task` 给出 unverified 后的复查入口；什么时候别用：等待任务到终态用 `grape_wait_task`，不要用本工具轮询或替代等待。' +
-      '【返回什么】Coding 终态命中交付校验失败时会走与 `grape_wait_task` 同一套交叉取证口径（按真实数组形状分页全量查询 PR 列表，匹配 head 分支 feat/issue-N 或 close_related_issue 等结构化关联；非通道边界失败做 ≤2 次退避重试；401/403/required_auth 立即 fail-open 不重试并保留原 hint 与异通道提示），' +
+      '【返回什么】Coding 终态命中交付校验失败时会走与 `grape_wait_task` 同一套交叉取证口径（按真实数组形状分页全量查询 PR 列表，仅以 head 分支 `feat/issue-N` 判定交付，标题/正文提及仅作低置信线索；非通道边界失败做 ≤2 次退避重试；401/403/required_auth 立即 fail-open 不重试并保留原 hint 与异通道提示），' +
       '在返回 json 上叠加 `delivery` / `delivery_state` / `severity`（三态 delivered/unverified/missing；`delivery` 含 state/severity/pr/clue/reason，通道边界另含 hint/channel_boundary，clue 为可读字符串 PR #N/URL）并改写 `status`：' +
       'delivered→status=completed、unverified→status=warning（不判 failed、不派生 runtime_blocked）、missing 保留 failed；' +
-      '非 coding 节点（如 sre/qa）失败不做归一改写。未归一的旧事件无结构化三态时兜底 unverified，不直接判零交付；unverified 遇 401/403 时下一步走 `grape git-repo pulls` / WebUI，勿直接重试本工具。',
+      '非 coding 节点（如 sre/qa）失败不做归一改写。未归一的旧事件无结构化三态时兜底 unverified，不直接判零交付；unverified 遇 401/403 时下一步走 `grape git-repo pulls list --owner <owner> --repo <repo> --state all` / WebUI，勿直接重试本工具。',
     schema: { type: 'object', properties: { seq: num('事件序列号') }, required: ['seq'] },
     buildArgs(a) { return ['events', 'detail', '--seq', String(a.seq)] },
     async native(a) { return api.taskStatus(a.seq) },
@@ -1941,10 +1922,10 @@ export const TOOLS = [
     name: 'grape_wait_task',
     description:
       '什么时候用：阻塞等待流水线任务到终态（completed/failed/cancelled）或超时；什么时候别用：只想看一次当前位置、或等不到终态后的复查用 `grape_get_task_status`，不要用本工具无限等待。长任务先看当前位置，超时后改用复查。' +
-      '默认上限 300 秒。当 Coding 终态命中 CODING_DELIVERY_UNVERIFIED 时，先按真实数组形状分页全量查询 PR 列表（head 分支 feat/issue-N 或 close_related_issue 等结构化关联），' +
-      '非通道边界失败做 ≤2 次秒级退避重试；遇 401/403/required_auth 立即 fail-open 不重试，保留原 hint 并给出 `grape git-repo pulls` / WebUI 异通道。' +
+      '默认上限 300 秒。当 Coding 终态命中 CODING_DELIVERY_UNVERIFIED 时，先按真实数组形状分页全量查询 PR 列表（仅以 head 分支 `feat/issue-N` 判定交付，标题/正文提及仅作低置信线索），' +
+      '非通道边界失败做 ≤2 次秒级退避重试；遇 401/403/required_auth 立即 fail-open 不重试，保留原 hint 并给出 `grape git-repo pulls list --owner <owner> --repo <repo> --state all` / WebUI 异通道。' +
       '归一为 delivered / unverified / missing 三态：delivered 附 PR 链接；unverified 仅输出 warning + 可读线索（PR #N/URL），不置 failed、不派生 runtime_blocked，' +
-      '非通道边界失败给 `grape_get_task_status` 复查方式、通道边界失败给 `grape git-repo pulls` / WebUI 异通道；仅分页全量核验均无命中的 missing 才渲染「零交付」；PR 查询失败或分页未查完 fail-open 到 unverified。' +
+      '非通道边界失败给 `grape_get_task_status` 复查方式、通道边界失败给 `grape git-repo pulls list --owner <owner> --repo <repo> --state all` / WebUI 异通道；仅分页全量核验均无命中的 missing 才渲染「零交付」；PR 查询失败或分页未查完 fail-open 到 unverified。' +
       '【返回什么】终态 json 新增 `delivery`（{state,severity,pr,clue,reason,hint?,channel_boundary?}）/ `delivery_state` / `severity` 字段，clue 为可读字符串，且 `status` 可能为 `warning`：' +
       'delivered→status=completed、unverified→status=warning、missing 保留 failed；非 coding 节点失败不改写。delivered/unverified 渲染时同口径清洗 summary/result 的零交付措辞并保留长度上限。',
     schema: {

@@ -506,16 +506,34 @@ export function inferDelivery(data) {
   return null
 }
 
-function deliveryRecoveryLine(delivery, seq) {
+/** 从任务/事件 json 提取 owner/repo（缺省用占位符，保证命令始终带必填参数） */
+function deliveryRepoScope(data) {
+  let owner = String(data?.owner ?? data?.payload?.owner ?? '').trim()
+  let repo = String(data?.repo ?? data?.payload?.repo ?? '').trim()
+  if (!owner || !repo) {
+    const raw = String(data?.repository ?? data?.repo_full_name ?? data?.repo_key ?? '').replace(/^gitcode:/, '')
+    const parts = raw.split('/').filter(Boolean)
+    if (parts.length >= 2) {
+      owner = owner || parts[0]
+      repo = repo || parts[1]
+    } else if (!repo && parts.length === 1 && !raw.includes('/')) {
+      repo = parts[0]
+    }
+  }
+  return { owner: owner || '<owner>', repo: repo || '<repo>' }
+}
+
+function deliveryRecoveryLine(delivery, seq, data) {
   const hint = String(delivery.hint ?? '').trim()
   if (delivery.channel_boundary === 'auth' || hint) {
     const next = hint ? (/[。；;.\s]$/.test(hint) ? hint : `${hint}；`) : ''
-    return `下一步：${next}异通道：grape git-repo pulls list --state all / WebUI 核对 PR 交付（401/403 属凭据通道边界，勿用同一工具直接重试）`
+    const { owner, repo } = deliveryRepoScope(data)
+    return `下一步：${next}异通道：grape git-repo pulls list --owner ${owner} --repo ${repo} --state all / WebUI 核对 PR 交付（401/403 属凭据通道边界，勿用同一工具直接重试）`
   }
   return `复查方式：grape_get_task_status(seq=${seq})`
 }
 
-function deliveryRenderLine(delivery, seq) {
+function deliveryRenderLine(delivery, seq, data) {
   const state = delivery.state
   if (state === DELIVERY_STATES.DELIVERED) {
     const pr = delivery.pr || {}
@@ -526,7 +544,7 @@ function deliveryRenderLine(delivery, seq) {
     const pr = delivery.pr || {}
     const clue = clueText(delivery.clue) || clueText(pr)
     const reason = delivery.reason || 'PR 关联尚未证实'
-    return `⚠️ 交付未证实（unverified）：${reason}${clue ? ` · 线索：${clue}` : ''}；不置 failed、不派生 runtime_blocked。${deliveryRecoveryLine(delivery, seq)}`
+    return `⚠️ 交付未证实（unverified）：${reason}${clue ? ` · 线索：${clue}` : ''}；不置 failed、不派生 runtime_blocked。${deliveryRecoveryLine(delivery, seq, data)}`
   }
   return `交付: missing（零交付）${delivery.reason ? `：${delivery.reason}` : ''}`
 }
@@ -549,7 +567,7 @@ export function renderTaskStatus(data) {
     ? '⚠️ 交付未证实（unverified warning）——不计失败、不派生 runtime_blocked'
     : st === 'completed' ? '已完成' : st === 'failed' ? '❌ 失败——可 force 重派：让 agent 调 grape_trigger_pipeline(force) 或重试' : st === 'running' ? '执行中——稍后说「查 seq ' + seq + '」继续跟' : data.status ?? '-'
   lines.push(`└─ ${verdict}`)
-  if (delivery) lines.push('', deliveryRenderLine(delivery, seq))
+  if (delivery) lines.push('', deliveryRenderLine(delivery, seq, data))
   if (data.summary) lines.push('', `摘要: ${(scrubText ? scrubZeroDeliveryText(data.summary) : String(data.summary)).slice(0, 600)}`)
   if (data.result) {
     const result = scrubText ? scrubZeroDeliveryText(data.result) : String(data.result)
