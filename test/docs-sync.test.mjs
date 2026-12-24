@@ -483,20 +483,21 @@ test('Issue #84 README 双语：点名 grape_takeover_doctor 与 doctor --takeov
   }
 })
 
-test('Issue #84 CHANGELOG Unreleased 记录接管前自检（#84，Added/Fixed 归类）', () => {
+test('Issue #84 CHANGELOG 0.6.0 记录接管前自检（#84，Added/Fixed 归类）', () => {
   const md = read('CHANGELOG.md')
-  const at = md.search(/^## Unreleased$/m)
-  assert.ok(at >= 0, 'CHANGELOG 应有 Unreleased 段')
+  // 0.6.0 转正后 Unreleased 载荷已并入 0.6.0 节（版本节不丢 #84 载荷）
+  const at = md.search(/^## 0\.6\.0 \(/m)
+  assert.ok(at >= 0, 'CHANGELOG 应有 0.6.0 转正节')
   const next = md.slice(at + 1).search(/^## /m)
   const body = next === -1 ? md.slice(at) : md.slice(at, at + 1 + next)
-  assert.match(body, /### (Added|Changed|Fixed)/, 'Unreleased 段必须按 Added/Changed/Fixed 归类')
+  assert.match(body, /### (Added|Changed|Fixed)/, '0.6.0 节必须按 Added/Changed/Fixed 归类')
   for (const [re, what] of [
     [/grape_takeover_doctor/, '接管前自检只读工具'],
     [/doctor --takeover/, '安装器 doctor --takeover'],
     [/接管前自检/, '接管前自检能力'],
     [/54\s*→\s*55|55 工具/, '工具面 54→55'],
   ]) {
-    assert.match(body, re, `Unreleased 段应记录 ${what}`)
+    assert.match(body, re, `0.6.0 节应记录 ${what}`)
   }
 })
 
@@ -526,16 +527,18 @@ test('Issue #84 会话凭据判据：文档写「未开始接管 → unknown」�
 
 test('Issue #84 物化原因码枚举级一一对应：内容类失败独立码在 CHANGELOG 与架构文档中登记', () => {
   const md = read('CHANGELOG.md')
-  const at = md.search(/^## Unreleased$/m)
+  // 0.6.0 转正后 #84 载荷随 0.6.0 节发布（原因码登记不得因转正丢失）
+  const at = md.search(/^## 0\.6\.0 \(/m)
+  assert.ok(at >= 0, 'CHANGELOG 应有 0.6.0 转正节')
   const next = md.slice(at + 1).search(/^## /m)
-  const body = at < 0 ? md : (next === -1 ? md.slice(at) : md.slice(at, at + 1 + next))
+  const body = next === -1 ? md.slice(at) : md.slice(at, at + 1 + next)
   const allCodes = [
     'git_missing', 'git_check_ignore_failed', 'path_not_writable', 'token_path_symlink', 'token_path_is_dir',
     'scripts_path_invalid', 'scripts_body_missing', 'scripts_cwd_unrendered', 'scripts_too_large',
     'scripts_dir_conflict', 'unclassified',
   ]
   for (const code of allCodes) {
-    assert.ok(body.includes(code), `CHANGELOG Unreleased 应登记原因码 ${code}`)
+    assert.ok(body.includes(code), `CHANGELOG 0.6.0 应登记原因码 ${code}`)
   }
   const arch = read('docs/20261114-takeover-architecture.md')
   for (const code of ['scripts_body_missing', 'scripts_cwd_unrendered', 'scripts_too_large']) {
@@ -576,6 +579,9 @@ test('Issue #94 CHANGELOG 0.6.0 转正节覆盖 Unreleased（#78/#80/#82/#83/#84
   }
   const at055rc = md.search(/^## 0\.5\.5-rc \(2026-12-22\)$/m)
   assert.ok(at055rc > at, '0.5.5-rc 候选节应保留在 0.6.0 之后')
+  // CHANGELOG 基数自检：历史版本节 33 节逐节保留 + 0.6.0 转正 1 节 = 34 节（条目数守恒）
+  const versionSections = md.match(/^## \d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)? \(/gm) || []
+  assert.equal(versionSections.length, 34, '版本节数量应守恒：历史 33 节 + 0.6.0 转正 1 节 = 34')
 })
 
 test('Issue #94 README 双语 0.6.0 版本表与遥测披露同步（D2=a 代价句 + D8=a 开关族 + D9=b repo 信封）', () => {

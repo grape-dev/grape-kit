@@ -1,10 +1,10 @@
 /**
- * Issue #85 遥测本地冒烟四步（零真实外网）：本地 http 模拟 /api/track/collect。
+ * Issue #85/#94 遥测本地冒烟六步（零真实外网）：本地 http 模拟 /api/track/collect。
  * 运行：node scripts/smoke-telemetry.mjs
  */
 import http from 'node:http'
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync, mkdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -135,8 +135,61 @@ async function main() {
     trNoToken.dispose()
     ok('未配 GRAPE_API_TOKEN：flush 零网络调用、队列清空不缓存不补发')
 
+    // Step 5: kit.voice.submit 发射位（kind/ok 计数，不带正文）
+    step(5, 'voice.submit 发射位校验')
+    const voiceEv = tr.trackVoiceSubmit({ kind: 'wish', ok: true, body: 'secret voice body', content: 'x' })
+    assert.ok(voiceEv)
+    assert.equal(voiceEv.name, 'kit.voice.submit')
+    assert.equal(voiceEv.type, 'action')
+    assert.equal(voiceEv.props.kind, 'wish')
+    assert.equal(voiceEv.props.ok, true)
+    assert.deepEqual(Object.keys(voiceEv.props).sort(), ['app_version', 'harness', 'kind', 'ok'])
+    assert.equal(tr.trackVoiceSubmit({ kind: 'bogus', ok: true }), null)
+    assert.equal(tr.trackVoiceSubmit({ kind: 'wish', ok: 'yes' }), null)
+    ok('kit.voice.submit 按目录校验 kind/ok 发射，非法值拒绝，不携带 voice 正文')
+
     tr.dispose()
-    console.log('\nALL 4 STEPS PASSED')
+
+    // Step 6: 文件凭据通道（env 缺省 → ~/.grape/config.json 的 grape_ Key）
+    step(6, '文件凭据通道（env 缺省回落 config.json）')
+    const fileHome = mkdtempSync(join(tmpdir(), 'grape-kit-smoke-file-'))
+    try {
+      mkdirSync(join(fileHome, '.grape'), { recursive: true })
+      writeFileSync(join(fileHome, '.grape', 'config.json'), JSON.stringify({ token: 'grape_smoke_file_token_001' }))
+      const beforeCount = received.length
+      const fileEnv = {
+        HOME: fileHome,
+        GRAPE_HOME: join(fileHome, '.grape'),
+        GRAPE_BASE_URL: base,
+      }
+      const trFile = createTelemetry({ env: fileEnv, autoStart: false, autoFlush: false })
+      trFile.trackToolInvoke({ name: 'grape_list_issues', durationMs: 8, outcome: 'ok', channel: 'native' })
+      await trFile.flush()
+      assert.equal(received.length, beforeCount + 1)
+      const fileReq = received[received.length - 1]
+      assert.equal(fileReq.method, 'POST')
+      assert.equal(fileReq.url, '/api/track/collect')
+      assert.equal(fileReq.headers.authorization, 'Bearer grape_smoke_file_token_001')
+      assert.equal(fileReq.body.batch.length, 1)
+      assert.equal(fileReq.body.batch[0].name, 'kit.tool.invoke')
+      trFile.dispose()
+      ok('文件凭据通道 202 accepted（Bearer 文件 grape_ Key，零 GRAPE_API_TOKEN）')
+
+      // 非 grape_ 文件凭据：静默不上报、不缓存不补发
+      writeFileSync(join(fileHome, '.grape', 'config.json'), JSON.stringify({ token: 'tk_smoke_session_token_002' }))
+      const beforeBad = received.length
+      const trBad = createTelemetry({ env: fileEnv, autoStart: false, autoFlush: false })
+      trBad.trackToolInvoke({ name: 'grape_list_issues', durationMs: 1, outcome: 'ok', channel: 'native' })
+      await trBad.flush()
+      assert.equal(received.length, beforeBad)
+      assert.equal(trBad.getStats().pending, 0)
+      trBad.dispose()
+      ok('文件凭据非 grape_ Key：零上报、队列清空不缓存不补发')
+    } finally {
+      rmSync(fileHome, { recursive: true, force: true })
+    }
+
+    console.log('\nALL 6 STEPS PASSED')
   } finally {
     await new Promise((resolve) => server.close(resolve))
     rmSync(home, { recursive: true, force: true })

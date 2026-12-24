@@ -6,6 +6,10 @@
 
 ## Unreleased
 
+## 0.6.0 (2026-12-25)
+
+> **stable 转正版（latest）**：0.5.5-rc next 候选版（#85 客户端遥测实装，载荷见 0.5.5-rc 节）与 dev Unreleased 载荷（#78/#80/#82/#83/#84）合并转正为 0.6.0 stable，并修复 0.5.5-rc 埋点盲区（#94：track token 缺省回落文件凭据、`kit.voice.submit` 补发射位）；安装器/卸载/doctor 事件本版不做，留位注记。无 API / 工具 / schema 级破坏，不新增运行时依赖。
+
 ### Added
 
 - **接管前自检 `grape_takeover_doctor` / `doctor --takeover`（#84，工具面 54→55）**：新增共享只读检查模块 `src/takeover-doctor.mjs`，MCP 只读工具与安装器 `doctor --takeover` 同一口径检查六类接管摩擦点——`git-on-path`（MCP 进程 PATH 的 git，`spawnSync git ENOENT` 归为可修复项）· `credential-helper`（GCM/credential.helper 探测，Windows GCM 无回显挂起前置告警）· `token-file`（`GRAPE_AUTH_FILE` 优先、缺省 `<workspace>/.grape-takeover-token`；`{token, base_url}` JSON 只取 `token` 字段；纯 token 文本运行时不支持——预检判 `fail` 并给改写 JSON 指引，不再宣称「运行时仍读取」）· `session-credential`（`GRAPE_SESSION_TOKEN` / 文件通道：命中 / 已落盘未指向 warn / 文件解析失败 fail / 未开始接管 unknown）· `runtime-env`（node ≥ 20 / 工作区可写 / win32 Git Bash-MSYS / git 工作区提示）· `token-perm`（POSIX 0600；win32 以 `icacls` 说明降级 warn，不误报 FAIL）。每项返回 `ok|warn|fail|unknown` + 可复制修复命令；预检失败只并入 `grape_takeover_start` 回执摘要并给替代路径，**不阻断接管**；`doctor --takeover` 存在 fail 时退出码 1，其余 0。只读、零网络、零写盘。
@@ -15,10 +19,15 @@
 - **事件级重试 `grape_retry_event`（工具面 55→58）**：节点失败后 kit 此前**没有任何重试入口**（只触发、只观察），agent 只能请用户去 WebUI 点「重试」——自愈链路是断的。新工具包 `POST /api/events/{seq}/redispatch`（x-token-scope=user_only）：非终态任务重新排队，终态/缺失任务按原快照重新入队，事件状态回写 running。选项 `local_only`（强制原机器重跑，不换机）、`refresh_binding`（按场景当前 skill/引擎绑定重建载荷）、`clear_self_loop`（清自循环标记再重派，需 reason，仅 owner/维护者）。工具描述写死与 `grape_resume_issue` 的语义边界（resume 拉回**整条 issue**，redispatch 只重跑**一个事件**），并带回读判据——重派 200 不等于节点已恢复，工具内部补一次事件详情回读，仍 failed 时明确劝阻连续重派，恢复时提示 30s 幂等回放窗口。入参 seq 做正整数校验并指路 `grape_get_issue_events` 取 seq。
 - **设备凭据 scope 工具 `grape_list_runtime_credentials` / `grape_switch_credential_scope`**：Workers 设备页有「个人 ↔ 仓库」scope 切换按钮，kit 既无 API 封装也无工具，个人级设备无法脚本化转成仓库级。新增只读列表（`GET /api/settings/runtime-credentials`，返回 id/name/scope/owner/status/repo_keys，用于解析 cid）与切换（`PUT /api/settings/runtime-credentials/{cid}/scope`）：scope=repo 时 repo_keys 必填、去重去空、首个为主仓库；scope=user 时**主动裁掉仓库键**（服务端对非 repo scope 带仓库键直接 400 `repo_key_not_allowed`，裁掉比让用户踩 400 好）；global 本地拒绝并解释（服务端同样拒绝）。描述里写明与 `grape_convert_skill`（改技能作用域）的边界，并明确「仓库跨组织迁移」不在本工具范围（kit 未提供该能力）——描述中引用的每个 `grape_*` 工具名都有存在性断言，不得指路不存在的工具；401 回退的 CLI 通道按实测契约只传 `--cid` + `--json` 请求体（该子命令不接受 `--scope` / `--repo_keys` 字段级选项），请求体与 api 直连共用单源构造（`credentialScopePayload`），保留决策门。
 
+- **`kit.voice.submit` 发射位（#94，仅导出 API 留位）**：`src/telemetry.mjs` 导出 `trackVoiceSubmit(tracker, { kind, ok })` 与 `tracker.trackVoiceSubmit(...)`，按事件目录 schema 校验 `kind`（`complaint`/`wish`/`error_report`）与布尔 `ok` 后计数发射 `kit.voice.submit` 事件，只携带目录字段与超级属性、不携带 voice 正文（非法值返回 `null` 不入队）。当前客户端尚无 voice 提交入口，本版仅导出 API + 注释留位，不伪造收集端点（voice 正文收集端点属平台管线 A 后续批）。`scripts/smoke-telemetry.mjs` 由四步扩为六步（新增 voice 发射校验与文件凭据通道模拟）。
+
 ### Changed
 
 - **纳管/成员列表的缺失字段与角色口径（#83）**：`grape_list_managed_repos` 的场景/分支（以及可选角色）该端点未下发时显示「（接口未返回）」而非空白；`grape_list_managed_repos` / `grape_list_repos_member` / `grape_get_repo_dashboard` 的角色统一经 `normalizeRole` 归一到 Member / Maintainer / Admin（兼容大小写、`_`/`-`/空格变体与 `project_*` 前缀），空列表补下一步查看入口。
 - **`grape_apply_scene` 撞名预检（#83）**：创建副本前先读仓库场景，已有同名副本且模板链字段/节点链判定为不同模板时不发创建请求，短路返回 409 语义错误（列表缺 `nodes` 时按市场/场景 id 取详情补齐节点链；两侧节点链都取不到时预检降级放行并在结果标注 `precheck_degraded`，交由服务端幂等/409 判定），列出已有副本 `display_name` 并给「`grape_set_repo_scene` 复用副本 / 换 `display_name` 重试」两条建议；服务端仍回 409 时同样回读补全建议。同模板（节点链一致或模板链字段相等）重复应用保持幂等复用。
+
+- **track token 凭据通道回落文件凭据（#94）**：`src/telemetry.mjs` 的 track 凭据解析改为复用 `src/api.mjs` 的 `resolveCredentials`（与 API 客户端同源同优先级：`GRAPE_API_TOKEN_ONCE` > `GRAPE_API_TOKEN` > 文件通道 `GRAPE_AUTH_FILE` / `~/.grape/config.json`，容忍 UTF-8 BOM），仍只认用户级 `grape_` Key（env 命中非 `grape_` Key 时不回落文件，与 `resolveUserCredentials` 一致）；401/403 进程内自禁用与「失败丢批不重试、不缓存不补发」口径不变；凭据只在内存解析、零落盘。`test/telemetry.test.mjs` 新增组 13（env 缺省→文件凭据 / env 优先 / 非 `grape_` 拒绝 / `GRAPE_AUTH_FILE` / BOM / 坏 JSON / 403 自禁用），修复仅文件凭据宿主「工具可用、埋点静默丢弃」的盲区。
+- **0.6.0 转正与披露更新（#94）**：`package.json` / `package-lock.json` 版本 0.5.5-rc → 0.6.0；`CHANGELOG.md` 将 Unreleased（#78/#80/#82/#83/#84）并入 0.6.0 节（0.5.5-rc 候选节保留为历史，`test/changelog.test.mjs` 发布记录计数 30→31 守恒）；`README.md` / `README.zh.md` 版本表新增 0.6.0 行并按 D2=a 代价句 + D8=a 开关族 + D9=b repo 信封披露更新遥测披露节（track token 文件凭据同源回落、`kit.voice.submit` 发射位、安装器事件留位注记）。**安装器事件留位注记（#94 裁量项）**：`grape-kit.mjs` 的安装/卸载/doctor 本版不发射遥测事件，不在 `doctor` 零网络路径引入上报副作用，留待后续批承接。
 
 ### Fixed
 
