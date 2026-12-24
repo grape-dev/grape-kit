@@ -551,6 +551,119 @@ function runProbe(code, extraEnv = {}) {
   }
 }
 
+test('组13 track token 文件凭据回落：env 缺省→~/.grape/config.json 的 grape_ Key（同源同优先级、只认 grape_）', async () => {
+  const home = tmpHome()
+  try {
+    const grapeDir = join(home, '.grape')
+    const configPath = join(grapeDir, 'config.json')
+    const writeConfig = (cfg, { bom = false } = {}) => {
+      mkdirSync(grapeDir, { recursive: true })
+      const text = typeof cfg === 'string' ? cfg : JSON.stringify(cfg)
+      writeFileSync(configPath, bom ? `\uFEFF${text}` : text)
+    }
+    const fileEnv = { HOME: home, GRAPE_HOME: grapeDir, GRAPE_BASE_URL: 'http://127.0.0.1:9' }
+
+    // env 缺省 → 文件通道 grape_ Key 用于 track 上传
+    writeConfig({ token: 'grape_file_fallback_token_001', base_url: 'http://127.0.0.1:9' })
+    const fFile = fakeFetch(() => ok202())
+    const trFile = createTelemetry({ env: fileEnv, fetchImpl: fFile.fetchImpl, autoStart: false, autoFlush: false })
+    trFile.trackToolInvoke({ name: 'grape_list_issues', durationMs: 1, outcome: 'ok', channel: 'native' })
+    await trFile.flush()
+    assert.equal(fFile.calls.length, 1, 'env 缺省时应回落文件凭据并上报')
+    assert.equal(fFile.calls[0].url, 'http://127.0.0.1:9/api/track/collect')
+    assert.equal(fFile.calls[0].headers.Authorization, 'Bearer grape_file_fallback_token_001')
+    assert.equal(trFile.getStats().pending, 0)
+    trFile.dispose()
+
+    // env 优先于文件（同 api.mjs 优先级：env > 文件）
+    const fEnvWin = fakeFetch(() => ok202())
+    const trEnvWin = createTelemetry({
+      env: { ...fileEnv, GRAPE_API_TOKEN: 'grape_env_priority_token_002' },
+      fetchImpl: fEnvWin.fetchImpl,
+      autoStart: false,
+      autoFlush: false,
+    })
+    trEnvWin.trackToolInvoke({ name: 'grape_list_issues', durationMs: 1, outcome: 'ok', channel: 'native' })
+    await trEnvWin.flush()
+    assert.equal(fEnvWin.calls.length, 1)
+    assert.equal(fEnvWin.calls[0].headers.Authorization, 'Bearer grape_env_priority_token_002')
+    trEnvWin.dispose()
+
+    // env 里是非 grape_（tk_）/空串时行为与 api.mjs resolveUserCredentials 一致：
+    // tk_ 被拒 → 不回落文件；空串按缺省回落文件。
+    const fEnvBad = fakeFetch(() => ok202())
+    const trEnvBad = createTelemetry({
+      env: { ...fileEnv, GRAPE_API_TOKEN: 'tk_env_session_token_003' },
+      fetchImpl: fEnvBad.fetchImpl,
+      autoStart: false,
+      autoFlush: false,
+    })
+    trEnvBad.trackToolInvoke({ name: 'grape_list_issues', durationMs: 1, outcome: 'ok', channel: 'native' })
+    await trEnvBad.flush()
+    assert.equal(fEnvBad.calls.length, 0, 'env 非 grape_ Key 不得回落文件')
+    assert.equal(trEnvBad.getStats().pending, 0, '不缓存不补发：队列清空')
+    trEnvBad.dispose()
+
+    // GRAPE_AUTH_FILE 显式指向的凭据文件同样回落（与 api.mjs 同源）
+    const authFile = join(home, 'custom-auth.json')
+    writeFileSync(authFile, JSON.stringify({ token: 'grape_auth_file_token_004' }))
+    const fAuthFile = fakeFetch(() => ok202())
+    const trAuthFile = createTelemetry({
+      env: { ...fileEnv, GRAPE_AUTH_FILE: authFile },
+      fetchImpl: fAuthFile.fetchImpl,
+      autoStart: false,
+      autoFlush: false,
+    })
+    trAuthFile.trackToolInvoke({ name: 'grape_list_issues', durationMs: 1, outcome: 'ok', channel: 'native' })
+    await trAuthFile.flush()
+    assert.equal(fAuthFile.calls.length, 1)
+    assert.equal(fAuthFile.calls[0].headers.Authorization, 'Bearer grape_auth_file_token_004')
+    trAuthFile.dispose()
+
+    // 带 UTF-8 BOM 的 config.json 仍可解析（Windows 记事本场景）
+    writeConfig({ token: 'grape_bom_file_token_005' }, { bom: true })
+    const fBom = fakeFetch(() => ok202())
+    const trBom = createTelemetry({ env: fileEnv, fetchImpl: fBom.fetchImpl, autoStart: false, autoFlush: false })
+    trBom.trackToolInvoke({ name: 'grape_list_issues', durationMs: 1, outcome: 'ok', channel: 'native' })
+    await trBom.flush()
+    assert.equal(fBom.calls.length, 1)
+    assert.equal(fBom.calls[0].headers.Authorization, 'Bearer grape_bom_file_token_005')
+    trBom.dispose()
+
+    // 文件中非 grape_ Key / 损坏 JSON → 不上报、不缓存不补发
+    for (const raw of [JSON.stringify({ token: 'tk_file_session_token_006' }), '{broken-json']) {
+      writeConfig(raw)
+      const fBad = fakeFetch(() => ok202())
+      const trBad = createTelemetry({ env: fileEnv, fetchImpl: fBad.fetchImpl, autoStart: false, autoFlush: false })
+      trBad.trackToolInvoke({ name: 'grape_list_issues', durationMs: 1, outcome: 'ok', channel: 'native' })
+      await trBad.flush()
+      assert.equal(fBad.calls.length, 0, `文件凭据无效时不得上报：${raw}`)
+      assert.equal(trBad.getStats().pending, 0, '不缓存不补发：队列清空')
+      assert.equal(trBad.getStats().dropped, 1)
+      await trBad.flush()
+      assert.equal(fBad.calls.length, 0, '二次 flush 不重试')
+      trBad.dispose()
+    }
+
+    // 文件凭据 403 → 进程内自禁用，后续不重试不缓存
+    writeConfig({ token: 'grape_file_403_token_007' })
+    const f403 = fakeFetch(() => ({ ok: false, status: 403, async json() { return {} } }))
+    const tr403 = createTelemetry({ env: fileEnv, fetchImpl: f403.fetchImpl, autoStart: false, autoFlush: false })
+    tr403.trackToolInvoke({ name: 'grape_list_issues', durationMs: 1, outcome: 'ok', channel: 'native' })
+    await tr403.flush()
+    assert.equal(f403.calls.length, 1)
+    assert.equal(f403.calls[0].headers.Authorization, 'Bearer grape_file_403_token_007')
+    assert.equal(tr403.getStats().selfDisabled, true)
+    assert.equal(tr403.getStats().pending, 0)
+    tr403.trackToolInvoke({ name: 'grape_list_issues', durationMs: 1, outcome: 'ok', channel: 'native' })
+    await tr403.flush()
+    assert.equal(f403.calls.length, 1, '403 自禁用后不再发起上报')
+    tr403.dispose()
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
 test('组12 信号退出码：启用/关闭遥测均与基线一致（SIGTERM=143, SIGINT=130）', () => {
   const telemetryUrl = new URL('../src/telemetry.mjs', import.meta.url).href
   for (const signal of ['SIGTERM', 'SIGINT']) {
