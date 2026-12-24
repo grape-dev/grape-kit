@@ -698,3 +698,57 @@ test('组12 信号退出码：启用/关闭遥测均与基线一致（SIGTERM=14
     }
   }
 })
+
+test('组14 voice.submit 发射位：kind∈complaint/wish/error_report、ok 布尔校验，不携带 voice 正文', async () => {
+  const mod = await import('../src/telemetry.mjs')
+  assert.equal(typeof mod.trackVoiceSubmit, 'function', '应导出 kit.voice.submit 发射函数')
+  const tr = createTelemetry({ env: baseEnv(), autoStart: false, autoFlush: false })
+  assert.equal(typeof tr.trackVoiceSubmit, 'function', 'tracker 应提供同源发射方法')
+
+  const events = []
+  for (const kind of ['complaint', 'wish', 'error_report']) {
+    for (const ok of [true, false]) {
+      const ev = mod.trackVoiceSubmit(tr, { kind, ok, body: 'secret voice body', content: 'x', message: 'y' })
+      assert.ok(ev, `${kind}/${ok} 应发射`)
+      assert.equal(ev.name, 'kit.voice.submit')
+      assert.equal(ev.type, 'action')
+      assert.equal(ev.props.kind, kind)
+      assert.equal(ev.props.ok, ok)
+      assert.deepEqual(
+        Object.keys(ev.props).sort(),
+        ['app_version', 'harness', 'kind', 'ok'],
+        '只携带目录字段与超级属性，不得携带 voice 正文',
+      )
+      events.push(ev)
+    }
+  }
+  assert.equal(events.length, 6)
+
+  const viaTracker = tr.trackVoiceSubmit({ kind: 'wish', ok: true })
+  assert.ok(viaTracker)
+  assert.equal(viaTracker.name, 'kit.voice.submit')
+  assert.equal(viaTracker.props.kind, 'wish')
+  assert.equal(viaTracker.props.ok, true)
+
+  const before = tr.peekQueue().length
+  for (const bad of [
+    { kind: 'other', ok: true },
+    { kind: '', ok: false },
+    { kind: 1, ok: true },
+    { kind: 'wish', ok: 'yes' },
+    { kind: 'wish', ok: 1 },
+    { kind: 'wish' },
+    {},
+    null,
+  ]) {
+    assert.equal(mod.trackVoiceSubmit(tr, bad), null, `非法入参不得发射：${JSON.stringify(bad)}`)
+    assert.equal(tr.trackVoiceSubmit(bad), null)
+  }
+  assert.equal(tr.peekQueue().length, before, '非法入参不得入队')
+  assert.equal(mod.trackVoiceSubmit(null, { kind: 'wish', ok: true }), null)
+
+  const disabled = createTelemetry({ env: baseEnv({ GRAPE_TELEMETRY: '0' }), autoStart: false, autoFlush: false })
+  assert.equal(disabled.trackVoiceSubmit({ kind: 'complaint', ok: false }), null, '开关关闭时静默不发射')
+  disabled.dispose()
+  tr.dispose()
+})
