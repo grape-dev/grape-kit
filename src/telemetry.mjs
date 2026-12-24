@@ -8,7 +8,7 @@ import { readFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { dirname, join } from 'node:path'
 import { homedir } from 'node:os'
-import { getBaseUrl, grapeHome, GrapeApiError } from './api.mjs'
+import { getBaseUrl, grapeHome, GrapeApiError, resolveCredentials } from './api.mjs'
 import { GrapeCliError } from './cli.mjs'
 
 const PKG = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
@@ -287,8 +287,18 @@ export function readOrCreateInstallId(env = process.env, { randomId = randomUUID
   return id
 }
 
+/**
+ * track 凭据解析（Issue #94）：与 api.mjs `resolveCredentials` 同源同优先级
+ * （一次性 env > `GRAPE_API_TOKEN` > 文件通道 `GRAPE_AUTH_FILE` / `~/.grape/config.json`），
+ * 仍只认用户级 `grape_` Key（tk_/tko_ 服务端 403）。凭据只在内存中解析，不写盘、不打日志。
+ */
 function trackToken(env) {
-  const token = String(env.GRAPE_API_TOKEN ?? '').trim()
+  let token = ''
+  try {
+    token = String(resolveCredentials(env).token ?? '').trim()
+  } catch {
+    token = ''
+  }
   if (!token) return ''
   return token.startsWith('grape_') ? token : '' // 仅用户级 grape_ Key；tk_/tko_ 服务端 403
 }
@@ -637,7 +647,7 @@ export function createTelemetry(options = {}) {
     }
     const token = trackToken(env)
     if (!token) {
-      // 未配 GRAPE_API_TOKEN（或非 grape_ Key）：静默不上报、不缓存不补发
+      // 未配 grape_ Key（env 与文件通道均无，或命中非 grape_ Key）：静默不上报、不缓存不补发
       dropped += queue.length
       queue.length = 0
       return
