@@ -95,7 +95,7 @@ PR 合入前必须同时满足：
 同一 PR 内需一并更新：
 
 - 用户可见行为变化 → `README.md` 与 `README.zh.md`（双语同步）
-- 工具面/参数/返回结构变化 → `CHANGELOG.md` 的 Unreleased 段
+- 用户可见输出变化 → `CHANGELOG.md` 的 Unreleased 段（判据是「用户可见输出是否有差异」：工具面/参数/返回结构变更，或渲染/返回内容变化均触发；纯内部重构且输出逐字不变可不写）
 - 架构或原语变化 → `docs/` 下对应文档（工具面数字与新增原语章节由 `test/docs-sync.test.mjs` 扫描，漏改即红）
 
 ## 8. 发版流程（Maintainer）
