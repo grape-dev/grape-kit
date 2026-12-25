@@ -6,9 +6,14 @@
 
 ## Unreleased
 
+## 0.6.1-next.0 (2026-12-25)
+
+> **npm next 通道候选版（next，以 `--tag next` 发布；latest 仍指 0.6.0，`npm i -g @grape-dev/grape-kit` 默认不落本版）**：载荷为 #96 `grape_list_runtime_credentials` 非空渲染修复；待测试通道真机复验通过后转正为 0.6.1 stable。
+
 ### Fixed
 
 - **`grape_list_runtime_credentials` 非空结果渲染丢表头（#96）**：`render` 的 `R.mdTable` 列定义误传列名字符串数组（`c.h` 为 `undefined`、`r[c.v]` 取 `r[undefined]` 恒空），非空凭据渲染出异常表头 + 全空单元格；改用 `{h,v}` 取值函数列定义后，恢复 `id / name / scope / owner / status / repo_keys` 6 列表头与真实单元格（`repo_keys` 数组逗号拼接，缺省回落单值 `repo_key`，均无则 `-`）；补非空渲染回归 R18b（`test/retry-and-credential-scope.test.mjs`）。工具面/schema 与空态文案不变。
+
 
 ## 0.6.0 (2026-12-25)
 
