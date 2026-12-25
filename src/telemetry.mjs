@@ -8,7 +8,7 @@ import { readFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { dirname, join } from 'node:path'
 import { homedir } from 'node:os'
-import { getBaseUrl, grapeHome, GrapeApiError } from './api.mjs'
+import { getBaseUrl, grapeHome, GrapeApiError, resolveCredentials } from './api.mjs'
 import { GrapeCliError } from './cli.mjs'
 
 const PKG = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
@@ -64,7 +64,7 @@ export const TELEMETRY_CONSTANTS = {
   EVENT_NAME_RE,
 }
 
-/** 事件目录 5 项（kit.voice.submit 仅目录播种，不实现发射位与收集端点） */
+/** 事件目录 5 项（kit.voice.submit 发射位见 trackVoiceSubmit；voice 正文收集端点属平台管线 A 后续批） */
 export const EVENT_CATALOG = {
   'kit.session.start': {
     type: 'sys',
@@ -287,8 +287,18 @@ export function readOrCreateInstallId(env = process.env, { randomId = randomUUID
   return id
 }
 
+/**
+ * track 凭据解析（Issue #94）：与 api.mjs `resolveCredentials` 同源同优先级
+ * （一次性 env > `GRAPE_API_TOKEN` > 文件通道 `GRAPE_AUTH_FILE` / `~/.grape/config.json`），
+ * 仍只认用户级 `grape_` Key（tk_/tko_ 服务端 403）。凭据只在内存中解析，不写盘、不打日志。
+ */
 function trackToken(env) {
-  const token = String(env.GRAPE_API_TOKEN ?? '').trim()
+  let token = ''
+  try {
+    token = String(resolveCredentials(env).token ?? '').trim()
+  } catch {
+    token = ''
+  }
   if (!token) return ''
   return token.startsWith('grape_') ? token : '' // 仅用户级 grape_ Key；tk_/tko_ 服务端 403
 }
@@ -358,6 +368,24 @@ let sessionStartEmitted = false
 
 export function __resetSessionStartForTests() {
   sessionStartEmitted = false
+}
+
+/**
+ * kit.voice.submit 发射位（Issue #94）：按目录 schema 校验 kind∈complaint/wish/error_report 与
+ * 布尔 ok 后计数发射，只带目录字段，不携带 voice 正文。当前客户端尚无 voice 提交入口，
+ * 本函数作为公开 API 留位；voice 正文收集端点属平台管线 A 后续批，本模块不伪造收集端点。
+ */
+export function trackVoiceSubmit(tracker, info = {}) {
+  try {
+    if (!tracker || typeof tracker.track !== 'function') return null
+    const kind = typeof info?.kind === 'string' ? info.kind : ''
+    const ok = info?.ok
+    if (!VOICE_KIND_VALUES.includes(kind)) return null
+    if (typeof ok !== 'boolean') return null
+    return tracker.track('kit.voice.submit', { kind, ok })
+  } catch {
+    return null
+  }
 }
 
 export function trackSessionStart(tracker) {
@@ -637,7 +665,7 @@ export function createTelemetry(options = {}) {
     }
     const token = trackToken(env)
     if (!token) {
-      // 未配 GRAPE_API_TOKEN（或非 grape_ Key）：静默不上报、不缓存不补发
+      // 未配 grape_ Key（env 与文件通道均无，或命中非 grape_ Key）：静默不上报、不缓存不补发
       dropped += queue.length
       queue.length = 0
       return
@@ -686,6 +714,7 @@ export function createTelemetry(options = {}) {
     superProps,
     track,
     trackToolInvoke,
+    trackVoiceSubmit: (info) => trackVoiceSubmit(tracker, info),
     heartbeat: maybeHeartbeat,
     flush,
     dispose,

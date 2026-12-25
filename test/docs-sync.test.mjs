@@ -66,11 +66,13 @@ test('CHANGELOG 保留 Unreleased 段（下一周期入口），候选节 0.5.2-
     !/^- \S/m.test(unreleasedBody) || /### (Added|Changed|Fixed)/.test(unreleasedBody),
     'Unreleased 段有条目时必须按 Added/Changed/Fixed 归类（发版后允许空段）',
   )
-  // 0.5.5-rc 是 next 通道候选节（0.5.4 咨询后 rc 先行），排在 Unreleased 之后、全部历史节之前（changelog.test 同口径断言）
-  // 发布史倒序：0.5.5-rc 在首位，0.5.4 紧随其后（发布史不删）
-  assert.match(md.slice(firstVersion, firstVersion + 50), /^## 0\.5\.5-rc \(2026-12-22\)/, '首个版本节应为候选节 0.5.5-rc (2026-12-22)')
+  // 0.6.0 是 stable 转正节（0.5.5-rc 候选 + dev Unreleased 载荷合并），排在 Unreleased 之后、全部历史节之前
+  // 发布史倒序：0.6.0 在首位，0.5.5-rc 候选节保留其后，0.5.4 紧随其后（发布史不删）
+  assert.match(md.slice(firstVersion, firstVersion + 50), /^## 0\.6\.0 \(2026-12-25\)/, '首个版本节应为 stable 转正节 0.6.0 (2026-12-25)')
+  const at055rc = md.search(/^## 0\.5\.5-rc \(2026-12-22\)/m)
+  assert.ok(at055rc > firstVersion, '候选节 0.5.5-rc 应保留在 0.6.0 之后（发布史不删）')
   const at054 = md.search(/^## 0\.5\.4 \(2026-12-21\)/m)
-  assert.ok(at054 > firstVersion, 'stable 节 0.5.4 应保留在 0.5.5-rc 之后（发布史不删）')
+  assert.ok(at054 > at055rc, 'stable 节 0.5.4 应保留在 0.5.5-rc 之后（发布史不删）')
   const at053 = md.search(/^## 0\.5\.3 \(2026-12-09\)/m)
   assert.ok(at053 > firstVersion, 'stable 节 0.5.3 应保留在 0.5.4 之后（发布史不删）')
   const atNext30 = md.search(/^## 0\.5\.3-next\.0 \(2026-12-02\)/m)
@@ -481,20 +483,21 @@ test('Issue #84 README 双语：点名 grape_takeover_doctor 与 doctor --takeov
   }
 })
 
-test('Issue #84 CHANGELOG Unreleased 记录接管前自检（#84，Added/Fixed 归类）', () => {
+test('Issue #84 CHANGELOG 0.6.0 记录接管前自检（#84，Added/Fixed 归类）', () => {
   const md = read('CHANGELOG.md')
-  const at = md.search(/^## Unreleased$/m)
-  assert.ok(at >= 0, 'CHANGELOG 应有 Unreleased 段')
+  // 0.6.0 转正后 Unreleased 载荷已并入 0.6.0 节（版本节不丢 #84 载荷）
+  const at = md.search(/^## 0\.6\.0 \(/m)
+  assert.ok(at >= 0, 'CHANGELOG 应有 0.6.0 转正节')
   const next = md.slice(at + 1).search(/^## /m)
   const body = next === -1 ? md.slice(at) : md.slice(at, at + 1 + next)
-  assert.match(body, /### (Added|Changed|Fixed)/, 'Unreleased 段必须按 Added/Changed/Fixed 归类')
+  assert.match(body, /### (Added|Changed|Fixed)/, '0.6.0 节必须按 Added/Changed/Fixed 归类')
   for (const [re, what] of [
     [/grape_takeover_doctor/, '接管前自检只读工具'],
     [/doctor --takeover/, '安装器 doctor --takeover'],
     [/接管前自检/, '接管前自检能力'],
     [/54\s*→\s*55|55 工具/, '工具面 54→55'],
   ]) {
-    assert.match(body, re, `Unreleased 段应记录 ${what}`)
+    assert.match(body, re, `0.6.0 节应记录 ${what}`)
   }
 })
 
@@ -524,16 +527,18 @@ test('Issue #84 会话凭据判据：文档写「未开始接管 → unknown」�
 
 test('Issue #84 物化原因码枚举级一一对应：内容类失败独立码在 CHANGELOG 与架构文档中登记', () => {
   const md = read('CHANGELOG.md')
-  const at = md.search(/^## Unreleased$/m)
+  // 0.6.0 转正后 #84 载荷随 0.6.0 节发布（原因码登记不得因转正丢失）
+  const at = md.search(/^## 0\.6\.0 \(/m)
+  assert.ok(at >= 0, 'CHANGELOG 应有 0.6.0 转正节')
   const next = md.slice(at + 1).search(/^## /m)
-  const body = at < 0 ? md : (next === -1 ? md.slice(at) : md.slice(at, at + 1 + next))
+  const body = next === -1 ? md.slice(at) : md.slice(at, at + 1 + next)
   const allCodes = [
     'git_missing', 'git_check_ignore_failed', 'path_not_writable', 'token_path_symlink', 'token_path_is_dir',
     'scripts_path_invalid', 'scripts_body_missing', 'scripts_cwd_unrendered', 'scripts_too_large',
     'scripts_dir_conflict', 'unclassified',
   ]
   for (const code of allCodes) {
-    assert.ok(body.includes(code), `CHANGELOG Unreleased 应登记原因码 ${code}`)
+    assert.ok(body.includes(code), `CHANGELOG 0.6.0 应登记原因码 ${code}`)
   }
   const arch = read('docs/20261114-takeover-architecture.md')
   for (const code of ['scripts_body_missing', 'scripts_cwd_unrendered', 'scripts_too_large']) {
@@ -547,4 +552,56 @@ test('Issue #84 required_auth scope 分类单源：tools.mjs 复用 render.requi
   const toolsSrc = read('src/tools.mjs')
   assert.match(toolsSrc, /R\.requiredScopeOf\(/, 'tools.mjs 必须复用 render 的 scope 分类')
   assert.doesNotMatch(toolsSrc, /可用凭据\/\.test/, 'tools.mjs 不得再写一份 scope 分类规则（优先级会漂移）')
+})
+
+
+/* ── Issue #94：埋点盲区修复 + 0.6.0 转正（track token 文件回落 / voice 发射位 / 安装器事件留位注记） ── */
+
+test('Issue #94 CHANGELOG 0.6.0 转正节覆盖 Unreleased（#78/#80/#82/#83/#84）+ 0.5.5-rc（#85）+ #94 修复', () => {
+  const md = read('CHANGELOG.md')
+  const at = md.search(/^## 0\.6\.0 \(2026-12-25\)$/m)
+  assert.ok(at >= 0, 'CHANGELOG 应有 0.6.0 (2026-12-25) 转正节')
+  const next = md.slice(at + 1).search(/^## /m)
+  const body = next === -1 ? md.slice(at) : md.slice(at, at + 1 + next)
+  assert.match(body, /### (Added|Changed|Fixed)/, '0.6.0 节必须按 Added/Changed/Fixed 归类')
+  for (const issue of ['#78', '#80', '#82', '#83', '#84', '#85', '#94']) {
+    assert.ok(body.includes(issue), `0.6.0 节应并入 ${issue} 载荷/修复`)
+  }
+  for (const [re, what] of [
+    [/0\.5\.5-rc/, '0.5.5-rc 候选转正衔接'],
+    [/track token/, '#94 track token 文件凭据回落'],
+    [/config\.json|GRAPE_AUTH_FILE/, '#94 文件凭据通道同源'],
+    [/kit\.voice\.submit/, '#94 voice 发射位'],
+    [/安装器事件留位注记/, '#94 安装器事件裁量项如实留位注记'],
+    [/0\.5\.5-rc → 0\.6\.0|0\.5\.5-rc→0\.6\.0/, '#94 版本转正'],
+  ]) {
+    assert.match(body, re, `0.6.0 节应记录 ${what}`)
+  }
+  const at055rc = md.search(/^## 0\.5\.5-rc \(2026-12-22\)$/m)
+  assert.ok(at055rc > at, '0.5.5-rc 候选节应保留在 0.6.0 之后')
+  // CHANGELOG 基数自检：历史版本节 33 节逐节保留 + 0.6.0 转正 1 节 = 34 节（条目数守恒）
+  const versionSections = md.match(/^## \d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)? \(/gm) || []
+  assert.equal(versionSections.length, 34, '版本节数量应守恒：历史 33 节 + 0.6.0 转正 1 节 = 34')
+})
+
+test('Issue #94 README 双语 0.6.0 版本表与遥测披露同步（D2=a 代价句 + D8=a 开关族 + D9=b repo 信封）', () => {
+  const pkg = JSON.parse(read('package.json'))
+  assert.equal(pkg.version, '0.6.0', 'package.json 应转正为 0.6.0')
+  for (const [name, md] of [['README.md', read('README.md')], ['README.zh.md', read('README.zh.md')]]) {
+    assert.match(md, /\| 0\.6\.0 \| 2026-12-25 \|/, `${name} 版本表应新增 0.6.0 行`)
+    assert.match(md, /31 条发布记录/, `${name} 发布记录计数应随 0.6.0 更新为 31`)
+    assert.match(md, /D2=a/, `${name} 遥测披露应标明 D2=a 代价句`)
+    assert.match(md, /D8=a/, `${name} 遥测披露应标明 D8=a 开关族`)
+    assert.match(md, /D9=b/, `${name} 遥测披露应标明 D9=b repo 信封披露`)
+    assert.match(md, /config\.json/, `${name} 披露节应说明文件凭据回落`)
+    assert.match(md, /GRAPE_AUTH_FILE/, `${name} 披露节应说明 GRAPE_AUTH_FILE 文件通道`)
+    assert.match(md, /kit\.voice\.submit/, `${name} 披露节应说明 voice 发射位`)
+    assert.match(md, /complaint.*wish.*error_report/, `${name} 披露节应列出 voice kind 枚举`)
+    assert.match(md, new RegExp(name === 'README.md' ? 'installer' : '安装器', 'i'), `${name} 披露节应说明安装器事件留位`)
+    assert.match(md, name === 'README.md' ? /not emit telemetry|do NOT emit telemetry|does not emit telemetry/i : /不发射/, `${name} 披露节应写明安装器本版不发射事件`)
+    assert.match(md, /GRAPE_TELEMETRY=0/, `${name} 披露节应列出开关族`)
+    assert.match(md, /GRAPE_KIT_SKIP_TELEMETRY=1/, `${name} 披露节应列出 alias 开关`)
+    assert.match(md, /GRAPE_KIT_NO_TELEMETRY=1/, `${name} 披露节应列出 alias 开关`)
+    assert.match(md, /repo_ref/, `${name} 披露节应载明 repo_ref 事件级信封字段`)
+  }
 })
