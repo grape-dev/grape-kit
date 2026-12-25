@@ -300,6 +300,27 @@ test('R18 list_runtime_credentials render 空态指路接入', () => {
   assert.match(out, /grape_worker_onboard/)
 })
 
+test('R18b list_runtime_credentials render 非空凭据输出 6 列表头与真实值', () => {
+  const out = findTool('grape_list_runtime_credentials').render({
+    credentials: [
+      { id: 11, name: '本机设备', scope: 'repo', owner: 'alice', status: 'active', repo_keys: ['gitcode:a/b', 'gitcode:c/d'] },
+      { id: 12, name: '临时设备', scope: 'user', owner: 'bob', status: 'disabled', repo_key: 'gitcode:e/f' },
+      { id: 13, name: '无仓库设备', scope: 'user', owner: 'carol', status: 'active' },
+    ],
+    total: 3,
+  })
+  const lines = out.split('\n')
+  const headerIdx = lines.findIndex((l) => l === '| id | name | scope | owner | status | repo_keys |')
+  assert.ok(headerIdx >= 0, `必须输出 6 列表头，实际输出：\n${out}`)
+  assert.equal(lines[headerIdx + 1], '| --- | --- | --- | --- | --- | --- |', '表头后必须有分隔行')
+  const rowLines = lines.slice(headerIdx + 2).filter((l) => l.startsWith('|'))
+  assert.equal(rowLines.length, 3, '3 条凭据应渲染 3 行')
+  assert.equal(rowLines[0], '| 11 | 本机设备 | repo | alice | active | gitcode:a/b, gitcode:c/d |')
+  assert.equal(rowLines[1], '| 12 | 临时设备 | user | bob | disabled | gitcode:e/f |')
+  assert.equal(rowLines[2], '| 13 | 无仓库设备 | user | carol | active | - |')
+  assert.ok(!/\|  \|/.test(out), '不得出现空单元格')
+})
+
 /* ── 凭据通道边界：端点身份错配必须渲染 required_auth，不裸抛 403 ──
  *
  * 对比 grape-bot 的 feat/issue-74 实现时发现的真实缺陷：我原先的三个工具都没有

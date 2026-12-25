@@ -605,3 +605,27 @@ test('Issue #94 README 双语 0.6.0 版本表与遥测披露同步（D2=a 代价
     assert.match(md, /repo_ref/, `${name} 披露节应载明 repo_ref 事件级信封字段`)
   }
 })
+
+/* ── Issue #96：list_runtime_credentials 非空渲染回归（用户可见输出变化 → CHANGELOG Unreleased + §7 触发判据） ── */
+
+test('Issue #96 CHANGELOG Unreleased ### Fixed 登记 list_runtime_credentials 表格渲染修复', () => {
+  const md = read('CHANGELOG.md')
+  const at = md.search(/^## Unreleased$/m)
+  assert.ok(at >= 0, 'CHANGELOG.md 必须保留 ## Unreleased 段（CONTRIBUTING §7）')
+  const next = md.slice(at + 1).search(/^## /m)
+  const body = next === -1 ? md.slice(at) : md.slice(at, at + 1 + next)
+  assert.match(body, /### Fixed/, '修复类改动应在 Unreleased 段归入 ### Fixed')
+  assert.match(body, /grape_list_runtime_credentials/, 'Unreleased 条目应点名 grape_list_runtime_credentials')
+  assert.match(body, /#96/, 'Unreleased 条目应带 #96 编号')
+  assert.match(body, /\{h,\s*v\}/, 'Unreleased 条目应记录列定义改 {h,v} 取值函数')
+  assert.match(body, /R18b/, 'Unreleased 条目应记录非空渲染回归 R18b')
+})
+
+test('Issue #96 CONTRIBUTING §7 CHANGELOG 触发判据覆盖用户可见输出差异', () => {
+  const md = read('CONTRIBUTING.md')
+  const at = md.search(/^## 7\. 文档同步要求$/m)
+  assert.ok(at >= 0, 'CONTRIBUTING 应保留 §7 文档同步要求')
+  const next = md.slice(at + 1).search(/^## /m)
+  const body = next === -1 ? md.slice(at) : md.slice(at, at + 1 + next)
+  assert.match(body, /用户可见输出/, '§7 的 CHANGELOG 判据应写明「用户可见输出变化」（渲染/返回内容差异同样触发）')
+})

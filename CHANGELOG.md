@@ -6,6 +6,10 @@
 
 ## Unreleased
 
+### Fixed
+
+- **`grape_list_runtime_credentials` 非空结果渲染丢表头（#96）**：`render` 的 `R.mdTable` 列定义误传列名字符串数组（`c.h` 为 `undefined`、`r[c.v]` 取 `r[undefined]` 恒空），非空凭据渲染出异常表头 + 全空单元格；改用 `{h,v}` 取值函数列定义后，恢复 `id / name / scope / owner / status / repo_keys` 6 列表头与真实单元格（`repo_keys` 数组逗号拼接，缺省回落单值 `repo_key`，均无则 `-`）；补非空渲染回归 R18b（`test/retry-and-credential-scope.test.mjs`）。工具面/schema 与空态文案不变。
+
 ## 0.6.0 (2026-12-25)
 
 > **stable 转正版（latest）**：0.5.5-rc next 候选版（#85 客户端遥测实装，载荷见 0.5.5-rc 节）与 dev Unreleased 载荷（#78/#80/#82/#83/#84）合并转正为 0.6.0 stable，并修复 0.5.5-rc 埋点盲区（#94：track token 缺省回落文件凭据、`kit.voice.submit` 补发射位）；安装器/卸载/doctor 事件本版不做，留位注记。无 API / 工具 / schema 级破坏，不新增运行时依赖。

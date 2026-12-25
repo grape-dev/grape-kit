@@ -2161,7 +2161,10 @@ export const TOOLS = [
       return [
         `共 ${rows.length} 个凭据（总可见 ${json.total ?? rows.length}）`,
         '',
-        R.mdTable(body, ['id', 'name', 'scope', 'owner', 'status', 'repo_keys']),
+        R.mdTable(body, [
+          { h: 'id', v: (r) => r[0] }, { h: 'name', v: (r) => r[1] }, { h: 'scope', v: (r) => r[2] },
+          { h: 'owner', v: (r) => r[3] }, { h: 'status', v: (r) => r[4] }, { h: 'repo_keys', v: (r) => r[5] },
+        ]),
         '',
         '_切 scope 用 `grape_switch_credential_scope(cid, scope)`。_',
       ].join('\n')
