@@ -179,7 +179,7 @@ test('README 版本历史节链接 CHANGELOG.md、含 0.3.3/0.3.6/0.3.7/0.3.8/0.
   assert.ok(row033, '版本历史表应含 0.3.3 行')
   assert.match(row033, /\| 2026-11-18 \|/, '0.3.3 日期应为 npm 发布日 2026-11-18')
 
-  assert.match(section, /31 条发布记录/, '发布记录计数应为 31（npm 已发布记录 + 0.5.5-rc next 候选 + 0.6.0 stable 转正，含 0.0.0-stage 占位包）')
+  assert.match(section, /32 条发布记录/, '发布记录计数应为 32（npm 已发布记录 + 0.5.5-rc next 候选 + 0.6.0 stable 转正 + 0.6.1-next.0 next 候选，含 0.0.0-stage 占位包）')
   const row060 = section.split('\n').find((l) => /^\| 0\.6\.0 \|/.test(l))
   assert.ok(row060, '版本历史表应含 0.6.0 行')
   assert.match(row060, /\| 2026-12-25 \|/, '0.6.0 行日期应与 CHANGELOG 发布节一致（2026-12-25）')

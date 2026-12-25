@@ -68,7 +68,9 @@ test('CHANGELOG 保留 Unreleased 段（下一周期入口），候选节 0.5.2-
   )
   // 0.6.0 是 stable 转正节（0.5.5-rc 候选 + dev Unreleased 载荷合并），排在 Unreleased 之后、全部历史节之前
   // 发布史倒序：0.6.0 在首位，0.5.5-rc 候选节保留其后，0.5.4 紧随其后（发布史不删）
-  assert.match(md.slice(firstVersion, firstVersion + 50), /^## 0\.6\.0 \(2026-12-25\)/, '首个版本节应为 stable 转正节 0.6.0 (2026-12-25)')
+  assert.match(md.slice(firstVersion, firstVersion + 50), /^## 0\.6\.1-next\.0 \(2026-12-25\)/, '首个版本节应为 next 候选节 0.6.1-next.0 (2026-12-25)')
+  const at060 = md.search(/^## 0\.6\.0 \(2026-12-25\)/m)
+  assert.ok(at060 > firstVersion, 'stable 节 0.6.0 应保留在 0.6.1-next.0 之后（发布史不删）')
   const at055rc = md.search(/^## 0\.5\.5-rc \(2026-12-22\)/m)
   assert.ok(at055rc > firstVersion, '候选节 0.5.5-rc 应保留在 0.6.0 之后（发布史不删）')
   const at054 = md.search(/^## 0\.5\.4 \(2026-12-21\)/m)
@@ -581,15 +583,15 @@ test('Issue #94 CHANGELOG 0.6.0 转正节覆盖 Unreleased（#78/#80/#82/#83/#84
   assert.ok(at055rc > at, '0.5.5-rc 候选节应保留在 0.6.0 之后')
   // CHANGELOG 基数自检：历史版本节 33 节逐节保留 + 0.6.0 转正 1 节 = 34 节（条目数守恒）
   const versionSections = md.match(/^## \d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)? \(/gm) || []
-  assert.equal(versionSections.length, 34, '版本节数量应守恒：历史 33 节 + 0.6.0 转正 1 节 = 34')
+  assert.equal(versionSections.length, 35, '版本节数量应守恒：历史 33 节 + 0.6.0 转正 1 节 + 0.6.1-next.0 候选 1 节 = 35')
 })
 
 test('Issue #94 README 双语 0.6.0 版本表与遥测披露同步（D2=a 代价句 + D8=a 开关族 + D9=b repo 信封）', () => {
   const pkg = JSON.parse(read('package.json'))
-  assert.equal(pkg.version, '0.6.0', 'package.json 应转正为 0.6.0')
+  assert.equal(pkg.version, '0.6.1-next.0', 'package.json 应为 0.6.1-next.0 候选版（0.6.0 已转正，候选先行）')
   for (const [name, md] of [['README.md', read('README.md')], ['README.zh.md', read('README.zh.md')]]) {
     assert.match(md, /\| 0\.6\.0 \| 2026-12-25 \|/, `${name} 版本表应新增 0.6.0 行`)
-    assert.match(md, /31 条发布记录/, `${name} 发布记录计数应随 0.6.0 更新为 31`)
+    assert.match(md, /32 条发布记录/, `${name} 发布记录计数应随 0.6.1-next.0 候选更新为 32`)
     assert.match(md, /D2=a/, `${name} 遥测披露应标明 D2=a 代价句`)
     assert.match(md, /D8=a/, `${name} 遥测披露应标明 D8=a 开关族`)
     assert.match(md, /D9=b/, `${name} 遥测披露应标明 D9=b repo 信封披露`)
@@ -608,17 +610,20 @@ test('Issue #94 README 双语 0.6.0 版本表与遥测披露同步（D2=a 代价
 
 /* ── Issue #96：list_runtime_credentials 非空渲染回归（用户可见输出变化 → CHANGELOG Unreleased + §7 触发判据） ── */
 
-test('Issue #96 CHANGELOG Unreleased ### Fixed 登记 list_runtime_credentials 表格渲染修复', () => {
+test('Issue #96 CHANGELOG 0.6.1-next.0 候选节 ### Fixed 登记 list_runtime_credentials 表格渲染修复', () => {
   const md = read('CHANGELOG.md')
   const at = md.search(/^## Unreleased$/m)
   assert.ok(at >= 0, 'CHANGELOG.md 必须保留 ## Unreleased 段（CONTRIBUTING §7）')
-  const next = md.slice(at + 1).search(/^## /m)
-  const body = next === -1 ? md.slice(at) : md.slice(at, at + 1 + next)
-  assert.match(body, /### Fixed/, '修复类改动应在 Unreleased 段归入 ### Fixed')
-  assert.match(body, /grape_list_runtime_credentials/, 'Unreleased 条目应点名 grape_list_runtime_credentials')
-  assert.match(body, /#96/, 'Unreleased 条目应带 #96 编号')
-  assert.match(body, /\{h,\s*v\}/, 'Unreleased 条目应记录列定义改 {h,v} 取值函数')
-  assert.match(body, /R18b/, 'Unreleased 条目应记录非空渲染回归 R18b')
+  // 0.6.1-next.0 候选簿记把 Unreleased 载荷并入候选节（版本节不丢 #96 载荷）
+  const sec = md.search(/^## 0\.6\.1-next\.0 \(2026-12-25\)$/m)
+  assert.ok(sec >= 0 && sec > at, '0.6.1-next.0 候选节应位于 Unreleased 之后')
+  const next = md.slice(sec + 1).search(/^## /m)
+  const body = next === -1 ? md.slice(sec) : md.slice(sec, sec + 1 + next)
+  assert.match(body, /### Fixed/, '修复类改动应在候选节归入 ### Fixed')
+  assert.match(body, /grape_list_runtime_credentials/, '候选节条目应点名 grape_list_runtime_credentials')
+  assert.match(body, /#96/, '候选节条目应带 #96 编号')
+  assert.match(body, /\{h,\s*v\}/, '候选节条目应记录列定义改 {h,v} 取值函数')
+  assert.match(body, /R18b/, '候选节条目应记录非空渲染回归 R18b')
 })
 
 test('Issue #96 CONTRIBUTING §7 CHANGELOG 触发判据覆盖用户可见输出差异', () => {
