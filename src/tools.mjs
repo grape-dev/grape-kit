@@ -1,5 +1,5 @@
 /**
- * 精选工具面 —— 随服务端最新契约刷新，人工筛选的 58 个工具（scope 硬门禁先行）。
+ * 精选工具面 —— 随服务端最新契约刷新，人工筛选的 59 个工具（scope 硬门禁先行）。
  *
  * 纳入原则（对齐设计文档 §11 + grape-dsh CLI-CAPABILITY-BOUNDARY / DESIGN-A-MCP）：
  * - 只触发、只观察、可推进（start/resume/cancel 属用户决策层，工具描述里强制「需用户确认」）；
@@ -29,6 +29,7 @@ import { runTakeoverDoctor } from './takeover-doctor.mjs'
 import { ensureIgnored, GitIgnoreError } from './git-ignore.mjs'
 import { getServerCapabilities, normalizeSkills, evaluateTakeoverGate } from './capabilities.mjs'
 import { fenceRemote } from './sanitize.mjs'
+import { prepareVoice, VOICE_KINDS, DEFAULT_REPO_KEY } from './voice.mjs'
 
 /** kit 安装根（发布包含 skills/，Node 版接管脚本随 skill 副本分发） */
 const KIT_ROOT = fileURLToPath(new URL('..', import.meta.url)).replace(/[\\/]+$/, '')
@@ -4161,6 +4162,180 @@ export const TOOLS = [
     render(json) {
       if (json && typeof json === 'object' && json.required_auth) return R.renderRequiredAuth(json)
       return R.renderReviewResult(json)
+    },
+  },
+
+  {
+    name: 'grape_voice_capture',
+    description:
+      '⚠️ 用户决策层动作：提交前必须让用户明确确认预览内容；用户未确认时不要传 confirm=true，本工具不自动提交。' +
+      '用于把用户对话中与 grape 相关的一条 complaint / wish / error_report 整理成「title=摘要 + description=用户原话逐字」并提交到 POST /api/feedback（app_id=grape-kit，origin=conversation）。' +
+      '什么时候用：用户吐槽/建议/报错 grape（CLI/平台/kit/流水线/技能/工具体验）且适合提交反馈时。什么时候别用：Agent 失败反馈（走 Agent feedback 通道）、api 日志流、与 grape 无关的抱怨、一次性抓取整段对话。' +
+      '流程：先不带 confirm 调用 → 返回本地脱敏后的预览（只含摘要+用户原话，不存整段对话），把预览交给用户确认；用户明确同意后再用相同参数加 confirm=true 调用才真正提交。' +
+      'repo_key 必须显式传入（grape-kit 默认目标仓 gitcode:grape-dev/grape-kit）；缺省/为空直接拒绝，平台不按 app_id 猜仓库。' +
+      '提交成功后返回反馈编号，平台 converter 异步建 issue（最长约 5 分钟）；回读/查单走 Grape WebUI「我的反馈」或 GET /api/feedback/mine；不要重复提交。voice 内容只走 /api/feedback，不走遥测。' +
+      '失败给下一步：400/422 按提示修正 repo_key/title/description/kind 后重新预览并请用户确认；401 重置 API Key；403 检查账号/仓库权限；429 稍后再试不要自动重试；5xx 稍后征得用户确认再重试。',
+    schema: {
+      type: 'object',
+      properties: {
+        title: str('摘要（≤200 字，一句话概括用户诉求/报错）'),
+        description: str('用户原话逐字（≤2000 字；只放相关的那一段，不要贴整段对话；提交前本地脱敏）'),
+        kind: {
+          type: 'string',
+          enum: VOICE_KINDS,
+          description: 'complaint=吐槽 / wish=期望或建议 / error_report=报错',
+        },
+        repo_key: {
+          type: 'string',
+          default: DEFAULT_REPO_KEY,
+          description: `目标仓库（必须显式传入；grape-kit 默认/推荐 ${DEFAULT_REPO_KEY}；缺省/为空拒绝，不按 app_id 猜仓库）`,
+        },
+        confirm: bool('仅在用户已明确确认预览内容后传 true；缺省/false 只返回预览不提交'),
+      },
+      required: ['title', 'description', 'kind', 'repo_key'],
+    },
+    async run(a = {}, deps = {}) {
+      const prep = prepareVoice(a)
+      if (!prep.ok) {
+        return {
+          stage: 'invalid',
+          submitted: false,
+          code: prep.code,
+          field: prep.field,
+          error: prep.message,
+          next_step: prep.field === 'repo_key'
+            ? `显式传入 repo_key（grape-kit 默认 ${DEFAULT_REPO_KEY}）后重新调用；不要依赖 app_id 推断仓库。`
+            : `修正 ${prep.field} 后重新调用 grape_voice_capture 生成预览，再请用户确认。`,
+        }
+      }
+      if (a.confirm !== true) {
+        return {
+          stage: 'preview',
+          submitted: false,
+          needs_confirmation: true,
+          ...prep.payload,
+          payload: prep.payload,
+          redacted: prep.redacted,
+        }
+      }
+      const A = deps.apiModule || api
+      const raw = await A.feedbackSubmit(prep.payload)
+      if (raw && typeof raw === 'object' && raw.error && raw.id === undefined) {
+        return {
+          stage: 'failed',
+          submitted: false,
+          error: String(raw.error),
+          kind: prep.payload.kind,
+          app_id: prep.payload.app_id,
+          origin: prep.payload.origin,
+          repo_key: prep.payload.repo_key,
+          title: prep.payload.title,
+          redacted: prep.redacted,
+          next_step: '平台返回错误且未给反馈编号：保留预览内容，稍后征得用户确认后再重试，不要自动重试。',
+        }
+      }
+      const idRaw = raw && typeof raw === 'object' ? (raw.id ?? raw.feedback_id ?? '') : ''
+      const id = idRaw === 0 || idRaw ? String(idRaw) : ''
+      if (!id) {
+        return {
+          stage: 'unverified',
+          submitted: true,
+          verified: false,
+          status: String(raw?.status || ''),
+          kind: prep.payload.kind,
+          app_id: prep.payload.app_id,
+          origin: prep.payload.origin,
+          repo_key: prep.payload.repo_key,
+          title: prep.payload.title,
+          redacted: prep.redacted,
+          warning: '平台已接收请求但未返回反馈编号：无法确认是否落库，请先在 Grape WebUI「我的反馈」或 GET /api/feedback/mine 核对；不要重复提交。',
+        }
+      }
+      return {
+        stage: 'submitted',
+        submitted: true,
+        verified: true,
+        id,
+        status: String(raw?.status || 'open'),
+        message: String(raw?.message || ''),
+        kind: prep.payload.kind,
+        app_id: prep.payload.app_id,
+        origin: prep.payload.origin,
+        repo_key: prep.payload.repo_key,
+        title: prep.payload.title,
+        redacted: prep.redacted,
+      }
+    },
+    render(json) {
+      if (!json || typeof json !== 'object') return R.fallbackJson(json)
+      if (json.stage === 'invalid') {
+        return [
+          '### 用户声音未提交（校验未通过）',
+          `- 字段：${json.field || '-'}`,
+          `- 错误：${json.error || '未知错误'}`,
+          `- 下一步：${json.next_step || '修正入参后重新调用 grape_voice_capture。'}`,
+        ].join('\n')
+      }
+      if (json.stage === 'failed') {
+        return [
+          '### 用户声音提交失败（未拿到反馈编号）',
+          `- 错误：${json.error || '未知错误'}`,
+          `- 摘要：${R.sanitizeInline(json.title, 200)}`,
+          `- repo_key：${json.repo_key || '-'}`,
+          `- 下一步：${json.next_step || '稍后征得用户确认后再重试，不要自动重试。'}`,
+        ].join('\n')
+      }
+      if (json.stage === 'unverified') {
+        return [
+          '### 用户声音提交结果待核验（未拿到反馈编号）',
+          `- 状态：已发出提交请求，但平台响应缺少反馈编号，无法确认是否落库`,
+          `- 摘要：${R.sanitizeInline(json.title, 200)}`,
+          `- 本地脱敏：${json.redacted?.description || json.redacted?.title ? '已脱敏（敏感片段替换为 [REDACTED]）' : '未发现需脱敏内容'}`,
+          `- 下一步：${json.warning || '请先到 Grape WebUI「我的反馈」或 GET /api/feedback/mine 核对；不要重复提交。'}`,
+        ].join('\n')
+      }
+      if (json.stage === 'submitted') {
+        const lines = [
+          '### 用户声音已提交',
+          '',
+          R.mdTable([
+            { k: '反馈编号', v: json.id },
+            { k: '状态', v: json.status || 'open' },
+            { k: 'kind', v: json.kind },
+            { k: 'app_id', v: json.app_id },
+            { k: 'origin', v: json.origin },
+            { k: 'repo_key', v: json.repo_key },
+            { k: '摘要', v: R.sanitizeInline(json.title, 200) },
+            { k: '本地脱敏', v: json.redacted?.description || json.redacted?.title ? '已脱敏（敏感片段替换为 [REDACTED]）' : '未发现需脱敏内容' },
+          ], [{ h: '项', v: 'k' }, { h: '值', v: 'v' }]),
+          '',
+          '仅保存摘要 title 与用户原话 description（本地已脱敏），未保存整段对话。',
+        ]
+        if (json.message) lines.push(`- 平台回执：${json.message}`)
+        lines.push('', '下一步：平台 converter 异步建 issue（最长约 5 分钟）；到 Grape WebUI「我的反馈」或 GET /api/feedback/mine 查看反馈编号/单号。5 分钟后仍未建单再检查，不要重复提交。')
+        return lines.join('\n')
+      }
+      const redacted = json.redacted?.description || json.redacted?.title
+      const lines = [
+        '### 用户声音预览（尚未提交）',
+        '',
+        R.mdTable([
+          { k: 'kind', v: json.kind },
+          { k: 'app_id', v: json.app_id },
+          { k: 'origin', v: json.origin },
+          { k: 'repo_key', v: json.repo_key },
+          { k: '本地脱敏', v: redacted ? '已脱敏（敏感片段替换为 [REDACTED]）' : '未发现需脱敏内容' },
+        ], [{ h: '项', v: 'k' }, { h: '值', v: 'v' }]),
+        '',
+        `**摘要（title）**：${R.sanitizeInline(json.title, 200)}`,
+        '',
+        '**用户原话（仅此一条，不存整段对话；已脱敏）**：',
+        '',
+        R.renderRemoteText(json.description, { max: 2000, notice: '用户声音预览（本地已脱敏）' }) || '_（空）_',
+        '',
+        '**尚未提交**。请把以上预览交给用户确认；用户明确同意后，用相同参数并传 `confirm=true` 再调用 `grape_voice_capture` 提交到 `POST /api/feedback`（app_id=grape-kit，origin=conversation）。用户未确认时不要传 confirm=true；用户拒绝则不提交。',
+      ]
+      return lines.join('\n')
     },
   },
 

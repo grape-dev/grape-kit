@@ -45,7 +45,6 @@ export const OS_VALUES = ['darwin', 'linux', 'windows']
 export const OUTCOME_VALUES = ['ok', 'failed', 'timeout']
 export const CHANNEL_VALUES = ['native', 'cli', 'run']
 export const ERR_CLASS_VALUES = ['api_4xx', 'api_5xx', 'api_timeout', 'cli_error', 'local_error']
-export const VOICE_KIND_VALUES = ['complaint', 'wish', 'error_report']
 
 export const TELEMETRY_CONSTANTS = {
   QUEUE_MAX,
@@ -64,7 +63,7 @@ export const TELEMETRY_CONSTANTS = {
   EVENT_NAME_RE,
 }
 
-/** 事件目录 5 项（kit.voice.submit 发射位见 trackVoiceSubmit；voice 正文收集端点属平台管线 A 后续批） */
+/** 事件目录 4 项（voice 正文只走 /api/feedback，不再经遥测事件上报） */
 export const EVENT_CATALOG = {
   'kit.session.start': {
     type: 'sys',
@@ -100,14 +99,6 @@ export const EVENT_CATALOG = {
       local_pv: { type: 'integer', min: 0 },
       local_events: { type: 'integer', min: 0 },
       dropped: { type: 'integer', min: 0 },
-    },
-  },
-  'kit.voice.submit': {
-    type: 'action',
-    props: ['kind', 'ok'],
-    schema: {
-      kind: { type: 'enum', values: VOICE_KIND_VALUES },
-      ok: { type: 'boolean' },
     },
   },
 }
@@ -368,24 +359,6 @@ let sessionStartEmitted = false
 
 export function __resetSessionStartForTests() {
   sessionStartEmitted = false
-}
-
-/**
- * kit.voice.submit 发射位（Issue #94）：按目录 schema 校验 kind∈complaint/wish/error_report 与
- * 布尔 ok 后计数发射，只带目录字段，不携带 voice 正文。当前客户端尚无 voice 提交入口，
- * 本函数作为公开 API 留位；voice 正文收集端点属平台管线 A 后续批，本模块不伪造收集端点。
- */
-export function trackVoiceSubmit(tracker, info = {}) {
-  try {
-    if (!tracker || typeof tracker.track !== 'function') return null
-    const kind = typeof info?.kind === 'string' ? info.kind : ''
-    const ok = info?.ok
-    if (!VOICE_KIND_VALUES.includes(kind)) return null
-    if (typeof ok !== 'boolean') return null
-    return tracker.track('kit.voice.submit', { kind, ok })
-  } catch {
-    return null
-  }
 }
 
 export function trackSessionStart(tracker) {
@@ -714,7 +687,6 @@ export function createTelemetry(options = {}) {
     superProps,
     track,
     trackToolInvoke,
-    trackVoiceSubmit: (info) => trackVoiceSubmit(tracker, info),
     heartbeat: maybeHeartbeat,
     flush,
     dispose,

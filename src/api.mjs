@@ -258,6 +258,13 @@ export function hintFor(status, ctx = {}) {
     return '接管只能对准当前活跃节点：目标节点已不是当前活跃阶段（409 agent_mismatch）。先 grape_get_pipeline_info / grape_takeover_status 确认当前活跃节点；目标尚未激活时按 60-120s 轮询后再试，不要连打开 start。'
   }
   if (status === 409 && String(ctx.code || '') === 'taken_by_other') return '另一个接管请求正在处理该任务：等 10-30s 重试，或用 grape_takeover_status 取回自己已开的会话。'
+  if (/\/api\/feedback\b/.test(String(ctx.path || ''))) {
+    if (status === 400 || status === 422) {
+      return '反馈提交被拒（400/422）：voice 必须显式传非空 repo_key（grape-kit 默认 gitcode:grape-dev/grape-kit）以及 title/description/kind，平台不会按 app_id 猜仓库；按服务端提示修正后重新预览并请用户确认。'
+    }
+    if (status === 429) return '提交过于频繁（429）：请稍后再试；不要自动重试或重复提交，等用户确认后再重发。'
+    if (status >= 500) return '平台暂时不可用（5xx）：保留预览内容，稍后征得用户确认后再重试；不要静默自动重试。'
+  }
   return ''
 }
 
@@ -605,6 +612,8 @@ export const api = {
   cancelIssue: (issueId) => apiRequest('POST', `/api/issues/${issueId}/cancel`),
   resumeIssue: (issueId) => apiRequest('POST', `/api/issues/${issueId}/resume`),
   startIssue: (issueId) => apiRequest('POST', `/api/issues/${issueId}/start`),
+
+  feedbackSubmit: (payload) => apiRequest('POST', '/api/feedback', { body: payload }),
 
   // 场景
   //
