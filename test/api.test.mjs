@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
-import { resolveCredentials, apiRequest, GrapeApiError, waitTaskNative, api, getBaseUrl, grapeHome, readAuthChannel, npxCacheRoot, AGENT_TYPES, health, CLIENT_CAPABILITIES, CAP_SKILLS_MULTI, CAP_REVIEW_DECIDE } from '../src/api.mjs'
+import { resolveCredentials, apiRequest, apiUpload, GrapeApiError, waitTaskNative, api, getBaseUrl, grapeHome, readAuthChannel, npxCacheRoot, AGENT_TYPES, health, CLIENT_CAPABILITIES, CAP_SKILLS_MULTI, CAP_REVIEW_DECIDE, GRAPE_APP_ID, GRAPE_APP_VERSION } from '../src/api.mjs'
 import { mkdtempSync, writeFileSync, rmSync, mkdirSync } from 'node:fs'
 import { tmpdir, homedir } from 'node:os'
 import { join } from 'node:path'
@@ -453,5 +453,112 @@ test('skillDownload 403：hint 指向用户级凭据/转 inline-zip_url（scope=
     )
   } finally {
     globalThis.fetch = origFetch
+  }
+})
+
+/* ── Issue #101：API / multipart 统一 app/版本/契约头 + 有值/省略/覆盖路径 ── */
+
+test('Issue #101 apiRequest：统一 app/版本头 + 注入契约头 trim/截断，省略路径不影响请求', async () => {
+  let captured = null
+  const { srv, port } = await new Promise((resolve) => {
+    const s = createServer((req, res) => {
+      captured = { url: req.url, method: req.method, headers: req.headers }
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ ok: true }))
+    })
+    s.listen(0, '127.0.0.1', () => resolve({ srv: s, port: s.address().port }))
+  })
+  const home = mkdtempSync(join(tmpdir(), 'gk-api-101-'))
+  const env = {
+    GRAPE_AUTH_FILE: '/nonexistent/gk-test-auth.json',
+    GRAPE_API_TOKEN: 'grape_fake_header_token',
+    GRAPE_BASE_URL: `http://127.0.0.1:${port}`,
+    GRAPE_HOME: join(home, '.grape'),
+  }
+  try {
+    const r = await apiRequest('GET', '/api/issues/mine', { env, contractVersion: '  2.3.1a1  ' })
+    assert.deepEqual(r, { ok: true })
+    assert.equal(captured.headers['x-grape-app'], GRAPE_APP_ID)
+    assert.equal(captured.headers['x-grape-app-version'], GRAPE_APP_VERSION)
+    assert.equal(captured.headers['x-grape-contract-version'], '2.3.1a1')
+
+    const overlong = await apiRequest('GET', '/api/issues/mine', { env, contractVersion: 'v'.repeat(80) })
+    assert.deepEqual(overlong, { ok: true })
+    assert.equal(captured.headers['x-grape-contract-version'].length, 64)
+
+    const omitted = await apiRequest('GET', '/api/issues/mine', { env })
+    assert.deepEqual(omitted, { ok: true })
+    assert.equal(captured.headers['x-grape-app'], GRAPE_APP_ID)
+    assert.equal(captured.headers['x-grape-app-version'], GRAPE_APP_VERSION)
+    assert.equal(captured.headers['x-grape-contract-version'], undefined, '无契约版本来源时应省略该头')
+
+    mkdirSync(env.GRAPE_HOME, { recursive: true })
+    writeFileSync(join(env.GRAPE_HOME, 'openapi-2.3.1a1.json'), JSON.stringify({ info: { version: ' 2.3.1a1 ' } }))
+    await apiRequest('GET', '/api/issues/mine', { env })
+    assert.equal(captured.headers['x-grape-contract-version'], '2.3.1a1', '共享 ~/.grape OpenAPI 缓存应生效')
+
+    await apiRequest('GET', '/api/issues/mine', {
+      env,
+      headers: {
+        'x-grape-app': 'custom-app',
+        'x-grape-app-version': '9.9.9',
+        'X-Grape-Contract-Version': 'override-contract',
+      },
+    })
+    assert.equal(captured.headers['x-grape-app'], 'custom-app', 'opts.headers 仍可覆盖 app 头')
+    assert.equal(captured.headers['x-grape-app-version'], '9.9.9', 'opts.headers 仍可覆盖版本头')
+    assert.equal(captured.headers['x-grape-contract-version'], 'override-contract', 'opts.headers 仍可覆盖契约头')
+  } finally {
+    srv.close()
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('Issue #101 apiUpload：multipart 统一 app/版本/契约头，省略与覆盖路径同源', async () => {
+  let captured = null
+  const { srv, port } = await new Promise((resolve) => {
+    const s = createServer((req, res) => {
+      captured = { url: req.url, headers: req.headers }
+      req.resume()
+      req.on('end', () => {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ ok: true }))
+      })
+    })
+    s.listen(0, '127.0.0.1', () => resolve({ srv: s, port: s.address().port }))
+  })
+  const home = mkdtempSync(join(tmpdir(), 'gk-api-up-101-'))
+  const env = {
+    GRAPE_AUTH_FILE: '/nonexistent/gk-test-auth.json',
+    GRAPE_API_TOKEN: 'grape_fake_upload_token',
+    GRAPE_BASE_URL: `http://127.0.0.1:${port}`,
+    GRAPE_HOME: join(home, '.grape'),
+  }
+  try {
+    const fd = new FormData()
+    fd.append('file', new Blob(['hello'], { type: 'text/plain' }), 'a.txt')
+    const r = await apiUpload('/api/skills/upload', fd, { env, contractVersion: ' 2.3.1a1 ' })
+    assert.deepEqual(r, { ok: true })
+    assert.equal(captured.headers['x-grape-app'], GRAPE_APP_ID)
+    assert.equal(captured.headers['x-grape-app-version'], GRAPE_APP_VERSION)
+    assert.equal(captured.headers['x-grape-contract-version'], '2.3.1a1')
+    assert.equal(captured.headers['content-type'].startsWith('multipart/form-data; boundary='), true, 'boundary 仍由 fetch 自动生成')
+
+    const fd2 = new FormData()
+    fd2.append('file', new Blob(['hello'], { type: 'text/plain' }), 'a.txt')
+    await apiUpload('/api/skills/upload', fd2, { env })
+    assert.equal(captured.headers['x-grape-contract-version'], undefined, '无契约版本来源时应省略契约头')
+
+    const fd3 = new FormData()
+    fd3.append('file', new Blob(['hello'], { type: 'text/plain' }), 'a.txt')
+    await apiUpload('/api/skills/upload', fd3, {
+      env,
+      headers: { 'x-grape-app': 'custom-app', 'X-Grape-Contract-Version': 'override-contract' },
+    })
+    assert.equal(captured.headers['x-grape-app'], 'custom-app', 'opts.headers 仍可覆盖 app 头')
+    assert.equal(captured.headers['x-grape-contract-version'], 'override-contract', 'opts.headers 仍可覆盖契约头')
+  } finally {
+    srv.close()
+    rmSync(home, { recursive: true, force: true })
   }
 })
