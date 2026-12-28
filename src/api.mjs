@@ -9,9 +9,95 @@
  * 与 spawn CLI 通道的关系：tools.mjs 每个工具声明通道（native | cli），
  * native 走本模块直连；cli 仅保留给 grape git 等凭据注入场景。
  */
-import { readFileSync, existsSync } from 'node:fs'
+import { readFileSync, existsSync, readdirSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+
+const PKG = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
+
+export const GRAPE_APP_ID = 'grape-kit'
+export const GRAPE_APP_VERSION = String(PKG.version ?? '').trim().slice(0, 16)
+export const CONTRACT_VERSION_MAX_LEN = 64
+export const CONTRACT_VERSION_HEADER = 'X-Grape-Contract-Version'
+
+/** 契约版本归一：trim、≤64 截断；空/非字符串/含控制字符视为无效并返回空串 */
+export function normalizeContractVersion(value) {
+  if (value === undefined || value === null) return ''
+  if (typeof value !== 'string' && typeof value !== 'number') return ''
+  const trimmed = String(value).trim()
+  if (!trimmed) return ''
+  if (/[\u0000-\u001f\u007f]/.test(trimmed)) return ''
+  return trimmed.slice(0, CONTRACT_VERSION_MAX_LEN)
+}
+
+let lastProbedContractVersion = ''
+
+/** 记录 lifecycle probeServer 实测到的契约版本，供 API/遥测共用（空值清空） */
+export function rememberContractVersion(value) {
+  lastProbedContractVersion = normalizeContractVersion(value)
+  return lastProbedContractVersion
+}
+
+const openapiVersionCache = new Map()
+
+/** 从共享 ~/.grape/openapi-*.json 缓存读取最新可用契约版本（失败返回空串，不阻塞） */
+export function readCachedContractVersion(env = process.env) {
+  try {
+    const dir = grapeHome(env)
+    if (!existsSync(dir)) return ''
+    const candidates = []
+    for (const name of readdirSync(dir)) {
+      if (!/^openapi(?:-.+)?\.json$/.test(name)) continue
+      const file = join(dir, name)
+      try {
+        const st = statSync(file)
+        if (!st.isFile() || st.size <= 0 || st.size > 4 * 1024 * 1024) continue
+        candidates.push({ file, mtimeMs: st.mtimeMs, size: st.size, name })
+      } catch { /* skip unreadable entry */ }
+    }
+    candidates.sort((a, b) => (b.mtimeMs - a.mtimeMs) || b.name.localeCompare(a.name))
+    for (const c of candidates) {
+      const cached = openapiVersionCache.get(c.file)
+      if (cached && cached.mtimeMs === c.mtimeMs && cached.size === c.size) {
+        if (cached.version) return cached.version
+        continue
+      }
+      try {
+        const data = JSON.parse(readFileSync(c.file, 'utf8').replace(/^\uFEFF/, ''))
+        const version = normalizeContractVersion(data?.info?.version)
+        openapiVersionCache.set(c.file, { mtimeMs: c.mtimeMs, size: c.size, version })
+        if (version) return version
+      } catch {
+        openapiVersionCache.set(c.file, { mtimeMs: c.mtimeMs, size: c.size, version: '' })
+      }
+    }
+  } catch { /* 契约版本是加分项：无缓存/不可读时省略 */ }
+  return ''
+}
+
+/**
+ * 解析客户端面向平台的契约版本：显式注入/env 覆盖 > 最近 probe 结果 > ~/.grape OpenAPI 缓存。
+ * 任何失败返回空串，调用方据此省略头，绝不阻塞请求。
+ */
+export function resolveContractVersion({ env = process.env, contractVersion } = {}) {
+  if (contractVersion !== undefined) return normalizeContractVersion(contractVersion)
+  if (env && Object.hasOwn(env, 'GRAPE_CONTRACT_VERSION')) {
+    return normalizeContractVersion(env.GRAPE_CONTRACT_VERSION)
+  }
+  if (lastProbedContractVersion) return lastProbedContractVersion
+  return readCachedContractVersion(env)
+}
+
+/** 统一 app/版本/契约请求头（有契约版本才带契约头） */
+export function appRequestHeaders({ env = process.env, contractVersion, appVersion = GRAPE_APP_VERSION } = {}) {
+  const headers = {
+    'x-grape-app': GRAPE_APP_ID,
+    'x-grape-app-version': appVersion,
+  }
+  const cv = resolveContractVersion({ env, contractVersion })
+  if (cv) headers[CONTRACT_VERSION_HEADER] = cv
+  return headers
+}
 
 export class GrapeApiError extends Error {
   constructor(message, { status = 0, hint = '', code = '', details = {} } = {}) {

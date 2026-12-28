@@ -15,7 +15,7 @@ import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { spawnSync as nodeSpawnSync } from 'node:child_process'
-import { api as defaultApi, grapeHome, getBaseUrl, npxCacheRoot, resolveCredentials } from './api.mjs'
+import { api as defaultApi, getBaseUrl, grapeHome, npxCacheRoot, rememberContractVersion, resolveCredentials } from './api.mjs'
 // 只 import 纯 semver 函数（Spec 硬约束 ③：`src/update-check.mjs` 是红线文件，不得改动）
 import { isNewerVersion } from './update-check.mjs'
 
@@ -493,8 +493,8 @@ async function probeServer({ env = process.env, fetchImpl = fetch, apiModule, ti
     const r = await fetchImpl(`${baseUrl.replace(/\/$/, '')}/static/openapi.json`, { signal: AbortSignal.timeout(timeoutMs) })
     if (r && r.ok) {
       const d = await r.json()
-      const v = d?.info?.version
-      if (v) out.contractVersion = String(v)
+      const v = rememberContractVersion(d?.info?.version)
+      if (v) out.contractVersion = v
     }
   } catch { /* 契约版本是加分项：拿不到就省略，不报错误值 */ }
   return out
