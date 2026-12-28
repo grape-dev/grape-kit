@@ -6,6 +6,10 @@
 
 ## Unreleased
 
+### Changed
+
+- **W5 客户端契约对齐（#101，代码准备不发布）**：遥测信封补 `app.channel='mcp'`（单常量 `APP_CHANNEL`，`app.id` 保持 `grape-kit`）；遥测 `sendBatch`、`apiRequest`、`apiUpload`（multipart）统一发送 `x-grape-app` / `x-grape-app-version` 与条件头 `X-Grape-Contract-Version`（来源依次为显式注入/`GRAPE_CONTRACT_VERSION`、`probeServer` 实测结果、共享 `~/.grape/openapi-*.json` 缓存；值 trim、≤64 截断，非法或缺失时省略头且不阻塞请求；`opts.headers` 仍可覆盖）。`kit.tool.invoke` 事件目录 props/schema 补齐 `harness` / `app_version`（对齐 `kit.session.start`，实际事件值域不变）。`test/telemetry.test.mjs` / `test/api.test.mjs` 覆盖信封、统一头有值/省略/截断/覆盖与 props 声明。仅产 PR 待审：不 bump 版本、不发布、不合入。
+
 ## 0.6.1-next.1 (2026-12-28)
 
 > **npm next 通道候选版（next，以 `--tag next` 发布；latest 仍指 0.6.0，`npm i -g @grape-dev/grape-kit` 默认不落本版）**：载荷为 #99 用户声音对话提取 `grape_voice_capture`（工具面 58 → 59）与 voice 遥测/`/api/track/voice` 下线；待 D9=B 三端同窗测试版真机复验通过后转正为 0.6.1 stable。
