@@ -640,3 +640,24 @@ test('Issue #96 CONTRIBUTING §7 CHANGELOG 触发判据覆盖用户可见输出�
   const body = next === -1 ? md.slice(at) : md.slice(at, at + 1 + next)
   assert.match(body, /用户可见输出/, '§7 的 CHANGELOG 判据应写明「用户可见输出变化」（渲染/返回内容差异同样触发）')
 })
+
+/* ── Issue #101：遥测/API 统一 app/版本/条件契约头与信封 app.channel='mcp'，双语 README 传输契约必须同步 ── */
+
+test('Issue #101 README 双语遥测传输契约：统一 app/版本/条件契约头 + 信封 app.channel=mcp', () => {
+  for (const name of ['README.md', 'README.zh.md']) {
+    const md = read(name)
+    const telemAt = md.search(/^## (?:Usage statistics \(telemetry\)|使用统计（遥测）)/m)
+    assert.ok(telemAt >= 0, `${name} 应保留遥测披露节`)
+    const telem = md.slice(telemAt)
+    assert.match(telem, /x-grape-app-version/, `${name} 传输小节应写明版本头 x-grape-app-version`)
+    assert.match(telem, /X-Grape-Contract-Version/, `${name} 传输小节应写明条件契约头 X-Grape-Contract-Version`)
+    assert.match(telem, /GRAPE_CONTRACT_VERSION/, `${name} 应写明契约版本来源含 GRAPE_CONTRACT_VERSION`)
+    assert.match(telem, /probeServer/, `${name} 应写明契约版本来源含 probeServer 实测`)
+    assert.match(telem, /openapi-\*\.json/, `${name} 应写明契约版本来源含 ~/.grape/openapi-*.json 缓存`)
+    assert.match(telem, /trim/i, `${name} 应写明契约版本值 trim`)
+    assert.match(telem, /64/, `${name} 应写明契约版本 ≤64 截断`)
+    assert.match(telem, /opts\.headers/, `${name} 应写明 opts.headers 可覆盖默认头`)
+    assert.match(telem, /app\.channel/, `${name} 应写明遥测信封 app.channel`)
+    assert.match(telem, /app\.channel[^\n]*mcp|mcp[^\n]*app\.channel|app: \{[^}]*channel: 'mcp'/, `${name} 应写明信封 app.channel='mcp'`)
+  }
+})
