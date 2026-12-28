@@ -8,7 +8,7 @@ import { readFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { dirname, join } from 'node:path'
 import { homedir } from 'node:os'
-import { GRAPE_APP_ID, appRequestHeaders, getBaseUrl, grapeHome, GrapeApiError, resolveCredentials } from './api.mjs'
+import { GRAPE_APP_ID, APP_VERSION_MAX_LEN, normalizeAppVersion, appRequestHeaders, getBaseUrl, grapeHome, GrapeApiError, resolveCredentials } from './api.mjs'
 import { GrapeCliError } from './cli.mjs'
 
 const PKG = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
@@ -25,7 +25,7 @@ export const MAX_BATCH = 50
 export const BURST_WINDOW_MS = 60_000
 export const BURST_LIMIT = 50
 export const SHUTDOWN_FLUSH_MS = 3_000
-export const MAX_APP_VERSION_LEN = 16
+export const MAX_APP_VERSION_LEN = APP_VERSION_MAX_LEN
 export const APP_CHANNEL = 'mcp'
 export const EVENT_NAME_RE = /^[a-z][a-z0-9_.]{2,63}$/
 
@@ -444,7 +444,7 @@ export function createTelemetry(options = {}) {
   const heartbeatMinMs = Number(options.heartbeatMinMs) > 0 ? Number(options.heartbeatMinMs) : HEARTBEAT_MIN_MS
 
   const harness = detectHarness(env)
-  const appVersion = String(options.appVersion ?? PKG.version).slice(0, MAX_APP_VERSION_LEN)
+  const appVersion = normalizeAppVersion(options.appVersion ?? PKG.version)
   const contractVersion = options.contractVersion
   const os = osName()
   const sessionId = randomId()

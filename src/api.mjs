@@ -16,9 +16,15 @@ import { join } from 'node:path'
 const PKG = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
 
 export const GRAPE_APP_ID = 'grape-kit'
-export const GRAPE_APP_VERSION = String(PKG.version ?? '').trim().slice(0, 16)
+export const APP_VERSION_MAX_LEN = 16
+export const GRAPE_APP_VERSION = normalizeAppVersion(PKG.version)
 export const CONTRACT_VERSION_MAX_LEN = 64
 export const CONTRACT_VERSION_HEADER = 'X-Grape-Contract-Version'
+
+/** 版本归一：trim、≤APP_VERSION_MAX_LEN 截断（API 与遥测同口径单源） */
+export function normalizeAppVersion(value) {
+  return String(value ?? '').trim().slice(0, APP_VERSION_MAX_LEN)
+}
 
 /** 契约版本归一：trim、≤64 截断；空/非字符串/含控制字符视为无效并返回空串 */
 export function normalizeContractVersion(value) {
@@ -96,6 +102,16 @@ export function appRequestHeaders({ env = process.env, contractVersion, appVersi
   }
   const cv = resolveContractVersion({ env, contractVersion })
   if (cv) headers[CONTRACT_VERSION_HEADER] = cv
+  return headers
+}
+
+/** 按 opts.headers 大小写不敏感剔除被覆盖的默认头，返回同一 headers 对象 */
+export function stripOverriddenHeaders(headers, overrides) {
+  if (!overrides) return headers
+  const overridden = new Set(Object.keys(overrides).map((k) => k.toLowerCase()))
+  for (const k of Object.keys(headers)) {
+    if (overridden.has(k.toLowerCase())) delete headers[k]
+  }
   return headers
 }
 
@@ -383,13 +399,7 @@ export async function apiRequest(method, path, opts = {}) {
   }
   const ctrl = new AbortController()
   const t = setTimeout(() => ctrl.abort(), opts.timeoutMs ?? 30_000)
-  const headers = appRequestHeaders({ env, contractVersion: opts.contractVersion })
-  if (opts.headers) {
-    const overridden = new Set(Object.keys(opts.headers).map((k) => k.toLowerCase()))
-    for (const k of Object.keys(headers)) {
-      if (overridden.has(k.toLowerCase())) delete headers[k]
-    }
-  }
+  const headers = stripOverriddenHeaders(appRequestHeaders({ env, contractVersion: opts.contractVersion }), opts.headers)
   let resp
   try {
     resp = await fetch(url, {
@@ -459,13 +469,7 @@ export async function apiUpload(path, formData, opts = {}) {
   if (!token) {
     throw new GrapeApiError('Missing token: 请设置 GRAPE_API_TOKEN，或写入 ~/.grape/config.json {"token":"grape_xxx","base_url":"..."}', { status: 401 })
   }
-  const headers = appRequestHeaders({ env, contractVersion: opts.contractVersion })
-  if (opts.headers) {
-    const overridden = new Set(Object.keys(opts.headers).map((k) => k.toLowerCase()))
-    for (const k of Object.keys(headers)) {
-      if (overridden.has(k.toLowerCase())) delete headers[k]
-    }
-  }
+  const headers = stripOverriddenHeaders(appRequestHeaders({ env, contractVersion: opts.contractVersion }), opts.headers)
   const ctrl = new AbortController()
   const t = setTimeout(() => ctrl.abort(), opts.timeoutMs ?? 120_000)
   let resp
