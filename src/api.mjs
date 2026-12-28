@@ -81,7 +81,7 @@ export function readCachedContractVersion(env = process.env) {
  */
 export function resolveContractVersion({ env = process.env, contractVersion } = {}) {
   if (contractVersion !== undefined) return normalizeContractVersion(contractVersion)
-  if (env && Object.hasOwn(env, 'GRAPE_CONTRACT_VERSION')) {
+  if (env && env.GRAPE_CONTRACT_VERSION !== undefined) {
     return normalizeContractVersion(env.GRAPE_CONTRACT_VERSION)
   }
   if (lastProbedContractVersion) return lastProbedContractVersion
@@ -383,6 +383,13 @@ export async function apiRequest(method, path, opts = {}) {
   }
   const ctrl = new AbortController()
   const t = setTimeout(() => ctrl.abort(), opts.timeoutMs ?? 30_000)
+  const headers = appRequestHeaders({ env, contractVersion: opts.contractVersion })
+  if (opts.headers) {
+    const overridden = new Set(Object.keys(opts.headers).map((k) => k.toLowerCase()))
+    for (const k of Object.keys(headers)) {
+      if (overridden.has(k.toLowerCase())) delete headers[k]
+    }
+  }
   let resp
   try {
     resp = await fetch(url, {
@@ -390,6 +397,7 @@ export async function apiRequest(method, path, opts = {}) {
       headers: {
         Authorization: `Bearer ${token}`,
         'Content-Type': 'application/json',
+        ...headers,
         ...(opts.headers || {}),
       },
       body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
@@ -451,13 +459,24 @@ export async function apiUpload(path, formData, opts = {}) {
   if (!token) {
     throw new GrapeApiError('Missing token: 请设置 GRAPE_API_TOKEN，或写入 ~/.grape/config.json {"token":"grape_xxx","base_url":"..."}', { status: 401 })
   }
+  const headers = appRequestHeaders({ env, contractVersion: opts.contractVersion })
+  if (opts.headers) {
+    const overridden = new Set(Object.keys(opts.headers).map((k) => k.toLowerCase()))
+    for (const k of Object.keys(headers)) {
+      if (overridden.has(k.toLowerCase())) delete headers[k]
+    }
+  }
   const ctrl = new AbortController()
   const t = setTimeout(() => ctrl.abort(), opts.timeoutMs ?? 120_000)
   let resp
   try {
     resp = await fetch(new URL(baseUrl.replace(/\/$/, '') + path), {
       method: 'POST',
-      headers: { Authorization: 'Bea' + 'rer ' + token },
+      headers: {
+        Authorization: 'Bea' + 'rer ' + token,
+        ...headers,
+        ...(opts.headers || {}),
+      },
       body: formData,
       signal: ctrl.signal,
     })
