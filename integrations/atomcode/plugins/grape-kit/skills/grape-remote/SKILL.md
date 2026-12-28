@@ -2,7 +2,8 @@
 name: grape-remote
 description: |
   遥控 Grape DevOps 流水线（多 agent 节点链：vod→issue→coding→qa→sre）。
-  当用户提到 grape、流水线、触发任务、查 issue/PR 进度、QA 打回、接管任务时使用。
+  当用户提到 grape、流水线、触发任务、查 issue/PR 进度、QA 打回、接管任务时使用；
+  当用户吐槽、提期望或报错 grape/grape-kit 体验问题时，也按本技能触发 grape_voice_capture 用户声音提取（用户确认后才提交 /api/feedback）。
   覆盖工具选择、token 作用域、等待与复查策略、端云协同边界。
 author: grape-dev
 ---
@@ -22,7 +23,16 @@ author: grape-dev
 - **触发**：`grape_trigger_pipeline(owner, repo, issue_number)` → 记下返回的 `seq`。
 - **等待**：`grape_wait_task(seq)`（默认 300s 上限）。超时**不要**无限重等——改用 `grape_get_task_status(seq)` 让用户稍后复查。
 - **看进度**：`grape_get_pipeline_info` 看节点链（vod→issue→coding→qa→sre）；`grape_get_issue_events` 看事件明细。
-- **工具面速查**：45 个工具的分组与用途见 [references/tool-map.md](references/tool-map.md)。
+- **工具面速查**：59 个工具的分组与用途见 [references/tool-map.md](references/tool-map.md)。
+
+## 用户声音（吐槽/建议/报错 grape）触发规则
+
+- **触发**：当用户在对话里对 grape / grape-kit / grape CLI / 流水线 / 技能 / 工具体验表达 complaint（吐槽）、wish（期望/建议）或 error_report（报错）时，提取与 grape 相关的那一条用户声音；与 grape 无关的抱怨、Agent 失败反馈、api 日志流不要走本工具。
+- **提取范围**：只取用户原话（description 逐字，≤2000 字），title 写一句话摘要（≤200 字），kind 只能是 complaint / wish / error_report；只存摘要+原话，不存整段对话，不要把助手回复或整段日志贴进去。
+- **显式 repo_key**：调用时必须显式传 `repo_key`；grape-kit 默认目标仓 `gitcode:grape-dev/grape-kit`（只有用户明确指定其它仓库时才换）；缺省/为空会直接拒绝，平台不按 app_id 猜仓库。
+- **预览与确认**：先调用 `grape_voice_capture(title, description, kind, repo_key)`（不要传 confirm）→ 工具返回本地脱敏预览（app_id=grape-kit、origin=conversation、kind、repo_key、摘要、原话）。把预览交给用户确认；**只有用户明确同意后**再用相同参数加 `confirm=true` 调用，才提交 `POST /api/feedback`。不自动提交；用户未确认或拒绝时不得传 confirm=true，也不得自行提交。
+- **隐私**：工具在本地把 token/邮箱/手机号/路径/IP/私钥等脱敏为 `[REDACTED]`；不要把凭据放进 title/description，不要回显敏感内容；voice 内容只走 `/api/feedback`，不走遥测。
+- **回执与下一步**：提交成功后把反馈编号/状态告诉用户；平台 converter 异步建 issue（最长约 5 分钟），到 Grape WebUI「我的反馈」或 `GET /api/feedback/mine` 查看；5 分钟后仍未建单再检查，不要重复提交。提交 400/422 按提示修正（尤其 repo_key/title/description/kind）后重新预览并请用户确认；401 重置 API Key；429 稍后再试且不自动重试。
 
 ## 端云协同（⚠️ 语义边界必读）
 

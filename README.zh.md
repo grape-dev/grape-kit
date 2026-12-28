@@ -25,11 +25,11 @@
 
 ```
 agent 宿主（MCP stdio：opencode / CodeArts / WorkBuddy / dsh…；其他 MCP 能力宿主可手动接线）
-  → grape-kit（58 工具 · 原生 HTTP 直连 · Markdown 渲染 · initialize instructions 自举）
+  → grape-kit（59 工具 · 原生 HTTP 直连 · Markdown 渲染 · initialize instructions 自举）
     → grape 服务端（流水线 / events / takeover 会话 API；CLI 仅 401 回退用）
 ```
 
-## 能力总览（58 工具）
+## 能力总览（59 工具）
 
 - **流水线遥控**：触发（唯一 A2A 入口）· 等待任务 · 任务状态 · 取消/恢复（带决策门）
 - **需求与事件**：列表/详情/事件流/我的需求 · 建单 · 结构化交回模板
@@ -48,6 +48,7 @@ agent 宿主（MCP stdio：opencode / CodeArts / WorkBuddy / dsh…；其他 MCP
   - **能力握手与多技能 fail-closed**（Issue #32）：接管前先握手 `GET /api/health` 读取服务端 `version` + `capabilities[]`（进程内缓存 300s；`GRAPE_CAPABILITIES_TTL_MS` 可覆盖，`GRAPE_CAPABILITIES_REFRESH=1` 强制刷新）。节点 required 技能数 > 1 且服务端未声明 `skills.multi` 时，`grape_takeover_start` **拒绝接管**并返回稳定错误码 `E_CAP_UNSUPPORTED_MULTI_SKILL`，附 required 技能、服务端版本、已声明能力、能力来源、握手时间与三条升级指引——绝不静默只跑第一个技能。旧服务端（404 / 缺字段）视同仅支持单技能，单技能路径行为不变。`takeover_bundle.v2` **不隐含** `skills.multi`，客户端唯一判据是 `skills.multi`。握手请求同时声明 `client_capabilities`（`skills.multi=true`、`review.decide=true`），供新服务端拦截旧客户端。`review.decide`（服务端 2.3.1+）：`grape_review_pass` / `grape_review_reject` 先解析内部 issue_id，再调用 `/api/issues/{issue_id}/review-pass` / `review-reject`，请求体为 `target`/`evidence`/`pr_number` 或 `target`/`reason`；旧 `comment` 入参映射为 `evidence`/`reason`，回执按 `changed`/`status`/`reason` 渲染，未命中不误报成功。
 - **场景与仓库**：场景列表 · 应用场景 · 托管仓库 · 同步仓库（`repo=` 过滤 + 分页 + 截断标记）· 纳管/成员仓库（缺失字段标注、角色归一）· 项目模板 · 项目信息
 - **搜索、知识与技能**：全局搜索 · 技能 ×3 · 知识库 ×2 · 看板
+- **用户声音提取**：`grape_voice_capture` 从对话中提取一条与 grape 相关的 `complaint` / `wish` / `error_report`：`title`=摘要、`description`=用户原话逐字（本地脱敏）、`kind`、`app_id=grape-kit`、`origin=conversation`、显式 `repo_key`（默认 `gitcode:grape-dev/grape-kit`；缺省/为空直接拒绝，不按 `app_id` 猜仓库）。首次调用只返回预览，**不自动提交**；必须把预览交给用户确认，用户明确确认后再传 `confirm=true` 才 `POST /api/feedback`。只存摘要+原话，不存整段对话；voice 内容不走 `/api/track/voice`，也不进遥测。
 - **Worker 接入**：把本机注册为 grape 执行引擎（`grape_worker_onboard`）
 - **自管理**（v0.4.1+）：`grape_kit_version`（版本全景：本地 kit 版本 / npm 最新版 / grape CLI / 服务端连通性与契约版本 / 凭据来源）与 `grape_kit_check_update`（更新检查，支持 `dismiss` 3 天冷却）进程内只读直执行；`grape_kit_upgrade` / `grape_kit_install` / `grape_kit_uninstall` **只生成可复制命令**（自动识别安装形态：全局 npm / npx 缓存 / ClawHub / 项目本地依赖）——工具本身不执行任何变更，由用户确认后手动执行。只生成命令，无静默执行。
 
@@ -187,7 +188,7 @@ npx -y @grape-dev/grape-kit install --target dsh          # 升级后重新装�
 npx -y @grape-dev/grape-kit uninstall --target dsh        # 只删托管块 + skill 副本
 ```
 
-> dsh 走 **MCP 最小路径**（58 工具）*零改动复用）；完整形态的原生 Cordis 插件由 [grape-dsh](https://gitcode.com/grape-dev/grape-dsh) 承载，二者并存。
+> dsh 走 **MCP 最小路径**（59 工具）*零改动复用）；完整形态的原生 Cordis 插件由 [grape-dsh](https://gitcode.com/grape-dev/grape-dsh) 承载，二者并存。
 
 ### Codex CLI
 
@@ -247,7 +248,7 @@ npx -y @grape-dev/grape-kit uninstall --target trae
 openclaw plugins install clawhub:grape-kit@latest
 ```
 
-`clawhub:` 为来源前缀（与 devkit 上架同款）。装后用插件 MCP 工具列表验证（58 工具）*。市场页：https://clawhub.ai/grape-dev/plugins/grape-kit
+`clawhub:` 为来源前缀（与 devkit 上架同款）。装后用插件 MCP 工具列表验证（59 工具）*。市场页：https://clawhub.ai/grape-dev/plugins/grape-kit
 
 也可不经市场，直接用文件注册（与其它宿主同一套四件套）：
 
@@ -334,7 +335,7 @@ npx -y @grape-dev/grape-kit intro     # 随时重看能力地图
 
 grape-kit 会上报少量可关闭的客户端遥测，帮助维护者了解工具、版本与宿主类型的使用分布。遥测全程静默：任何遥测故障都不影响工具调用、退出码与 stdio。
 
-- **采集面**：工具名、耗时、成败（`ok`/`failed`/`timeout`）、执行通道（`native`/`cli`/`run`）、错误枚举桶；`kit.voice.submit` 计数事件（`kind` 枚举 `complaint`/`wish`/`error_report` + 布尔 `ok`，不携带 voice 正文——voice 正文收集端点属平台管线 A 后续批）；宿主类型（九宿主 + `unknown`）；kit 版本；操作系统枚举；所操作仓库的 `owner/name` 引用（事件级字段 `repo_ref`）；按安装生成的匿名 UUID。安装器 / 卸载 / `doctor` 命令在 0.6.0 不发射遥测事件（安装器事件留位注记，后续批承接；`doctor` 保持零网络）。
+- **采集面**：工具名、耗时、成败（`ok`/`failed`/`timeout`）、执行通道（`native`/`cli`/`run`）、错误枚举桶；进程级 `kit.session.start`、突发折叠 `kit.tool.burst`、节流心跳 `sys.heartbeat`；宿主类型（九宿主 + `unknown`）；kit 版本；操作系统枚举；所操作仓库的 `owner/name` 引用（事件级字段 `repo_ref`）；按安装生成的匿名 UUID。voice 正文不进遥测：`grape_voice_capture` 仅在用户确认后提交到 `/api/feedback`，不走遥测或 `/api/track/voice`。安装器 / 卸载 / `doctor` 命令在 0.6.0 不发射遥测事件（安装器事件留位注记，后续批承接；`doctor` 保持零网络）。
 - **不采面**：prompt、正文/issue/PR/voice 内容、文件路径、URL、凭据/token、设备名、用户名、仓库内容。
 - **身份**：`installId` 为随机 UUID，落盘 `~/.grape/track-install-id`（或 `$GRAPE_HOME/track-install-id`），删除该文件即重置；不采机器指纹（hostname/MAC 哈希不采纳）。`session_id` 为每个 MCP server 进程随机生成。
 - **传输**：`POST {base}/api/track/collect`，使用用户级 `grape_` Key——凭据解析与 API 客户端同源同优先级：`GRAPE_API_TOKEN_ONCE` > `GRAPE_API_TOKEN` > 文件通道（`GRAPE_AUTH_FILE` 或 `~/.grape/config.json`，容忍 UTF-8 BOM）；仅接受 `grape_` Key（`tk_`/`tko_` 被拒、服务端 403）。请求头 `Authorization: Bearer …`、`x-grape-app: grape-kit`。凭据只在内存中解析，零落盘。传输失败丢批不重试/不缓存/不补发；401/403 进程内自禁用；未解析到 `grape_` Key 静默不上报、不缓存不补发。

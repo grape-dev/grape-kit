@@ -25,11 +25,11 @@ Grape-kit helps **mainstream agents** (opencode / CodeArts / WorkBuddy / dsh / o
 
 ```
 agent (MCP stdio: opencode / CodeArts / WorkBuddy / dsh…; other MCP-capable agents wire up manually)
-  → grape-kit (58 tools · native HTTP · Markdown rendering · initialize-instruction bootstrap)
+  → grape-kit (59 tools · native HTTP · Markdown rendering · initialize-instruction bootstrap)
     → grape server (pipelines / events / takeover session API; CLI only as 401 fallback)
 ```
 
-## Capabilities (58 tools)
+## Capabilities (59 tools)
 
 - **Pipeline control**: trigger (the only A2A entry) · wait_task · task status · cancel/resume with decision gates
 - **Issues & events**: list/detail/events/my-issues · create · structured hand-back templates
@@ -48,6 +48,7 @@ agent (MCP stdio: opencode / CodeArts / WorkBuddy / dsh…; other MCP-capable ag
   - **Capability handshake & multi-skill fail-closed** (Issue #32): before a takeover the client handshakes `GET /api/health` for the server `version` + `capabilities[]` (cached in-process for 300s; `GRAPE_CAPABILITIES_TTL_MS` overrides, `GRAPE_CAPABILITIES_REFRESH=1` forces a refresh). When a node requires more than one skill and the server does not declare `skills.multi`, `grape_takeover_start` **refuses** with the stable code `E_CAP_UNSUPPORTED_MULTI_SKILL` plus required skills, server version, supported capabilities, capability source, handshake time and three remediation steps — it never silently runs only the first skill. Old servers (404 / missing fields) are treated as single-skill only; the single-skill path is unchanged. `takeover_bundle.v2` does **not** imply `skills.multi`; the only client criterion is `skills.multi`. The handshake also declares `client_capabilities` (`skills.multi=true`, `review.decide=true`) so newer servers can reject old clients. `review.decide` (server 2.3.1+): `grape_review_pass` / `grape_review_reject` resolve the internal issue id and call `/api/issues/{issue_id}/review-pass` / `/review-reject` with `target`/`evidence`/`pr_number` or `target`/`reason`; the legacy `comment` arg maps to `evidence`/`reason`, and replies surface `changed`/`status`/`reason` so a no-op is never reported as success.
 - **Scenes & repos**: list_scenes · apply_scene · host_repo · sync_repos (`repo=` filter + pagination + truncation marker) · managed/member repos (missing fields marked, roles normalized) · project templates · project-info
 - **Search, knowledge & skills**: search (all/event/repo/agent) · skills ×3 · knowledge ×2 · dashboard
+- **User voice capture**: `grape_voice_capture` extracts one grape-related `complaint` / `wish` / `error_report` from the conversation: `title` = summary, `description` = the user's original words verbatim (locally redacted), `kind`, `app_id=grape-kit`, `origin=conversation`, and an explicit `repo_key` (default `gitcode:grape-dev/grape-kit`; missing/empty is rejected, never inferred from `app_id`). The first call returns a preview only; it will **never auto-submit** — after the user confirms the preview in chat, call again with `confirm=true` to `POST /api/feedback`. Only the summary + original words are stored (no full conversation); voice content does not go through `/api/track/voice` or telemetry.
 - **Worker onboarding**: register this machine as a grape execution engine (`grape_worker_onboard`)
 - **Self-management** (v0.4.1+): `grape_kit_version` (version panorama: local kit / npm latest / grape CLI / server reachability + contract version / credential source) and `grape_kit_check_update` (update check with a 3-day `dismiss` cooldown) run read-only in-process; `grape_kit_upgrade`, `grape_kit_install` and `grape_kit_uninstall` only **generate copy-pasteable commands** (install form detection: global npm / npx cache / ClawHub / local dependency) — the tools never execute anything, the user confirms and runs them. Command generation only, no silent execution.
 
@@ -187,7 +188,7 @@ npx -y @grape-dev/grape-kit install --target dsh          # re-assembly after up
 npx -y @grape-dev/grape-kit uninstall --target dsh        # removes the managed block + skill copy only
 ```
 
-> dsh uses the **MCP minimal path** (all 58 tools reused unchanged). The full native Cordis plugin lives in [grape-dsh](https://gitcode.com/grape-dev/grape-dsh); the two coexist.
+> dsh uses the **MCP minimal path** (all 59 tools reused unchanged). The full native Cordis plugin lives in [grape-dsh](https://gitcode.com/grape-dev/grape-dsh); the two coexist.
 
 ### Codex CLI
 
@@ -247,7 +248,7 @@ npx -y @grape-dev/grape-kit uninstall --target trae
 openclaw plugins install clawhub:grape-kit@latest
 ```
 
-The `clawhub:` prefix is the source (matching devkit's listing form). Verify with the plugin's MCP tools list (58 tools). Marketplace page: https://clawhub.ai/grape-dev/plugins/grape-kit
+The `clawhub:` prefix is the source (matching devkit's listing form). Verify with the plugin's MCP tools list (59 tools). Marketplace page: https://clawhub.ai/grape-dev/plugins/grape-kit
 
 Alternatively, register the MCP server directly with the file-based installer (no marketplace needed):
 
@@ -334,7 +335,7 @@ Full release notes: [CHANGELOG.md](CHANGELOG.md) — 32 条发布记录（含 0.
 
 grape-kit sends a small, opt-out client telemetry stream so maintainers can see which tools, versions and host types are used. Telemetry is fail-silent: any telemetry error never affects tool calls, exit codes or stdio.
 
-- **Collected**: tool name, duration, outcome (`ok`/`failed`/`timeout`), execution channel (`native`/`cli`/`run`), error bucket enum; `kit.voice.submit` event counts (`kind` enum `complaint`/`wish`/`error_report` + boolean `ok`, never the voice body — the voice content collection endpoint is a later platform pipeline A batch); host type (nine hosts + `unknown`); kit version; OS enum; repository `owner/name` reference (`repo_ref`, event-level field); anonymous per-install UUID. Installer / uninstaller / `doctor` commands do NOT emit telemetry in 0.6.0 (installer events are a placeholder for a later batch; doctor stays zero-network).
+- **Collected**: tool name, duration, outcome (`ok`/`failed`/`timeout`), execution channel (`native`/`cli`/`run`), error bucket enum; process-level `kit.session.start`, burst folding `kit.tool.burst`, throttled `sys.heartbeat`; host type (nine hosts + `unknown`); kit version; OS enum; repository `owner/name` reference (`repo_ref`, event-level field); anonymous per-install UUID. Voice content is not collected by telemetry: `grape_voice_capture` submits only after user confirmation to `/api/feedback`, never through telemetry or `/api/track/voice`. Installer / uninstaller / `doctor` commands do NOT emit telemetry in 0.6.0 (installer events are a placeholder for a later batch; doctor stays zero-network).
 - **Not collected**: prompts, message/issue/PR/voice bodies, file paths, URLs, credentials/tokens, device name, username, repository contents.
 - **Identity**: `installId` is a random UUID stored at `~/.grape/track-install-id` (or `$GRAPE_HOME/track-install-id`). Delete that file to reset the identity; it is not derived from hostname/MAC (no machine fingerprint). `session_id` is a random UUID per MCP server process.
 - **Transport**: `POST {base}/api/track/collect`, using the user-level `grape_` key resolved with the same source and priority as the API client: `GRAPE_API_TOKEN_ONCE` > `GRAPE_API_TOKEN` > file channel (`GRAPE_AUTH_FILE` or `~/.grape/config.json`, UTF-8 BOM tolerated); only `grape_` keys are accepted (`tk_`/`tko_` rejected, 403 on the server). Headers `Authorization: Bearer …` and `x-grape-app: grape-kit`. Credentials are read in memory only and never written to disk. Transport failures drop the batch (no retry/cache/backfill); 401/403 self-disables telemetry for the process; no `grape_` key means no upload and no buffering.

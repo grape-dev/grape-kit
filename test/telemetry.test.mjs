@@ -161,9 +161,6 @@ test('组1 脱敏：键/值黑名单、嵌套整键丢弃、>20 拒收、>128 �
   assert.equal(clamped.props.duration_ms, 600000)
   const invalidEnum = tr.track('kit.tool.invoke', { tool: 'grape_list_issues', outcome: 'bogus', channel: 'native' })
   assert.equal(Object.hasOwn(invalidEnum.props, 'outcome'), false)
-  const invalidVoice = tr.track('kit.voice.submit', { kind: 'wish', ok: 'yes' })
-  assert.equal(invalidVoice.props.kind, 'wish')
-  assert.equal(Object.hasOwn(invalidVoice.props, 'ok'), false)
   tr.dispose()
 })
 
@@ -699,56 +696,20 @@ test('组12 信号退出码：启用/关闭遥测均与基线一致（SIGTERM=14
   }
 })
 
-test('组14 voice.submit 发射位：kind∈complaint/wish/error_report、ok 布尔校验，不携带 voice 正文', async () => {
+test('组14 voice 遥测下线：kit.voice.submit 目录与 trackVoiceSubmit 均移除，其余四事件保留', async () => {
   const mod = await import('../src/telemetry.mjs')
-  assert.equal(typeof mod.trackVoiceSubmit, 'function', '应导出 kit.voice.submit 发射函数')
+  assert.deepEqual(
+    Object.keys(EVENT_CATALOG).sort(),
+    ['kit.session.start', 'kit.tool.burst', 'kit.tool.invoke', 'sys.heartbeat'],
+    '事件目录应保留 4 项非 voice 事件',
+  )
+  assert.equal('trackVoiceSubmit' in mod, false, '不得再导出 kit.voice.submit 发射函数')
+  assert.equal('VOICE_KIND_VALUES' in mod, false, 'voice kind 常量随 voice 遥测下线移除')
   const tr = createTelemetry({ env: baseEnv(), autoStart: false, autoFlush: false })
-  assert.equal(typeof tr.trackVoiceSubmit, 'function', 'tracker 应提供同源发射方法')
-
-  const events = []
-  for (const kind of ['complaint', 'wish', 'error_report']) {
-    for (const ok of [true, false]) {
-      const ev = mod.trackVoiceSubmit(tr, { kind, ok, body: 'secret voice body', content: 'x', message: 'y' })
-      assert.ok(ev, `${kind}/${ok} 应发射`)
-      assert.equal(ev.name, 'kit.voice.submit')
-      assert.equal(ev.type, 'action')
-      assert.equal(ev.props.kind, kind)
-      assert.equal(ev.props.ok, ok)
-      assert.deepEqual(
-        Object.keys(ev.props).sort(),
-        ['app_version', 'harness', 'kind', 'ok'],
-        '只携带目录字段与超级属性，不得携带 voice 正文',
-      )
-      events.push(ev)
-    }
-  }
-  assert.equal(events.length, 6)
-
-  const viaTracker = tr.trackVoiceSubmit({ kind: 'wish', ok: true })
-  assert.ok(viaTracker)
-  assert.equal(viaTracker.name, 'kit.voice.submit')
-  assert.equal(viaTracker.props.kind, 'wish')
-  assert.equal(viaTracker.props.ok, true)
-
-  const before = tr.peekQueue().length
-  for (const bad of [
-    { kind: 'other', ok: true },
-    { kind: '', ok: false },
-    { kind: 1, ok: true },
-    { kind: 'wish', ok: 'yes' },
-    { kind: 'wish', ok: 1 },
-    { kind: 'wish' },
-    {},
-    null,
-  ]) {
-    assert.equal(mod.trackVoiceSubmit(tr, bad), null, `非法入参不得发射：${JSON.stringify(bad)}`)
-    assert.equal(tr.trackVoiceSubmit(bad), null)
-  }
-  assert.equal(tr.peekQueue().length, before, '非法入参不得入队')
-  assert.equal(mod.trackVoiceSubmit(null, { kind: 'wish', ok: true }), null)
-
-  const disabled = createTelemetry({ env: baseEnv({ GRAPE_TELEMETRY: '0' }), autoStart: false, autoFlush: false })
-  assert.equal(disabled.trackVoiceSubmit({ kind: 'complaint', ok: false }), null, '开关关闭时静默不发射')
-  disabled.dispose()
+  assert.equal('trackVoiceSubmit' in tr, false, 'tracker 不得再提供 trackVoiceSubmit 方法')
+  const invoke = tr.trackToolInvoke({ name: 'grape_voice_capture', durationMs: 5, outcome: 'ok', channel: 'run' })
+  assert.ok(invoke, 'kit.tool.invoke 遥测不回归')
+  assert.equal(invoke.name, 'kit.tool.invoke')
+  assert.equal(invoke.props.tool, 'grape_voice_capture')
   tr.dispose()
 })

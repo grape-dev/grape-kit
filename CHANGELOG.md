@@ -6,6 +6,14 @@
 
 ## Unreleased
 
+### Added
+
+- **用户声音对话提取 `grape_voice_capture`（工具面 58 → 59）**：新增 `src/voice.mjs` 与 MCP 工具 `grape_voice_capture`，只提取用户对话中与 grape 相关的一条 `complaint` / `wish` / `error_report`：`title`=摘要（≤200 字）、`description`=用户原话逐字（≤2000 字，只存摘要+原话、不存整段对话）、`kind`、`app_id=grape-kit`、`origin=conversation`、显式 `repo_key`（grape-kit 默认 `gitcode:grape-dev/grape-kit`；缺省/为空直接拒绝，平台不按 `app_id` 猜仓库）。本地脱敏把 token/Bearer/JWT/邮箱/手机号/身份证/长数字/IP/家目录与盘符路径/私钥替换为 `[REDACTED]`。首次调用只返回预览、**不自动提交**；必须把预览交给用户确认，用户明确确认后再传 `confirm=true` 才调用 `POST /api/feedback`（失败给下一步：400/422 修参重新预览、401 重置 Key、403 查权限、429 稍后不自动重试、5xx 保留预览待确认重试；无反馈编号时标 unverified 不伪造成功）。随包 `skills/grape-remote/SKILL.md`（含 AtomCode 副本）新增「用户声音（吐槽/建议/报错 grape）触发规则」，强调 `confirm=true` 确认门与不存整段对话。`test/voice-capture.test.mjs` 覆盖校验/载荷/脱敏/预览不提交/确认提交/错误与未证实/API 通道/skill 规则/遥测下线/文档同步；同发布窗口由 dsh/kit/cli 三端对齐，本单不发版、`package.json` version 未改。
+
+### Changed
+
+- **voice 遥测与 `/api/track/voice` 下线**：按用户声音统一入口决策，`src/telemetry.mjs` 移除 `kit.voice.submit` 事件目录与 `trackVoiceSubmit` / `VOICE_KIND_VALUES` 发射 API（其余 `kit.tool.invoke` / `kit.session.start` / `kit.tool.burst` / `sys.heartbeat` 遥测不回归）；voice 正文统一在用户确认后走 `POST /api/feedback`，不再走遥测或 `/api/track/voice`。`README.md` / `README.zh.md` 能力总览与工具数同步为 59、遥测披露节注明 voice 正文不进遥测；`scripts/smoke-telemetry.mjs` 去掉 voice 发射步骤。
+
 ## 0.6.1-next.0 (2026-12-25)
 
 > **npm next 通道候选版（next，以 `--tag next` 发布；latest 仍指 0.6.0，`npm i -g @grape-dev/grape-kit` 默认不落本版）**：载荷为 #96 `grape_list_runtime_credentials` 非空渲染修复；待测试通道真机复验通过后转正为 0.6.1 stable。

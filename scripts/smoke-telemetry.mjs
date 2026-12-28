@@ -1,5 +1,5 @@
 /**
- * Issue #85/#94 遥测本地冒烟六步（零真实外网）：本地 http 模拟 /api/track/collect。
+ * Issue #85/#94 遥测本地冒烟五步（零真实外网）：本地 http 模拟 /api/track/collect。
  * 运行：node scripts/smoke-telemetry.mjs
  */
 import http from 'node:http'
@@ -135,23 +135,9 @@ async function main() {
     trNoToken.dispose()
     ok('未配 GRAPE_API_TOKEN：flush 零网络调用、队列清空不缓存不补发')
 
-    // Step 5: kit.voice.submit 发射位（kind/ok 计数，不带正文）
-    step(5, 'voice.submit 发射位校验')
-    const voiceEv = tr.trackVoiceSubmit({ kind: 'wish', ok: true, body: 'secret voice body', content: 'x' })
-    assert.ok(voiceEv)
-    assert.equal(voiceEv.name, 'kit.voice.submit')
-    assert.equal(voiceEv.type, 'action')
-    assert.equal(voiceEv.props.kind, 'wish')
-    assert.equal(voiceEv.props.ok, true)
-    assert.deepEqual(Object.keys(voiceEv.props).sort(), ['app_version', 'harness', 'kind', 'ok'])
-    assert.equal(tr.trackVoiceSubmit({ kind: 'bogus', ok: true }), null)
-    assert.equal(tr.trackVoiceSubmit({ kind: 'wish', ok: 'yes' }), null)
-    ok('kit.voice.submit 按目录校验 kind/ok 发射，非法值拒绝，不携带 voice 正文')
-
     tr.dispose()
 
-    // Step 6: 文件凭据通道（env 缺省 → ~/.grape/config.json 的 grape_ Key）
-    step(6, '文件凭据通道（env 缺省回落 config.json）')
+    step(5, '文件凭据通道（env 缺省回落 config.json）')
     const fileHome = mkdtempSync(join(tmpdir(), 'grape-kit-smoke-file-'))
     try {
       mkdirSync(join(fileHome, '.grape'), { recursive: true })
@@ -189,7 +175,7 @@ async function main() {
       rmSync(fileHome, { recursive: true, force: true })
     }
 
-    console.log('\nALL 6 STEPS PASSED')
+    console.log('\nALL 5 STEPS PASSED')
   } finally {
     await new Promise((resolve) => server.close(resolve))
     rmSync(home, { recursive: true, force: true })
