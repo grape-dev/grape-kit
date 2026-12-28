@@ -150,6 +150,18 @@ test('组1 脱敏：键/值黑名单、嵌套整键丢弃、>20 拒收、>128 �
   assert.equal(EVENT_CATALOG['kit.session.start'].schema.app_version.maxLen, MAX_APP_VERSION_LEN)
   assert.ok(MAX_APP_VERSION_LEN <= 16)
   assert.deepEqual(EVENT_CATALOG['kit.session.start'].schema.harness.values, HARNESSES)
+  assert.ok(EVENT_CATALOG['kit.tool.invoke'].props.includes('harness'), 'kit.tool.invoke props 应声明 harness')
+  assert.ok(EVENT_CATALOG['kit.tool.invoke'].props.includes('app_version'), 'kit.tool.invoke props 应声明 app_version')
+  assert.deepEqual(
+    EVENT_CATALOG['kit.tool.invoke'].schema.harness,
+    EVENT_CATALOG['kit.session.start'].schema.harness,
+    'kit.tool.invoke.harness schema 应与 kit.session.start 对齐',
+  )
+  assert.deepEqual(
+    EVENT_CATALOG['kit.tool.invoke'].schema.app_version,
+    EVENT_CATALOG['kit.session.start'].schema.app_version,
+    'kit.tool.invoke.app_version schema 应与 kit.session.start 对齐',
+  )
 
   const clamped = tr.track('kit.tool.invoke', {
     tool: 'x'.repeat(100),
@@ -211,6 +223,9 @@ test('组3 队列：>200 丢最旧、≥20 触发 flush、失败不重试、401 
   assert.equal(f2.calls[0].body.sdk.name, 'grape-kit-track')
   assert.equal(f2.calls[0].body.sdk.schema, 1)
   assert.equal(f2.calls[0].body.app.id, 'grape-kit')
+  assert.equal(f2.calls[0].body.app.channel, 'mcp')
+  assert.equal(f2.calls[0].headers['x-grape-app-version'], f2.calls[0].body.app.version)
+  assert.equal(Object.hasOwn(f2.calls[0].headers, 'X-Grape-Contract-Version'), false, '无契约版本来源时应省略契约头')
   assert.ok(f2.calls[0].body.device.device_id)
   assert.ok(f2.calls[0].body.device.session_id)
   assert.equal(f2.calls[0].body.batch.length, 20)
@@ -694,6 +709,47 @@ test('组12 信号退出码：启用/关闭遥测均与基线一致（SIGTERM=14
       assert.match(disabled.stdout, /LISTENERS=0,0/, `关闭遥测 ${disabledEnv} 时不应安装信号处理器`)
     }
   }
+})
+
+test('组15 遥测契约头：注入 trim/非法省略/≤64 截断、共享 ~/.grape OpenAPI 缓存、无来源省略不阻塞', async () => {
+  const sendOne = async (env, extra = {}) => {
+    const f = fakeFetch(() => ok202())
+    const tr = createTelemetry({ env, fetchImpl: f.fetchImpl, autoStart: false, autoFlush: false, ...extra })
+    tr.track('kit.tool.invoke', { tool: 'grape_list_issues', duration_ms: 1, outcome: 'ok', channel: 'native' })
+    await tr.flush()
+    const call = f.calls[0]
+    tr.dispose()
+    return call
+  }
+
+  const env = baseEnv({ GRAPE_API_TOKEN: 'grape_fake_contract_token' })
+  const trimmed = await sendOne(env, { contractVersion: '  2.3.1a1  ' })
+  assert.equal(trimmed.headers['X-Grape-Contract-Version'], '2.3.1a1')
+  assert.equal(trimmed.headers['x-grape-app'], 'grape-kit')
+  assert.equal(trimmed.headers['x-grape-app-version'], trimmed.body.app.version)
+  assert.equal(trimmed.body.app.channel, 'mcp')
+
+  const overlong = await sendOne(env, { contractVersion: 'v'.repeat(80) })
+  assert.equal(overlong.headers['X-Grape-Contract-Version'].length, 64)
+  assert.equal(overlong.headers['X-Grape-Contract-Version'], 'v'.repeat(64))
+
+  const invalid = await sendOne(env, { contractVersion: '2.3.1\r\nInjected: yes' })
+  assert.equal(Object.hasOwn(invalid.headers, 'X-Grape-Contract-Version'), false, '非法契约版本（含换行）应省略')
+  assert.equal(invalid.body.batch.length, 1, '省略头不影响上报')
+
+  const empty = await sendOne(env, { contractVersion: '   ' })
+  assert.equal(Object.hasOwn(empty.headers, 'X-Grape-Contract-Version'), false, '空白契约版本应省略')
+
+  const cacheEnv = baseEnv({ GRAPE_API_TOKEN: 'grape_fake_contract_token' })
+  mkdirSync(cacheEnv.GRAPE_HOME, { recursive: true })
+  writeFileSync(join(cacheEnv.GRAPE_HOME, 'openapi-2.3.1a1.json'), JSON.stringify({ info: { version: ' 2.3.1a1 ' } }))
+  const fromCache = await sendOne(cacheEnv)
+  assert.equal(fromCache.headers['X-Grape-Contract-Version'], '2.3.1a1', '应读取 ~/.grape/openapi-*.json 的 info.version')
+
+  const noSource = await sendOne(baseEnv({ GRAPE_API_TOKEN: 'grape_fake_contract_token' }))
+  assert.equal(Object.hasOwn(noSource.headers, 'X-Grape-Contract-Version'), false)
+  assert.equal(noSource.body.batch.length, 1)
+  assert.equal(noSource.body.app.channel, 'mcp')
 })
 
 test('组14 voice 遥测下线：kit.voice.submit 目录与 trackVoiceSubmit 均移除，其余四事件保留', async () => {
