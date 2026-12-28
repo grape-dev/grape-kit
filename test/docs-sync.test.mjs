@@ -68,7 +68,9 @@ test('CHANGELOG 保留 Unreleased 段（下一周期入口），候选节 0.5.2-
   )
   // 0.6.0 是 stable 转正节（0.5.5-rc 候选 + dev Unreleased 载荷合并），排在 Unreleased 之后、全部历史节之前
   // 发布史倒序：0.6.0 在首位，0.5.5-rc 候选节保留其后，0.5.4 紧随其后（发布史不删）
-  assert.match(md.slice(firstVersion, firstVersion + 50), /^## 0\.6\.1-next\.0 \(2026-12-25\)/, '首个版本节应为 next 候选节 0.6.1-next.0 (2026-12-25)')
+  assert.match(md.slice(firstVersion, firstVersion + 50), /^## 0\.6\.1-next\.1 \(2026-12-28\)/, '首个版本节应为 next 候选节 0.6.1-next.1 (2026-12-28)')
+  const at0610 = md.search(/^## 0\.6\.1-next\.0 \(2026-12-25\)/m)
+  assert.ok(at0610 > firstVersion, 'next 候选节 0.6.1-next.0 应保留在 0.6.1-next.1 之后（发布史不删）')
   const at060 = md.search(/^## 0\.6\.0 \(2026-12-25\)/m)
   assert.ok(at060 > firstVersion, 'stable 节 0.6.0 应保留在 0.6.1-next.0 之后（发布史不删）')
   const at055rc = md.search(/^## 0\.5\.5-rc \(2026-12-22\)/m)
@@ -583,15 +585,15 @@ test('Issue #94 CHANGELOG 0.6.0 转正节覆盖 Unreleased（#78/#80/#82/#83/#84
   assert.ok(at055rc > at, '0.5.5-rc 候选节应保留在 0.6.0 之后')
   // CHANGELOG 基数自检：历史版本节 33 节逐节保留 + 0.6.0 转正 1 节 = 34 节（条目数守恒）
   const versionSections = md.match(/^## \d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)? \(/gm) || []
-  assert.equal(versionSections.length, 35, '版本节数量应守恒：历史 33 节 + 0.6.0 转正 1 节 + 0.6.1-next.0 候选 1 节 = 35')
+  assert.equal(versionSections.length, 36, '版本节数量应守恒：历史 33 节 + 0.6.0 转正 1 节 + 0.6.1-next.0 候选 1 节 + 0.6.1-next.1 候选 1 节 = 36')
 })
 
 test('Issue #94 README 双语 0.6.0 版本表与遥测披露同步（D2=a 代价句 + D8=a 开关族 + D9=b repo 信封）', () => {
   const pkg = JSON.parse(read('package.json'))
-  assert.equal(pkg.version, '0.6.1-next.0', 'package.json 应为 0.6.1-next.0 候选版（0.6.0 已转正，候选先行）')
+  assert.equal(pkg.version, '0.6.1-next.1', 'package.json 应为 0.6.1-next.1 候选版（0.6.0 已转正，候选先行）')
   for (const [name, md] of [['README.md', read('README.md')], ['README.zh.md', read('README.zh.md')]]) {
     assert.match(md, /\| 0\.6\.0 \| 2026-12-25 \|/, `${name} 版本表应新增 0.6.0 行`)
-    assert.match(md, /32 条发布记录/, `${name} 发布记录计数应随 0.6.1-next.0 候选更新为 32`)
+    assert.match(md, /33 条发布记录/, `${name} 发布记录计数应随 0.6.1-next.1 候选更新为 33`)
     assert.match(md, /D2=a/, `${name} 遥测披露应标明 D2=a 代价句`)
     assert.match(md, /D8=a/, `${name} 遥测披露应标明 D8=a 开关族`)
     assert.match(md, /D9=b/, `${name} 遥测披露应标明 D9=b repo 信封披露`)

@@ -428,7 +428,7 @@ test('MCP 端到端：tools/list 可见、预览零提交、确认后提交、�
   }
 })
 
-test('README 双语与 CHANGELOG Unreleased：59 工具、声音方案披露、不发版', () => {
+test('README 双语与 CHANGELOG 0.6.1-next.1：59 工具、声音方案披露', () => {
   for (const name of ['README.md', 'README.zh.md']) {
     const md = read(name)
     assert.ok(md.includes('59 tools') || md.includes('59 工具'), `${name} 工具数应同步为 59`)
@@ -442,15 +442,15 @@ test('README 双语与 CHANGELOG Unreleased：59 工具、声音方案披露、�
     assert.match(md, /用户.*确认|user confirm/i, `${name} 应说明用户确认才提交`)
   }
   const changelog = read('CHANGELOG.md')
-  const at = changelog.search(/^## Unreleased$/m)
+  const at = changelog.search(/^## 0\.6\.1-next\.1 \(2026-12-28\)$/m)
   assert.ok(at >= 0)
-  const firstVer = changelog.search(/^## \d+\.\d+\.\d+/m)
-  const body = changelog.slice(at, firstVer)
+  const next = changelog.slice(at + 1).search(/^## /m)
+  const body = next === -1 ? changelog.slice(at) : changelog.slice(at, at + 1 + next)
   assert.match(body, /grape_voice_capture/)
   assert.match(body, /58\s*→\s*59|59 工具/)
   assert.match(body, /\/api\/feedback/)
   assert.match(body, /不自动提交/)
   assert.match(body, /kit\.voice\.submit|track\/voice/)
   const pkg = JSON.parse(read('package.json'))
-  assert.equal(pkg.version, '0.6.1-next.0', '本单不发版/不改版本号')
+  assert.equal(pkg.version, '0.6.1-next.1', '本版 bump 为 0.6.1-next.1 next 通道候选版')
 })

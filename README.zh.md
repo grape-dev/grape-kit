@@ -298,6 +298,7 @@ npx -y @grape-dev/grape-kit intro     # 随时重看能力地图
 
 | 版本 | 日期 | 要点 |
 |---|---|---|
+| 0.6.1-next.1 | 2026-12-28 | npm next 通道候选版（以 `--tag next` 发布，latest 仍指 0.6.0，`npm i -g @grape-dev/grape-kit` 默认不落本版）：新增用户声音对话提取工具 `grape_voice_capture`（工具面 58 → 59：预览确认、显式 `repo_key`、本地脱敏，仅 `confirm=true` 后提交 `POST /api/feedback`，不存整段对话）并下线 `kit.voice.submit` 遥测与 `/api/track/voice`；保留 0.6.1-next.0 的 `grape_list_runtime_credentials` 表格渲染修复；既有工具无 API / 工具 / schema 破坏 |
 | 0.6.1-next.0 | 2026-12-25 | npm next 通道候选版（以 `--tag next` 发布，latest 仍指 0.6.0，`npm i -g @grape-dev/grape-kit` 默认不落本版）：修复 `grape_list_runtime_credentials` 非空表格渲染（#96）——`mdTable` 列定义误传字符串数组导致表头/单元格全空，改用 `{h,v}` 取值函数恢复 6 列（id / name / scope / owner / status / repo_keys）真实值渲染，补非空回归 R18b；无 API / 工具 / schema 变更 |
 | 0.6.0 | 2026-12-25 | npm stable 转正版（latest）：0.5.5-rc next 候选（#85 客户端遥测实装）与 dev 载荷（#78/#80/#82/#83/#84）合并转正，并修复 0.5.5-rc 埋点盲区（#94）——track token 缺省回落文件凭据（与 API 客户端同源同优先级：`GRAPE_API_TOKEN_ONCE` > `GRAPE_API_TOKEN` > `GRAPE_AUTH_FILE` / `~/.grape/config.json`，容忍 UTF-8 BOM；仍只认 `grape_` Key；401/403 自禁用与不重试/不缓存/不补发不变；凭据只在内存、零落盘）；`kit.voice.submit` 补发射位（`complaint`/`wish`/`error_report` + 布尔 `ok`，不携带 voice 正文；当前无客户端提交入口，仅导出 API + 注释留位，不伪造收集端点）；安装器 / 卸载 / `doctor` 本版不发射遥测事件（留位注记；`doctor` 保持零网络）；双语 README 遥测披露按 D2=a 代价句 + D8=a 开关族 + D9=b repo 信封披露更新。无 API/工具/schema 级破坏，不新增运行时依赖 |
 | 0.5.5-rc | 2026-12-22 | npm next 通道候选版（rc，以 `--tag next` 发布，latest 仍指 0.5.4——测试版先行路径为用户所定，`npm i -g @grape-dev/grape-kit` 默认不落本版）：客户端遥测实装（#85）——全静默 `src/telemetry.mjs` 模块挂 `src/server.mjs` 的 `CallTool` 咽喉单点，采集 `kit.tool.invoke`（工具名/耗时/成败/通道/错误枚举桶）、进程级幂等 `kit.session.start`、`kit.tool.burst` 突发折叠（>50/分钟）、`sys.heartbeat` 节流心跳与仅目录播种的 `kit.voice.submit`；`repo_ref` 事件级信封（`owner/repo` 形状白名单）。三护栏：入队前脱敏（22 键+10 类值形态黑名单、嵌套整键丢弃、>20 props 拒收、>128 截断、>2KB 拒收）；失败静默（传输失败丢批计 dropped 不重试、401/403 进程内自禁用、未配令牌不上报不缓存、SIGTERM/SIGINT 3s 有界 flush）；环境开关（`GRAPE_TELEMETRY=0` 一票关族+等价别名、`CI` 真值关闭）。身份为随机 UUID `installId`（`~/.grape/track-install-id`，可删重置，不采机器指纹）+ 进程 UUID `session_id`；传输 `POST {base}/api/track/collect`（仅 `grape_` Key，单批 ≤50，5s 超时）。九组单测+本地四步冒烟（零真实外网）+双语 README 披露节（D2/D9 原文、重置说明、开关清单、TTY 不适用说明）。不新增运行时依赖。E2E 装机验证（真实宿主调工具→track 表见行→看板格出数）通过后转正式 0.6.0 归用户裁决 |
@@ -323,7 +324,7 @@ npx -y @grape-dev/grape-kit intro     # 随时重看能力地图
 | 0.3.0 | 2026-11-11 | 传输层原生化：原生 HTTP 直连，grape CLI/Python 变可选（401 回退通道） |
 | 0.2.x | 2026-11-09 前 | 13→31 工具扩展 · worker_onboard · B1 接管闭环 |
 
-逐版本完整记录（发布日期、工具面变化、行为修复，覆盖 npm 全部 32 条发布记录——含 `0.0.0-stage` 占位包、`0.5.5-rc` next 通道候选版（`--tag next`，latest 仍指 0.5.4）、`0.6.0` stable 转正版与 `0.6.1-next.0` next 通道候选版，0.2.3 从未发布）：[CHANGELOG.md](CHANGELOG.md)
+逐版本完整记录（发布日期、工具面变化、行为修复，覆盖 npm 全部 33 条发布记录——含 `0.0.0-stage` 占位包、`0.5.5-rc` next 通道候选版（`--tag next`，latest 仍指 0.5.4）、`0.6.0` stable 转正版、`0.6.1-next.0` next 通道候选版与 `0.6.1-next.1` next 通道候选版，0.2.3 从未发布）：[CHANGELOG.md](CHANGELOG.md)
 
 ## 设计原则
 
