@@ -137,20 +137,71 @@ export function materializeRepair(code) {
 // Issue #105：展示面唯一固定掩码；凭据本体/前缀片段一律不再回显。
 export const MASKED_TOKEN = '*******'
 
-const SECRET_KEY_RE = /(?:token|api_key|apikey|password|secret|authorization|cookie)/i
+// 敏感键名收窄（QA 打回 Spec-2）：只认精确敏感键与 *_token / *_password / *_secret 等后缀，
+// 显式豁免 *_expires_at / *_path / *_ttl / tokenMaterialization 等非敏感字段。
+const SECRET_KEY_EXACT = new Set([
+  'token',
+  'api_key',
+  'apikey',
+  'api_secret',
+  'secret',
+  'client_secret',
+  'password',
+  'passwd',
+  'pwd',
+  'authorization',
+  'proxy_authorization',
+  'cookie',
+  'set_cookie',
+  'grape_api_token',
+  'grape_session_token',
+  'grape_api_token_once',
+])
+const SECRET_KEY_SUFFIX_RE = /(?:_token|_password|_passwd|_secret|_api_key|_apikey|_authorization|_cookie)$/
+const NON_SECRET_KEY_RE = /(?:_expires_at|_expires|_expiry|_ttl|_path|_url|_status|_count|_type|_name|_source|_materialization|materialization)$/
+
+function isSecretKey(key) {
+  const n = String(key ?? '').trim().toLowerCase().replace(/-/g, '_')
+  if (!n) return false
+  if (NON_SECRET_KEY_RE.test(n)) return false
+  if (SECRET_KEY_EXACT.has(n)) return true
+  return SECRET_KEY_SUFFIX_RE.test(n)
+}
+
 const BEARER_VALUE_RE = /\bBearer\s+[A-Za-z0-9._~+/=-]+/gi
 const PREFIXED_TOKEN_RE = /(?:grape_|tko_|tk_)[A-Za-z0-9._~+/=-]+/g
 const REDACT_MAX_DEPTH = 64
 
+// `grape_*` 工具名与真实凭据同前缀：工具名是小写字母+下划线形态（无数字/大写/连字符/点），
+// 按形态保留；tools.mjs 加载时再把 TOOL_NAMES 注入精确白名单（覆盖未来带数字的工具名）。
+const TOOL_NAME_SHAPE_RE = /^grape_[a-z]+(?:_[a-z]+)*$/
+const knownNonSecretTerms = new Set()
+export function registerNonSecretTerms(names) {
+  for (const n of names || []) {
+    const v = String(n ?? '').trim()
+    if (v) knownNonSecretTerms.add(v.toLowerCase())
+  }
+}
+
+function isNonSecretPrefixed(match) {
+  const m = String(match ?? '')
+  if (!m.startsWith('grape_')) return false
+  if (knownNonSecretTerms.has(m.toLowerCase())) return true
+  return TOOL_NAME_SHAPE_RE.test(m)
+}
+
 function redactString(value) {
   const s = String(value ?? '')
   if (!s) return s
-  return s.replace(BEARER_VALUE_RE, MASKED_TOKEN).replace(PREFIXED_TOKEN_RE, MASKED_TOKEN)
+  return s
+    .replace(BEARER_VALUE_RE, MASKED_TOKEN)
+    .replace(PREFIXED_TOKEN_RE, (m) => (isNonSecretPrefixed(m) ? m : MASKED_TOKEN))
 }
 
 /**
- * 递归脱敏器（Issue #105）：键名命中 token/api_key/password/secret/authorization/cookie
- * （大小写不敏感）→ *******；字符串命中 grape_/tko_/tk_ 或 Bearer ... → *******。
+ * 递归脱敏器（Issue #105）：精确敏感键名（大小写不敏感、连字符归一为下划线）→ *******；
+ * 非敏感后缀（token_expires_at / takeover_token_path / tokenMaterialization 等）保留；
+ * 字符串命中 tko_/tk_/Bearer ... 或非工具名的 grape_* → *******。
  * WeakSet 只跟踪当前祖先链去环（共享引用可安全复制），深度上限防递归爆栈。
  */
 export function redactSecrets(data) {
@@ -169,7 +220,7 @@ export function redactSecrets(data) {
       if (Array.isArray(value)) return value.map((item) => walk(item, depth + 1))
       const out = {}
       for (const [k, v] of Object.entries(value)) {
-        if (SECRET_KEY_RE.test(k)) {
+        if (isSecretKey(k)) {
           out[k] = v === null || v === undefined || v === '' ? v : MASKED_TOKEN
         } else {
           out[k] = walk(v, depth + 1)
@@ -181,6 +232,17 @@ export function redactSecrets(data) {
     }
   }
   return walk(data, 0)
+}
+
+/** 重抛前脱敏 Error（Issue #105）：message 与 stack 首行同步替换，保留原类型/字段。 */
+export function redactError(err) {
+  if (!(err instanceof Error)) return err
+  const orig = String(err.message ?? '')
+  const safe = redactSecrets(orig)
+  if (safe === orig) return err
+  if (typeof err.stack === 'string') err.stack = err.stack.split(orig).join(safe)
+  err.message = safe
+  return err
 }
 
 export function fallbackJson(data) {

@@ -2445,7 +2445,7 @@ async function authInit() {
   if (process.platform === 'win32') {
     console.log('环境变量通道（Windows：setx 只对新进程生效，需重启宿主会话）：')
     console.log(`  setx GRAPE_BASE_URL "${base}"`)
-    console.log(`  setx GRAPE_API_TOKEN="${MASKED_TOKEN}"`)
+    console.log(`  setx GRAPE_API_TOKEN "${MASKED_TOKEN}"`)
   } else {
     console.log('环境变量通道（POSIX：写入 shell 配置后 source 或重开终端）：')
     console.log(`  export GRAPE_BASE_URL="${base}"`)

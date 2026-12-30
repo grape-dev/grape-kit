@@ -536,7 +536,7 @@ export async function apiUpload(path, formData, opts = {}) {
       ? String(d.message ?? JSON.stringify(d))
       : String(d ?? json?.message ?? text)
     const message = redactSecrets(rawMessage).slice(0, 400)
-    const errors = (d && typeof d === 'object' && Array.isArray(d.errors)) ? d.errors : []
+    const errors = (d && typeof d === 'object' && Array.isArray(d.errors)) ? d.errors.map((e) => redactSecrets(e)) : []
     const err = new GrapeApiError(`grape API ${resp.status}: ${message}`, {
       status: resp.status, code, hint: hintFor(resp.status, { path, detail: message, baseUrl, code }),
     })

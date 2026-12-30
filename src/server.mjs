@@ -11,7 +11,7 @@ import {
   CallToolRequestSchema,
 } from '@modelcontextprotocol/sdk/types.js'
 import { runGrape, GrapeCliError } from './cli.mjs'
-import { fallbackJson, redactSecrets } from './render.mjs'
+import { fallbackJson, redactSecrets, redactError } from './render.mjs'
 import { waitTaskNative, GrapeApiError, api } from './api.mjs'
 import { toolDefs, findTool } from './tools.mjs'
 import * as lifecycleModule from './lifecycle.mjs'
@@ -133,6 +133,8 @@ export function createServer(deps = {}) {
           text = undefined
         }
         if (!text) text = fallbackJson(json)
+        // Issue #105（QA 打回 Spec-3）：常规成功渲染出口也统一脱敏（不误伤工具名/非敏感字段）。
+        text = redactSecrets(text)
         return { content: [{ type: 'text', text }] }
       } catch (err) {
         const c = classifyTelemetryError(err)
@@ -164,7 +166,7 @@ export function createServer(deps = {}) {
       const c = classifyTelemetryError(err)
       meta.outcome = c.outcome
       meta.errClass = c.errClass
-      throw err
+      throw redactError(err)
     } finally {
       try {
         telemetry.trackToolInvoke({

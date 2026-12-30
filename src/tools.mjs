@@ -3319,7 +3319,7 @@ export const TOOLS = [
     render(json) {
       if (!json || typeof json !== 'object') return R.fallbackJson(json)
       if (json.refused && json.code === 'E_CAP_UNSUPPORTED_MULTI_SKILL') return renderCapabilityRefusal(json)
-      if (json.detail) return `接管发起失败：${typeof json.detail === 'string' ? json.detail : JSON.stringify(json.detail)}`
+      if (json.detail) return R.redactSecrets(`接管发起失败：${typeof json.detail === 'string' ? json.detail : JSON.stringify(json.detail)}`)
       const sid = json.takeover_id ?? json.session_id ?? json.id ?? ''
       const b = json.bundle || {}
       const env = b.env || {}
@@ -3692,7 +3692,7 @@ export const TOOLS = [
     render(json) {
       if (!json || typeof json !== 'object') return R.fallbackJson(json)
       if (json.required_auth) return R.renderRequiredAuth(json)
-      if (json.detail) return `交回失败：${typeof json.detail === 'string' ? json.detail : JSON.stringify(json.detail)}`
+      if (json.detail) return R.redactSecrets(`交回失败：${typeof json.detail === 'string' ? json.detail : JSON.stringify(json.detail)}`)
       const lines = []
       const isRequestOnly = json.changed === undefined && !json.event_status && !json.next_agent
         && (json.awaiting_confirmation || json.requested || json.session?.finish_requested_at)
@@ -3810,7 +3810,7 @@ export const TOOLS = [
     render(json) {
       if (!json || typeof json !== 'object') return R.fallbackJson(json)
       if (json.required_auth) return R.renderRequiredAuth(json)
-      if (json.detail) return `让渡失败：${typeof json.detail === 'string' ? json.detail : JSON.stringify(json.detail)}`
+      if (json.detail) return R.redactSecrets(`让渡失败：${typeof json.detail === 'string' ? json.detail : JSON.stringify(json.detail)}`)
       const lines = ['### 接管已让渡回流水线', '']
       // 尾注拆「公共句 + 分支句」：公共句（用户确认 / 终止与吊销不可逆）三支都成立；
       // 分支句只写该分支的实际结果——重派成功才可声称云端将重跑，否则与上文/#2517 告警互相抵消
@@ -4067,7 +4067,7 @@ export const TOOLS = [
     render(json) {
       if (!json || typeof json !== 'object') return R.fallbackJson(json)
       const err = json.detail ?? json.error
-      if (err !== undefined) return `PR 创建失败：${typeof err === 'string' ? err : JSON.stringify(err)}`
+      if (err !== undefined) return R.redactSecrets(`PR 创建失败：${typeof err === 'string' ? err : JSON.stringify(err)}`)
       const num = json.number ?? json.pr_number ?? json.iid ?? json.id ?? ''
       const url = json.html_url || json.web_url || json.url || ''
       const head = typeof json.head === 'string' ? json.head : (json.head?.ref ?? '')
@@ -5017,6 +5017,9 @@ export const TOOLS = [
 ]
 
 export const TOOL_NAMES = new Set(TOOLS.map((t) => t.name))
+
+// Issue #105（QA 打回 Spec-2）：把工具名注入渲染层白名单，脱敏不误伤 grape_* 工具名。
+R.registerNonSecretTerms(TOOL_NAMES)
 
 export function findTool(name) {
   return TOOLS.find((t) => t.name === name) || null

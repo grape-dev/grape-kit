@@ -105,7 +105,7 @@ npx -y @grape-dev/grape-kit doctor     # 展示完整 runtime > env > file 优�
 
 `base_url` 同样遵循固定优先级：`GRAPE_BASE_URL` > 文件里的 `base_url/baseUrl` > 默认 `https://www.grapedev.cn/`。解析值会 trim 并去掉多余尾斜杠与结尾 `/app`（请求 URL 不出现 `//api`）；`auth init` 未传 `--base-url` 时落盘默认 `https://www.grapedev.cn/`，已有配置缺 `base_url` 时运行时按默认解析且不主动改写用户文件。
 
-**展示脱敏（Issue #105）**：所有展示出口（stdout/stderr 日志、工具渲染、兜底 JSON、错误消息）中的 token 只呈现固定 `*******`——`src/render.mjs` 的 `MASKED_TOKEN` / `maskSecret` 是唯一掩码源，递归脱敏器同时处理敏感键名与 `grape_` / `tko_` / `tk_` / `Bearer ...` 字符串（覆盖循环引用与大对象、先脱敏后截断）。`auth init`（TTY 与非 TTY 同口径）输出 `export GRAPE_API_TOKEN="*******"` / `setx GRAPE_API_TOKEN "*******"`，并说明用刚输入的 Key 替换占位符；真实 token 只写入文件通道。`base_url` 保持明文；API 调用与凭据文件仍使用真实 token。
+**展示脱敏（Issue #105）**：所有展示出口（stdout/stderr 日志、工具成功渲染、兜底 JSON、错误消息、`apiUpload` 校验明细）中的 token 只呈现固定 `*******`——`src/render.mjs` 的 `MASKED_TOKEN` / `maskSecret` 是唯一掩码源，递归脱敏器只抹精确敏感键名与 `tko_` / `tk_` / `Bearer ...` 及非工具名的 `grape_*` 字符串，保留 `grape_*` 工具名与 `token_expires_at`、`takeover_token_path`、`tokenMaterialization` 等非敏感字段（覆盖循环引用与大对象、先脱敏后截断）。`auth init`（TTY 与非 TTY 同口径）输出 `export GRAPE_API_TOKEN="*******"` / `setx GRAPE_API_TOKEN "*******"`，并说明用刚输入的 Key 替换占位符；真实 token 只写入文件通道。`base_url` 保持明文；API 调用与凭据文件仍使用真实 token。
 
 每次 `doctor` 还会输出一行 `CHANGELOG 版本节`：比对 kit 自身 `CHANGELOG.md` 最新版本节与 `package.json` 的 `version`——两者一致显示 `[ok]`；CHANGELOG 缺版本节或落后于包版本显示 `[--]` 并提示「发版前需补账」（允许包先行于已发布账目）；`package.json` 落后于 CHANGELOG 显示 `[!!]`——账必须先记，包版本不得落后于账。
 
