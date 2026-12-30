@@ -80,6 +80,8 @@ test('C1 6 个 chat 工具登记：TOOLS/TOOL_NAMES/toolDefs 同源 65，描述�
   assert.match(msgs, /chat_img/)
   assert.match(msgs, /chat_file/)
   assert.match(msgs, /截断/)
+  assert.match(msgs, /3000/)
+  assert.match(msgs, /50/)
   assert.match(msgs, /\/api\/chat\/messages/)
 
   const send = findTool('grape_send_chat_message').description
@@ -107,6 +109,7 @@ test('C1 6 个 chat 工具登记：TOOLS/TOOL_NAMES/toolDefs 同源 65，描述�
   assert.match(recall.split('。')[0], /必须先向用户确认/, 'recall 描述首句决策门')
   assert.match(recall, /终止执行|软删/)
   assert.match(recall, /native-only|原生/)
+  assert.doesNotMatch(recall, /2\.1\.0|快照/, '工具描述不得写版本快照考古结论')
   assert.match(recall, /\/api\/chat\/messages\//)
   assert.ok(findTool('grape_recall_chat_message').nativeOnly, 'recall 必须标记 nativeOnly，禁止 401→CLI 回退')
 })
@@ -239,6 +242,20 @@ test('C4 get_chat_messages：白名单裁剪 conversation + chat_img/chat_file �
   } finally { s.restore() }
 })
 
+test('C4b get_chat_messages 404：结构化 chat_conversation_not_found 并给下一步（不伪造会话）', async () => {
+  const s = stubFetch({ status: 404, body: { detail: 'conversation not found' } })
+  try {
+    await withEnv(USER_ENV, async () => {
+      await assert.rejects(
+        findTool('grape_get_chat_messages').native({ conversation_id: 'gone' }),
+        (e) => e instanceof GrapeApiError && e.status === 404 && e.code === 'chat_conversation_not_found'
+          && /grape_list_chat_conversations|grape_ensure_issue_chat/.test(e.hint || '')
+          && /不自动重建/.test(e.hint || ''),
+      )
+    })
+  } finally { s.restore() }
+})
+
 test('C5 send_chat_message：POST /api/chat/submit；成功回执 + 200 error receipt 渲染 error_code/engine_guide 不抛 schema 错', async () => {
   const s = stubFetch({
     status: 200,
@@ -289,6 +306,34 @@ test('C5 send_chat_message：POST /api/chat/submit；成功回执 + 200 error re
     findTool('grape_send_chat_message').native({ message: '   ', conversation_id: 'c1' }),
     (e) => e instanceof GrapeApiError && e.status === 400,
   )
+})
+
+test('C5b send_chat_message 收窄 error receipt：成功响应含 detail/code:\'ok\' 不得误判为 error 丢失 task_id', async () => {
+  const cases = [
+    { task_id: 't-detail', message_id: 'm-detail', conversation_id: 'c1', status: 'running', detail: 'accepted' },
+    { task_id: 't-code', message_id: 'm-code', conversation_id: 'c1', status: 'running', code: 'ok', detail: 'queued' },
+    { task_id: 't-status-ok', message_id: 'm-status', conversation_id: 'c1', status: 'ok', guide: 'normal' },
+  ]
+  for (const body of cases) {
+    const s = stubFetch({ status: 200, body })
+    try {
+      await withEnv(USER_ENV, async () => {
+        const json = await findTool('grape_send_chat_message').native({ message: 'hi', conversation_id: 'c1' })
+        assert.equal(json.error_receipt, undefined, `${body.task_id} 成功响应不得被判为 error receipt`)
+        assert.equal(json.task_id, body.task_id, `${body.task_id} task_id 不得丢失`)
+        assert.equal(json.message_id, body.message_id)
+        assert.equal(json.conversation_id, 'c1')
+      })
+    } finally { s.restore() }
+  }
+
+  const sFalse = stubFetch({ status: 200, body: { ok: false, message: '引擎未绑定' } })
+  try {
+    await withEnv(USER_ENV, async () => {
+      const json = await findTool('grape_send_chat_message').native({ message: 'hi', conversation_id: 'c1' })
+      assert.equal(json.error_receipt, true, 'ok=false 仍应识别为 error receipt')
+    })
+  } finally { sFalse.restore() }
 })
 
 test('C6 wait_chat_reply：终态 done/error/cancelled/not_found、容忍 404、超时 timedOut 不宣称完成', async () => {

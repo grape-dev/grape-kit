@@ -297,3 +297,17 @@ test('INSTRUCTIONS 路由：事件重试（vs resume）与设备凭据 scope 入
   assert.match(INSTRUCTIONS, /grape_list_runtime_credentials/, '应点名设备凭据列表入口')
   assert.match(INSTRUCTIONS, /grape_switch_credential_scope/, '应点名设备凭据 scope 切换工具')
 })
+
+/* ── Issue #103（QA 第 1 轮打回项）：INSTRUCTIONS「Grape 会话」段与跨载体确认门一致 ── */
+
+test('INSTRUCTIONS Grape 会话段：用户级凭据边界与 ensure/send/recall 确认门', () => {
+  assert.match(INSTRUCTIONS, /Grape 会话/, 'INSTRUCTIONS 应有 Grape 会话段')
+  assert.match(INSTRUCTIONS, /用户级\s*grape_|tk_\/tko_/, '应说明用户级凭据边界')
+  assert.match(INSTRUCTIONS, /最近 20 条/, '应披露会话列表 20 条上限')
+  const confirmLine = INSTRUCTIONS.split('\n').find((l) => /grape_ensure_issue_chat/.test(l) && /grape_recall_chat_message/.test(l)) || ''
+  assert.ok(confirmLine, 'INSTRUCTIONS 应以同一句覆盖 ensure/send/recall 确认门')
+  for (const name of ['grape_ensure_issue_chat', 'grape_send_chat_message', 'grape_recall_chat_message']) {
+    assert.ok(confirmLine.includes(name), `确认门句应覆盖 ${name}`)
+  }
+  assert.match(confirmLine, /必须先向用户确认/, '确认门须首句标明必须先向用户确认')
+})

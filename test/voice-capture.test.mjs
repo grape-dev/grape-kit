@@ -428,7 +428,7 @@ test('MCP 端到端：tools/list 可见、预览零提交、确认后提交、�
   }
 })
 
-test('README 双语与 CHANGELOG 0.6.1-next.1：59 工具、声音方案披露', () => {
+test(`README 双语（当前 ${TOOL_NAMES.size} 工具）与 CHANGELOG 0.6.1-next.1（58→59）声音方案披露`, () => {
   for (const name of ['README.md', 'README.zh.md']) {
     const md = read(name)
     assert.ok(md.includes(`${TOOL_NAMES.size} tools`) || md.includes(`${TOOL_NAMES.size} 工具`), `${name} 工具数应同步为当前注册数 ${TOOL_NAMES.size}`)

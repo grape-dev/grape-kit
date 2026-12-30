@@ -676,6 +676,9 @@ test('Issue #103 README 双语 / 引导面 / CHANGELOG 同步 Grape 会话 6 工
     assert.ok(md.includes(`${n} tools`) || md.includes(`${n} 工具`), `${name} 能力总览应为 ${n} 工具`)
     for (const tool of chatTools) assert.ok(md.includes(tool), `${name} 应点名 ${tool}`)
     assert.match(md, /Grape 会话|Grape chat|会话工具/, `${name} 应说明 Grape 会话能力`)
+    const chatLine = md.split('\n').find((l) => l.includes('grape_get_chat_messages')) || ''
+    assert.match(chatLine, /3000/, `${name} Grape 会话条目应写明长正文 3000 字截断上限`)
+    assert.match(chatLine, /\b50\b/, `${name} Grape 会话条目应写明默认约 50 条`)
   }
   for (const f of [
     'skills/grape-remote/SKILL.md',
@@ -685,6 +688,7 @@ test('Issue #103 README 双语 / 引导面 / CHANGELOG 同步 Grape 会话 6 工
     assert.match(md, /Grape 会话/, `${f} 应新增 Grape 会话无 GUI 交互流`)
     for (const tool of chatTools) assert.ok(md.includes(tool), `${f} 应点名 ${tool}`)
     assert.match(md, /20/, `${f} 应披露会话列表最近 20 条`)
+    assert.match(md, /grape_ensure_issue_chat[^\n]*确认/, `${f} 交互流第 2 步应标 ensure 确认门`)
   }
   const map = read('integrations/atomcode/plugins/grape-kit/skills/grape-remote/references/tool-map.md')
   assert.match(map, new RegExp(`${TOOL_NAMES.size} 工具`), `tool-map 工具面应为 ${TOOL_NAMES.size}`)
@@ -702,4 +706,6 @@ test('Issue #103 README 双语 / 引导面 / CHANGELOG 同步 Grape 会话 6 工
   assert.match(body, /grape_list_chat_conversations/)
   assert.match(body, /59\s*→\s*65|59→65|65 工具/)
   assert.match(body, /error receipt|error_code/)
+  assert.match(body, /3000/, 'CHANGELOG #103 应同步长正文 3000 字截断上限')
+  assert.match(body, /\b50\b/, 'CHANGELOG #103 应同步默认约 50 条')
 })
