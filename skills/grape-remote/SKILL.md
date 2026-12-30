@@ -177,8 +177,8 @@ grape issues confirm done --issue_id <issue_id> \
 推荐无 GUI 交互流：
 
 1. `grape_list_chat_conversations(owner, repo)`（或 `repo_key`）→ 看最近 20 条会话（平台无分页；不输出 `user_gitcode_token`）。
-2. `grape_ensure_issue_chat(owner, repo, number)` → 拿 `conversation_id` 与深链；若 `deleted=true`，明确告诉用户「会话已删，平台不自动重建」并给 WebUI 深链/`grape chat` CLI，不伪造 id、不继续发送。
-3. `grape_get_chat_messages(conversation_id[, before])` → 读历史；翻更早用返回的首条有效 id 作 `before`；`[chat_img:...]`/`[chat_file:...]` 已补绝对链接；长正文截断会告警（完整内容到 WebUI）。
+2. `grape_ensure_issue_chat(owner, repo, number)` → **先向用户确认**后调用（幂等写会留下/返回会话记录），拿 `conversation_id` 与深链；若 `deleted=true`，明确告诉用户「会话已删，平台不自动重建」并给 WebUI 深链/`grape chat` CLI，不伪造 id、不继续发送。
+3. `grape_get_chat_messages(conversation_id[, before])` → 读历史（默认约 50 条）；翻更早用返回的首条有效 id 作 `before`；`[chat_img:...]`/`[chat_file:...]` 已补绝对链接；长正文超过 3000 字截断会告警（完整内容到 WebUI）。
 4. `grape_send_chat_message(message, conversation_id|repo_key)` → **先复述消息内容并取得用户明确确认**（Chat Agent 会实际执行/消耗引擎）；返回 `task_id`；若 HTTP 200 `error_code`+`engine_guide`，按引擎绑定/修复指引告诉用户，不当成功。
 5. `grape_wait_chat_reply(task_id, timeout≤300s, interval 1.5–2s)` → 区分 done/error/cancelled/not_found；超时只报 `timedOut` 续查，不宣称完成。
 6. 终态后用 `grape_get_chat_messages` 读实际回复；`grape_recall_chat_message(message_id)` **须先向用户确认**（软删同轮回复并终止执行，仅本人 user 消息；native-only 不降级 CLI）。

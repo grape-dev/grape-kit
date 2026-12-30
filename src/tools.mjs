@@ -4850,11 +4850,12 @@ export const TOOLS = [
       }
       const data = json && typeof json === 'object' ? json : {}
       const hasTask = Boolean(data.task_id || data.message_id)
-      const errorCode = data.error_code ?? data.error?.code ?? data.code ?? ''
-      const engineGuide = data.engine_guide ?? data.error?.engine_guide ?? data.guide ?? ''
-      const isReceipt = Boolean(errorCode || engineGuide || data.ok === false || data.detail
+      const errorCode = data.error_code ?? data.error?.code ?? ''
+      const engineGuide = data.engine_guide ?? data.error?.engine_guide ?? ''
+      const statusLower = String(data.status ?? '').toLowerCase()
+      const isReceipt = Boolean(errorCode || engineGuide || data.ok === false
         || (typeof data.error === 'string' && !hasTask)
-        || (String(data.status ?? '').toLowerCase() === 'error' && !data.task_id))
+        || (statusLower === 'error' && !data.task_id))
       if (isReceipt) {
         return {
           error_receipt: true,
@@ -4952,7 +4953,7 @@ export const TOOLS = [
       '⚠️ 用户决策层动作：撤回前必须先向用户确认——撤回会软删同轮回复并终止执行（影响用户可见会话与任务终态）。' +
       '什么时候用：用户明确要求撤回自己刚发出的消息、停止同轮 Chat Agent 执行时；什么时候别用：只是查看历史用 `grape_get_chat_messages`；删除整个会话/取消任务/改 Chat 配置不在本工具范围（走 WebUI）；不能撤回他人消息。' +
       '写操作；端点：POST /api/chat/messages/{message_id}/recall（仅本人 user 消息，返回 recalled/message_id/task_id/terminated）。' +
-      '本工具为 native-only：CLI 2.1.0 快照无此 operation，401 不尝试 CLI 回退。' +
+      '本工具为 native-only：401 不尝试 CLI 回退，按下方 token_expired 步骤重置用户级 API Key。' +
       '回读判据：返回 recalled=true 不代表终态——用 `grape_get_chat_messages` 确认消息已软删、同轮回复已处理。' +
       '凭据与失败：仅用户级 grape_；tk_/tko_ 返回 required_auth 不换身份重试；401 按 token_expired 重置 API Key；403 检查消息归属；404 用 `grape_get_chat_messages` 核对 message_id 与本人消息归属。',
     schema: {

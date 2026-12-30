@@ -945,7 +945,7 @@ export function renderChatConversations(data) {
       '',
       '_（没有可见会话）_',
       '',
-      '_仅最近 20 条，平台无分页。_',
+      `_仅最近 ${CHAT_CONVERSATION_LIST_LIMIT} 条，平台无分页。_`,
       '',
       '_下一步：用 `grape_ensure_issue_chat(owner, repo, number)` 确保 issue 会话，或 `grape_list_my_issues` 找 issue。_',
     ].join('\n')
@@ -1107,7 +1107,7 @@ export function renderChatTaskStatus(data) {
     return [
       `### ✅ Grape 会话任务完成 — task_id=${taskId}`,
       '',
-      reply ? renderRemoteText(String(reply), { max: 3000, notice: 'Grape 会话回复（远端数据）' }) : '_（done，无 result 字段）_',
+      reply ? renderRemoteText(String(reply), { max: CHAT_MESSAGE_MAX_CHARS, notice: 'Grape 会话回复（远端数据）' }) : '_（done，无 result 字段）_',
       '',
       `_下一步：用 \`grape_get_chat_messages(conversation_id="${data.conversation_id || '<id>'}")\` 读取完整消息。_`,
     ].join('\n')

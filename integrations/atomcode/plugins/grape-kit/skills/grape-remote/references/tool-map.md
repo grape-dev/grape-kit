@@ -10,7 +10,7 @@
 |---|---|
 | grape_list_chat_conversations | 列最近 20 条会话（只读，无分页，不输出 user_gitcode_token） |
 | grape_ensure_issue_chat | 幂等 ensure issue 会话（⚠️ 需用户确认；deleted=true 明示不自动重建并给深链/WebUI/CLI） |
-| grape_get_chat_messages | 读历史消息（只读；before 翻页、conversation 白名单、marker 绝对链接、长正文截断告警） |
+| grape_get_chat_messages | 读历史消息（只读；before 翻页、默认约 50 条、conversation 白名单、marker 绝对链接、长正文超 3000 字截断告警） |
 | grape_send_chat_message | 发送消息（⚠️ 需用户确认；error receipt 渲染 error_code/engine_guide） |
 | grape_wait_chat_reply | 轮询 task 状态（只读；timeout≤300s、interval 1.5–2s；done/error/cancelled/not_found、timedOut） |
 | grape_recall_chat_message | 撤回本人消息（⚠️ 需用户确认；软删同轮回复并终止执行；native-only） |
