@@ -82,7 +82,7 @@ test('#106 纯文本文件通道被 resolveCredentials / getBaseUrl 命中（优
     const cred = resolveCredentials({ GRAPE_AUTH_FILE: plain })
     assert.equal(cred.token, 'grape_plainKey_123')
     assert.equal(cred.sourceKind, 'file')
-    assert.equal(cred.baseUrl, 'https://www.grapedev.cn', '纯文本无 base_url 时回落默认实例')
+    assert.equal(cred.baseUrl, 'https://www.grapedev.cn/', '纯文本无 base_url 时回落默认实例（#104 起默认值带尾斜杠）')
 
     const json = writePlain(dir, 'auth.json', JSON.stringify({ token: 'grape_jsonKey_123', base_url: 'https://file.example' }))
     assert.equal(getBaseUrl({ GRAPE_AUTH_FILE: json }), 'https://file.example')
