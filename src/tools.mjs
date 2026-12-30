@@ -2030,7 +2030,7 @@ export const TOOLS = [
   {
     name: 'grape_get_issue_detail',
     description: '什么时候用：开始实现/评审前读取 issue 详情与验收要求正文，建立需求基线；什么时候别用：只查状态/进度用 grape_list_issues 或 grape_get_pipeline_info。'
-      + '端点：GET /api/issues/{owner}/{repo}/{number}，只读。'
+      + '端点：GET /api/issues/{owner}/{repo}/{number}，只读；超限时在本地临时目录落盘全文（供读取工具打开）。'
       + '输出上限与全文出口：正文最多直出 20000 字（标题单行化、正文按远端数据围栏渲染并带来源标注）；超限时在围栏外显式告警（原文与显示字数）并把完整原文逐字节落盘到 0700 临时目录，给出文件路径与字节数，可读该文件取全文，勿把截断内容当全文。'
       + '失败下一步：401/403 按提示核对凭据，404 核对 owner/repo/number 后重试。',
     schema: { type: 'object', properties: OWNER_REPO_NUM, required: ['owner', 'repo', 'number'] },
@@ -2053,12 +2053,12 @@ export const TOOLS = [
     name: 'grape_get_issue_events',
     description: '什么时候用：查看 issue 事件时间线（QA 打回 / 评论 / 节点交接），排障或核对端云事件回环；什么时候别用：只看节点聚合状态用 grape_get_pipeline_info，单事件详情用 grape_get_task_status。'
       + '端点：GET /api/issues/{owner}/{repo}/{number}/events，只读。'
-      + '输出上限与全量出口：仅显示最近 20 条事件；服务端 total 超过 20 时在列表外显式标注「仅显示最近 20 条（共 N 条，省略 N-20 条早先事件）」，并给出全量出口 `grape issues events --owner <owner> --repo <repo> --number <number> --json-out` 或平台 WebUI（total 缺失回落事件数）；total≤20 不打省略提示。'
+      + '输出上限与全量出口：仅显示最近至多 20 条事件；服务端 total 超过显示条数时（响应少于 20 条按实际条数）在列表外显式标注「仅显示最近 N 条（共 total 条，省略 total-N 条早先事件）」，并给出全量出口 `grape issues events --owner <owner> --repo <repo> --number <number> --json-out` 或平台 WebUI（total 缺失/null/空串回落事件数）；total≤显示条数不打省略提示。'
       + '失败下一步：401/403 按提示核对凭据，404 核对 owner/repo/number 后重试。',
     schema: { type: 'object', properties: OWNER_REPO_NUM, required: ['owner', 'repo', 'number'] },
     buildArgs(a) { return ['issues', 'events', '--owner', a.owner, '--repo', a.repo, '--number', String(a.number)] },
     async native(a) { return api.issueEvents(a.owner, a.repo, a.number) },
-    render: R.renderEventTimeline,
+    render: (data, a) => R.renderEventTimeline(data, a),
   },
   /* ── 事件级重试（失败节点重跑）──────────────────────────────────────────────
    * 端点 POST /api/events/{seq}/redispatch（x-token-scope=user_only）。
