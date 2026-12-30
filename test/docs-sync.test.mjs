@@ -661,3 +661,45 @@ test('Issue #101 README 双语遥测传输契约：统一 app/版本/条件契�
     assert.match(telem, /app\.channel[^\n]*mcp|mcp[^\n]*app\.channel|app: \{[^}]*channel: 'mcp'/, `${name} 应写明信封 app.channel='mcp'`)
   }
 })
+
+
+/* ── Issue #103：Grape 会话工具组（6 工具，59→65）文档/引导面同步 ── */
+
+test('Issue #103 README 双语 / 引导面 / CHANGELOG 同步 Grape 会话 6 工具与确认门', () => {
+  const chatTools = [
+    'grape_list_chat_conversations', 'grape_ensure_issue_chat', 'grape_get_chat_messages',
+    'grape_send_chat_message', 'grape_wait_chat_reply', 'grape_recall_chat_message',
+  ]
+  for (const name of ['README.md', 'README.zh.md']) {
+    const md = read(name)
+    const n = String(TOOL_NAMES.size)
+    assert.ok(md.includes(`${n} tools`) || md.includes(`${n} 工具`), `${name} 能力总览应为 ${n} 工具`)
+    for (const tool of chatTools) assert.ok(md.includes(tool), `${name} 应点名 ${tool}`)
+    assert.match(md, /Grape 会话|Grape chat|会话工具/, `${name} 应说明 Grape 会话能力`)
+  }
+  for (const f of [
+    'skills/grape-remote/SKILL.md',
+    'integrations/atomcode/plugins/grape-kit/skills/grape-remote/SKILL.md',
+  ]) {
+    const md = read(f)
+    assert.match(md, /Grape 会话/, `${f} 应新增 Grape 会话无 GUI 交互流`)
+    for (const tool of chatTools) assert.ok(md.includes(tool), `${f} 应点名 ${tool}`)
+    assert.match(md, /20/, `${f} 应披露会话列表最近 20 条`)
+  }
+  const map = read('integrations/atomcode/plugins/grape-kit/skills/grape-remote/references/tool-map.md')
+  assert.match(map, new RegExp(`${TOOL_NAMES.size} 工具`), `tool-map 工具面应为 ${TOOL_NAMES.size}`)
+  for (const tool of chatTools) assert.ok(map.includes(tool), `tool-map 应列 ${tool}`)
+  assert.match(map, /grape_send_chat_message[^\n]*需用户确认/, 'tool-map 的发送行必须标注需用户确认')
+  assert.match(map, /grape_recall_chat_message[^\n]*需用户确认/, 'tool-map 的撤回行必须标注需用户确认')
+
+  const changelog = read('CHANGELOG.md')
+  const at = changelog.search(/^## Unreleased$/m)
+  assert.ok(at >= 0)
+  const next = changelog.slice(at + 1).search(/^## /m)
+  const body = next === -1 ? changelog.slice(at) : changelog.slice(at, at + 1 + next)
+  assert.match(body, /### Added/)
+  assert.match(body, /#103/)
+  assert.match(body, /grape_list_chat_conversations/)
+  assert.match(body, /59\s*→\s*65|59→65|65 工具/)
+  assert.match(body, /error receipt|error_code/)
+})
