@@ -16,6 +16,7 @@ import assert from 'node:assert/strict'
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 import {
   getBaseUrl, readAuthChannel, resolveCredentials, resolveSessionCredentials, resolveUserCredentials,
@@ -24,7 +25,7 @@ import { parseAuthFileText, runTakeoverDoctor } from '../src/takeover-doctor.mjs
 import { runGrape } from '../src/cli.mjs'
 import { resolveCreds, resolveUserToken } from '../skills/grape-remote/scripts/takeover/_lib.mjs'
 
-const ROOT = new URL('..', import.meta.url).pathname
+const ROOT = fileURLToPath(new URL('..', import.meta.url))
 const tmp = () => mkdtempSync(join(tmpdir(), 'grape-auth-dual-'))
 
 const writePlain = (dir, name, text) => {
