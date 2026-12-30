@@ -622,6 +622,7 @@ test('决策层工具描述强制「需用户确认」', () => {
     'grape_cancel_issue', 'grape_resume_issue', 'grape_start_issue', 'grape_host_repo', 'grape_apply_scene', 'grape_create_project',
     'grape_kit_upgrade', 'grape_kit_install', 'grape_kit_uninstall',
     'grape_takeover_abort',
+    'grape_ensure_issue_chat', 'grape_send_chat_message', 'grape_recall_chat_message',
   ]) {
     const t = findTool(name)
     assert.ok(t, `${name} 存在`)

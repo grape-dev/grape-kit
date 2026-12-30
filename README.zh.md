@@ -25,11 +25,11 @@
 
 ```
 agent 宿主（MCP stdio：opencode / CodeArts / WorkBuddy / dsh…；其他 MCP 能力宿主可手动接线）
-  → grape-kit（59 工具 · 原生 HTTP 直连 · Markdown 渲染 · initialize instructions 自举）
+  → grape-kit（65 工具 · 原生 HTTP 直连 · Markdown 渲染 · initialize instructions 自举）
     → grape 服务端（流水线 / events / takeover 会话 API；CLI 仅 401 回退用）
 ```
 
-## 能力总览（59 工具）
+## 能力总览（65 工具）
 
 - **流水线遥控**：触发（唯一 A2A 入口）· 等待任务 · 任务状态 · 取消/恢复（带决策门）
 - **需求与事件**：列表/详情/事件流/我的需求 · 建单 · 结构化交回模板
@@ -42,6 +42,7 @@ agent 宿主（MCP stdio：opencode / CodeArts / WorkBuddy / dsh…；其他 MCP
   - **本地接管 workspace 覆盖**（Issue #37）：`grape_takeover_start` 支持可选 `workspace`（本机绝对路径）。解析优先级 `workspace` > `bundle.workspace.cwd_hint` > `process.cwd()`；技能物化目录、脚本 `{{CWD}}`、`GRAPE_AUTH_FILE` 均按本地路径解析，返回体带 `workspace_effective`；与云端 `cwd_hint` 不一致时渲染显式说明「云端路径在本机不存在」，不静默替换。`GRAPE_AUTH_FILE` 仅在含 `{{CWD}}` 或位于 `cwd_hint` 根内时才改写（平台默认 `<hint>/.grape-takeover-token` 属于后者）；自定义绝对路径与相对路径一律不改写，只提示核对/自行 source。`grape_git_credential` 复用同一会话根解析：`cwd_hint` 在本机存在时即越界边界（界外路径拒绝），本机不存在时显式 workspace 即会话根，并在返回体 `session_boundary` / `session_root_note` 明确披露「无云端越界边界」。
 - **接管前自检**（Issue #84）：`grape_takeover_doctor`（MCP，只读零网络）与安装器 `doctor --takeover` 共用同一检查模块——git 是否在 MCP 进程 PATH、`credential.helper`/GCM、token 文件路径与 `{token, base_url}` 解析（只取 `token` 字段，禁止把整段 JSON 当 Bearer；`GRAPE_AUTH_FILE` 指向工作区之外只降级 `warn` 并照常解析）、会话凭据（`tko_`）四态——命中 / 已落盘未指向 `warn` / 文件解析失败 `fail` / 未开始接管 `unknown`（判据走运行时 `resolveSessionCredentials`，非接管场景不判 FAIL）、运行环境（node >= 20 / 工作区可写 / 工作区不存在 `unknown` / Windows Git Bash-MSYS / GUI-CLI 形态）、token 权限 0600（win32 降级为 `icacls` 说明，不误报 FAIL）。每项给出 `ok` / `warn` / `fail` / `unknown` 与可复制修复命令；预检失败只告警、不阻断接管。`grape_takeover_start` 回执并入**凭据/脚本物化之后重算**的预检摘要（不再同时出现「凭据已落盘」与「凭据缺失」），物化失败带稳定原因码（`git_missing`、`git_check_ignore_failed`、`path_not_writable`、`scripts_body_missing`、`scripts_cwd_unrendered`、`scripts_too_large` 等）并逐码翻译为可执行修复步骤；`required_auth` 固定输出「现象 → 原因 → 修复步骤」，区分会话凭据缺失与用户级身份不满足。随包接管脚本同口径：`resolveCreds()` 经 `GRAPE_AUTH_FILE`（缺省 `<GRAPE_HOME>/config.json`，只接受 tko_/tk_）取 `token` 字段，`resolveUserToken()` 单独解析 `finish` 的用户级凭据。
 - **只读审查**（Issue #53）：`grape_list_pulls` / `grape_get_pull` / `grape_get_pull_files`（PR 列表 / 详情 / diff 文件清单，scope=session tk_/tko_）· `grape_get_issue_review_result`（QA 审核结论：verdict/reason/evidence + 最近审核事件 + review_point）。全部只 GET，不新建 PR、不评审、不合并；身份不符渲染 `required_auth`。
+- **Grape 会话**（Issue #103）：新增 6 个 `/api/chat/*` 工具——`grape_list_chat_conversations`（只读，仅最近 20 条无分页，不输出 `user_gitcode_token`）· `grape_ensure_issue_chat`（幂等 ensure-issue，返回 `conversation_id`、`deleted` 与平台深链；`deleted=true` 明示会话已删、平台不自动重建且不伪造 id）· `grape_get_chat_messages`（只读历史，`before` 翻页、默认约 50 条、conversation 白名单裁剪、`[chat_img:...]`/`[chat_file:...]` 补绝对链接、长正文超过 3000 字截断并显式告警）· `grape_send_chat_message`（写，发送前必须先向用户确认；HTTP 200 `error_code`/`engine_guide` error receipt 结构化渲染）· `grape_wait_chat_reply`（只读轮询，timeout 默认 120s ≤300s、interval 1.5–2s，区分 done/error/cancelled/not_found，容忍刚入队 404，`timedOut` 不宣称完成）· `grape_recall_chat_message`（写，撤回前必须先向用户确认；native-only，禁止 401→CLI 回退）。6 工具全部仅走用户级 `grape_` 凭据：`tk_`/`tko_` 返回结构化 `required_auth` 且不换身份重试，401 给 `token_expired` 恢复步骤，403 属通道边界；附件（`image_data`/`file_data`/`video_data`）首期不暴露，走 WebUI/CLI。
 - **场景与仓库**：场景列表（市场 / 仓库副本）· 应用场景（建仓库副本，可选设默认；撞名预检返回复用/改名建议而非裸 409）· 设仓库默认场景（决定新建需求走哪条流水线）· 托管仓库 · 同步仓库（`repo=` 过滤 + `page`/`page_size` 分页，超页显式截断标记）· 纳管/成员仓库（缺失字段标注「（接口未返回）」，角色归一为 Member/Maintainer/Admin）· 项目模板 · 项目信息
 - **搜索、知识与技能**：全局搜索（all/event/repo/agent）· 技能 ×6（列表/搜索/详情 + **上传/升级/跨 scope 复制**：本地预检、自动打 ZIP 带顶层目录、服务端 errors 全量透出）· 知识 ×2 · 仪表盘
   - `grape_get_skill_detail` 返回 **SKILL.md 全文**（去掉旧的 3000 字截断）；超过 **64KB（UTF-8 字节）** 时把正文**逐字节**写入临时文件，只返回 2000 字预览并显式标注「已截断，全文在 <path>」（含字节数）。
@@ -188,7 +189,7 @@ npx -y @grape-dev/grape-kit install --target dsh          # 升级后重新装�
 npx -y @grape-dev/grape-kit uninstall --target dsh        # 只删托管块 + skill 副本
 ```
 
-> dsh 走 **MCP 最小路径**（59 工具）*零改动复用）；完整形态的原生 Cordis 插件由 [grape-dsh](https://gitcode.com/grape-dev/grape-dsh) 承载，二者并存。
+> dsh 走 **MCP 最小路径**（65 工具）*零改动复用）；完整形态的原生 Cordis 插件由 [grape-dsh](https://gitcode.com/grape-dev/grape-dsh) 承载，二者并存。
 
 ### Codex CLI
 
@@ -248,7 +249,7 @@ npx -y @grape-dev/grape-kit uninstall --target trae
 openclaw plugins install clawhub:grape-kit@latest
 ```
 
-`clawhub:` 为来源前缀（与 devkit 上架同款）。装后用插件 MCP 工具列表验证（59 工具）*。市场页：https://clawhub.ai/grape-dev/plugins/grape-kit
+`clawhub:` 为来源前缀（与 devkit 上架同款）。装后用插件 MCP 工具列表验证（65 工具）*。市场页：https://clawhub.ai/grape-dev/plugins/grape-kit
 
 也可不经市场，直接用文件注册（与其它宿主同一套四件套）：
 

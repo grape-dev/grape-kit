@@ -902,6 +902,38 @@ export const api = {
     apiRequest('POST', `/api/takeover/sessions/${sessionId}/finish`, { body: payload || {}, auth: AUTH_USER, env: opts.env }),
   takeoverAbort: (sessionId, redispatch = true, reason = '', opts = {}) =>
     apiRequest('POST', `/api/takeover/sessions/${sessionId}/abort`, { body: { redispatch, ...(reason ? { reason } : {}) }, auth: AUTH_USER, env: opts.env }),
+
+  // Grape 会话（Issue #103）：6 端点全部显式用户级凭据（tk_/tko_ 返回 required_auth，不换身份重试）
+  listChatConversations: (opts = {}) =>
+    apiRequest('GET', '/api/chat/conversations', {
+      query: { ...(opts.repoKey ? { repo_key: opts.repoKey } : {}) },
+      auth: AUTH_USER,
+      env: opts.env,
+    }),
+  ensureIssueChat: (owner, repo, number, opts = {}) =>
+    apiRequest('POST', '/api/chat/conversations/ensure-issue', {
+      body: { repo_key: `gitcode:${owner}/${repo}`, issue_number: Number(number) },
+      auth: AUTH_USER,
+      env: opts.env,
+    }),
+  getChatMessages: (conversationId, before = '', opts = {}) =>
+    apiRequest('GET', `/api/chat/messages/${encodeURIComponent(String(conversationId ?? '').trim())}`, {
+      query: { ...(before ? { before: String(before) } : {}) },
+      auth: AUTH_USER,
+      env: opts.env,
+    }),
+  submitChatMessage: (payload, opts = {}) =>
+    apiRequest('POST', '/api/chat/submit', { body: payload, auth: AUTH_USER, env: opts.env }),
+  chatTaskStatus: (taskId, opts = {}) =>
+    apiRequest('GET', `/api/chat/task/${encodeURIComponent(String(taskId ?? '').trim())}/status`, {
+      auth: AUTH_USER,
+      env: opts.env,
+    }),
+  recallChatMessage: (messageId, opts = {}) =>
+    apiRequest('POST', `/api/chat/messages/${encodeURIComponent(String(messageId ?? '').trim())}/recall`, {
+      auth: AUTH_USER,
+      env: opts.env,
+    }),
 }
 
 /** 终态集合（与 cli.mjs 一致） */

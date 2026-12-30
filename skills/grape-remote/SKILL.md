@@ -169,6 +169,21 @@ grape issues confirm done --issue_id <issue_id> \
 - **409 agent_mismatch 裁决**：只能接管当前活跃节点，先 `grape_get_pipeline_info` 确认再 start，未活跃按 60-120s 轮询。
 - **vod 单节点 completed 合法性**：vod 判定为「测试验证类、无功能需求」时不转 spec、不发起 A2A，issue 维持 open 待手动关闭。此时节点链 `completed(1/1)` + issue 仍 open 属**正常终态**，不是停滞、无需重跑。
 
+
+## Grape 会话（无 GUI 交互流，Issue #103）
+
+6 个 `/api/chat/*` 工具走用户级 `grape_` 凭据（`tk_`/`tko_` 返回 `required_auth`，不换身份重试；401 重置 API Key 后重启宿主；403 属通道边界）。
+
+推荐无 GUI 交互流：
+
+1. `grape_list_chat_conversations(owner, repo)`（或 `repo_key`）→ 看最近 20 条会话（平台无分页；不输出 `user_gitcode_token`）。
+2. `grape_ensure_issue_chat(owner, repo, number)` → **先向用户确认**后调用（幂等写会留下/返回会话记录），拿 `conversation_id` 与深链；若 `deleted=true`，明确告诉用户「会话已删，平台不自动重建」并给 WebUI 深链/`grape chat` CLI，不伪造 id、不继续发送。
+3. `grape_get_chat_messages(conversation_id[, before])` → 读历史（默认约 50 条）；翻更早用返回的首条有效 id 作 `before`；`[chat_img:...]`/`[chat_file:...]` 已补绝对链接；长正文超过 3000 字截断会告警（完整内容到 WebUI）。
+4. `grape_send_chat_message(message, conversation_id|repo_key)` → **先复述消息内容并取得用户明确确认**（Chat Agent 会实际执行/消耗引擎）；返回 `task_id`；若 HTTP 200 `error_code`+`engine_guide`，按引擎绑定/修复指引告诉用户，不当成功。
+5. `grape_wait_chat_reply(task_id, timeout≤300s, interval 1.5–2s)` → 区分 done/error/cancelled/not_found；超时只报 `timedOut` 续查，不宣称完成。
+6. 终态后用 `grape_get_chat_messages` 读实际回复；`grape_recall_chat_message(message_id)` **须先向用户确认**（软删同轮回复并终止执行，仅本人 user 消息；native-only 不降级 CLI）。
+7. 附件（`image_data`/`file_data`/`video_data`）、删除会话、取消任务、改 Chat 配置不在工具面，引导用户到 WebUI/CLI。
+
 ## 输出约定
 
 - 工具返回已是 Markdown；向用户汇报时保留表格/节点链，不要转述成纯文字。

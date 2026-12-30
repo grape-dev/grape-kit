@@ -562,3 +562,40 @@ test('Issue #101 apiUpload：multipart 统一 app/版本/契约头，省略与�
     rmSync(home, { recursive: true, force: true })
   }
 })
+
+/* ── Issue #103（验收 2/4）：chat 六端点显式 AUTH_USER，会话级凭据返回 required_auth 且不发请求 ── */
+
+test('Issue #103 chat API 六端点显式 AUTH_USER：tk_/tko_ 拒绝为 required_auth，不换身份重试', async () => {
+  const env = {
+    GRAPE_AUTH_FILE: '/nonexistent/gk-test-auth-chat.json',
+    GRAPE_API_TOKEN: undefined,
+    GRAPE_SESSION_TOKEN: 'tk_chat_only',
+    GRAPE_BASE_URL: 'https://chat.example',
+  }
+  const orig = globalThis.fetch
+  let calls = 0
+  globalThis.fetch = async () => {
+    calls += 1
+    return new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } })
+  }
+  try {
+    const invocations = [
+      ['listChatConversations', [{ env }]],
+      ['ensureIssueChat', ['o', 'r', 1, { env }]],
+      ['getChatMessages', ['c1', '', { env }]],
+      ['submitChatMessage', [{ message: 'hi' }, { env }]],
+      ['chatTaskStatus', ['t1', { env }]],
+      ['recallChatMessage', ['m1', { env }]],
+    ]
+    for (const [fn, args] of invocations) {
+      await assert.rejects(
+        api[fn](...args),
+        (e) => e instanceof GrapeApiError && e.code === 'required_auth' && /用户级凭据/.test(e.hint || ''),
+        `${fn} 必须显式 AUTH_USER，tk_ 不得当作用户凭据`,
+      )
+    }
+    assert.equal(calls, 0, 'tk_ 不得发起请求或换身份重试')
+  } finally {
+    globalThis.fetch = orig
+  }
+})
