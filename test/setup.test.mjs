@@ -352,6 +352,27 @@ test('QA#P1 auth init 尊重 GRAPE_AUTH_FILE：写入目标=解析目标，一�
   assert.match(d.stdout, /https:\/\/new\.example/, '生效 base_url 应为新写入值')
 })
 
+test('Issue #106 auth init 写 JSON 时保留既有 base_url（未传 --base-url 不重置）', () => {
+  const h = home()
+  const grapeHome = join(h, 'grapehome')
+  mkdirSync(grapeHome, { recursive: true })
+  writeFileSync(join(grapeHome, 'config.json'), JSON.stringify({ token: 'grape_old_secret', base_url: 'https://keep.example' }))
+  const r = run(['auth', 'init', '--token', 'grape_new_secret'], h, { ...cleanCredEnv, GRAPE_HOME: grapeHome })
+  assert.equal(r.status, 0, r.stderr)
+  const cfg = JSON.parse(readFileSync(join(grapeHome, 'config.json'), 'utf8'))
+  assert.equal(cfg.token, 'grape_new_secret')
+  assert.equal(cfg.base_url, 'https://keep.example', '既有 base_url 必须保留')
+
+  // 纯文本文件通道被 auth init 转成 JSON 后仍带 base_url（有值时保留，无值时默认实例）
+  const plainFile = join(h, 'plain-auth.txt')
+  writeFileSync(plainFile, 'grape_plain_old\n')
+  const r2 = run(['auth', 'init', '--token', 'grape_new_secret'], h, { ...cleanCredEnv, GRAPE_HOME: grapeHome, GRAPE_AUTH_FILE: plainFile })
+  assert.equal(r2.status, 0, r2.stderr)
+  const cfg2 = JSON.parse(readFileSync(plainFile, 'utf8'))
+  assert.equal(cfg2.token, 'grape_new_secret')
+  assert.match(String(cfg2.base_url), /^https?:\/\//)
+})
+
 test('Issue #20 doctor 展示 runtime > env > file 完整优先级链且不回显 token', () => {
   const h = home()
   const grapeHome = join(h, 'grapehome')
@@ -374,9 +395,9 @@ test('QA#P1 doctor 文件通道解析失败：报错固定为「解析失败」�
   const h = home()
   const grapeHome = join(h, 'grapehome')
   mkdirSync(grapeHome, { recursive: true })
-  // 非法 JSON：JSON.parse 的 e.message 会带出原文（实测 `Unexpected token 'k', "tk_9…"`），
-  // 凭据片段由此进入 doctor 输出——违反 Spec「never echo the token」
-  writeFileSync(join(grapeHome, 'config.json'), 'tk_9leaked_fragment_not_json')
+  // 多行非 JSON 坏文件：#106 起单行纯 token 是受支持形态，坏文件改用 JSON 前缀+多行触发解析失败
+  // JSON.parse 的 e.message 会带出原文，凭据片段不得由此进入 doctor 输出
+  writeFileSync(join(grapeHome, 'config.json'), '{"token":"tk_9leaked_fragment_not_json"\nnot-json\n')
   const r = run(['doctor'], h, { ...cleanCredEnv, GRAPE_HOME: grapeHome, GRAPE_KIT_SKIP_UPDATE_CHECK: '1' })
   assert.equal(r.status, 0, '解析失败按未配置处理，doctor 不非零退出', r.stderr)
   const out = `${r.stdout}${r.stderr}`

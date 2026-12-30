@@ -7,7 +7,8 @@
  * 六类检查（`TAKEOVER_CHECK_IDS`）：
  *   git-on-path         MCP/CLI 进程 PATH 里 `git` 是否可用（ENOENT 归为可修复项）
  *   credential-helper   git credential.helper / GCM 探测（Windows GCM 可能无回显挂起）
- *   token-file          token 路径（GRAPE_AUTH_FILE vs 工作区默认）与 JSON `{token, base_url}` 解析
+ *   token-file          token 路径（GRAPE_AUTH_FILE vs 工作区默认）与双形态解析
+ *                       （JSON `{token, base_url}` / 单行纯 token 文本）
  *   session-credential  MCP 会话凭据四态：命中 / 已落盘未指向 warn / 文件解析失败 / 未开始接管 unknown
  *   runtime-env         node 版本、工作区可写性、win32 Git Bash/MSYS、git 工作区排除提示
  *   token-perm          POSIX 0600 校验（win32 以 ACL 说明降级 warn，不误报 FAIL）
@@ -69,11 +70,11 @@ export function resolveTakeoverTokenPath({ env = {}, workspace = '' } = {}) {
 }
 
 /**
- * auth 文件解析（token 读取口径单源，与运行时/脚本同一契约）：
+ * auth 文件解析（token 读取口径单源，与运行时/脚本同一契约，Issue #106 双形态）：
  * - `{token, base_url}` JSON → 只取 `token` 字段（**禁止把整段 JSON 当 Bearer**）；
- * - 纯 token 文本 → **运行时不支持**（api.mjs / _lib.mjs 的文件通道只 JSON.parse），
- *   这里只为给出可执行修复（改写成 JSON），不返回可用 token，预检不得单独宣称「运行时仍读取」；
- * - JSON 缺 token 字段 / JSON 解析失败 / 空文件 → `error` 非空，由调用方判 fail。
+ * - 单行纯 token 文本（dsh / grape-cli 形态，去 BOM、trim）→ `form:'text'`，整行即 token；
+ * - 多行非 JSON / JSON 缺 token 字段 / JSON 解析失败 / 空文件 → `error` 非空，由调用方判 fail，
+ *   错误文案**不回显文件内容**。
  * 返回值**不含**明文以外的任何加工，调用方负责掩码后再渲染。
  */
 export function parseAuthFileText(text) {
@@ -91,16 +92,10 @@ export function parseAuthFileText(text) {
       return { token: '', baseUrl: '', form: 'json', error: 'auth 文件 JSON 解析失败（内容不回显）' }
     }
   }
-  const first = raw.split(/\r?\n/)[0].trim()
-  if (/^[A-Za-z0-9._~+/=-]+$/.test(first)) {
-    return {
-      token: '',
-      baseUrl: '',
-      form: 'text',
-      error: 'auth 文件是纯 token 文本，运行时文件通道只读 {token, base_url} JSON（纯文本读不到 token）',
-    }
+  if (/[\r\n]/.test(raw)) {
+    return { token: '', baseUrl: '', form: 'unknown', error: 'auth 文件是多行文本且非 JSON（内容不回显）' }
   }
-  return { token: '', baseUrl: '', form: 'unknown', error: 'auth 文件既不是 JSON 也不是纯 token 文本' }
+  return { token: raw, baseUrl: '', form: 'text', error: '' }
 }
 
 /** 默认探针目录：工作区不存在时退回本进程 cwd / 临时目录（ghost 工作区不能当 cwd）。 */
@@ -201,28 +196,27 @@ export function runTakeoverDoctor(options = {}) {
   let fileParseError = ''
   if (!existsSync(tokenPath.path)) {
     checks.push(check('token-file', 'warn', `未找到 token 文件（${tokenPath.path}）`,
-      'export GRAPE_AUTH_FILE=<token 文件路径>（JSON {"token":"tko_…","base_url":"https://…"}）；或先 grape_takeover_start 落盘，再复检'))
+      'export GRAPE_AUTH_FILE=<token 文件路径>（JSON {"token":"tko_…","base_url":"https://…"} 或单行纯 token 文本均可）；或先 grape_takeover_start 落盘，再复检'))
   } else {
     try {
       const parsed = parseAuthFileText(readFile(tokenPath.path))
       if (parsed.error) {
         fileParseError = parsed.error
         const where = outsideWorkspace ? `${tokenPath.path}（工作区之外，但 GRAPE_AUTH_FILE 指向它）` : tokenPath.path
-        // 纯 token 文本 / 非法 JSON 都不给可用 token：运行时与随包脚本只读 JSON，预检不得宣称「运行时仍读取」
-        const repair = parsed.form === 'text'
-          ? `把 ${tokenPath.path} 改写成 {"token":"tko_…","base_url":"https://…"}（纯 token 文本运行时读不到 token），或用 grape_takeover_start 重新落盘`
-          : '用 grape_takeover_start 重新落盘 auth 文件，或手写 {"token":"tko_…","base_url":"https://…"}（只取 token 字段，不要填整段 JSON）'
+        // 空文件/多行非 JSON/坏 JSON 都拿不到可用 token：与运行时同口径 fail-closed
+        const repair = '用 grape_takeover_start 重新落盘 auth 文件，或手写 {"token":"tko_…","base_url":"https://…"}（只取 token 字段，不要填整段 JSON）'
         checks.push(check('token-file', 'fail', `${where}：${parsed.error}`, repair))
       } else {
         fileToken = parsed.token
-        const consistency = `；脚本与检查同口径：从 GRAPE_AUTH_FILE 解析 token 字段，不按脚本目录（${join(cwd, '.grape-takeover-scripts')}）相对拼接`
+        const formLabel = parsed.form === 'text' ? '单行纯 token 文本整行即 token' : 'JSON 取 token 字段'
+        const consistency = `；脚本与检查同口径：从 GRAPE_AUTH_FILE 解析 token，不按脚本目录（${join(cwd, '.grape-takeover-scripts')}）相对拼接`
         if (outsideWorkspace) {
           checks.push(check('token-file', 'warn',
-            `JSON 取 token 字段（${tokenPath.path}；工作区之外，但 GRAPE_AUTH_FILE 指向它，运行时仍读取；明文不回显）${consistency}`,
+            `${formLabel}（${tokenPath.path}；工作区之外，但 GRAPE_AUTH_FILE 指向它，运行时仍读取；明文不回显）${consistency}`,
             `可沿用该路径（保留 GRAPE_AUTH_FILE=${tokenPath.path}）；也可 export GRAPE_AUTH_FILE=${join(cwd, TAKEOVER_TOKEN_FILENAME)} 或重新 grape_takeover_start 落盘到工作区`))
         } else {
           checks.push(check('token-file', 'ok',
-            `JSON 取 token 字段（${tokenPath.path}${parsed.baseUrl ? `；base_url=${parsed.baseUrl}` : ''}；明文不回显）${consistency}`))
+            `${formLabel}（${tokenPath.path}${parsed.baseUrl ? `；base_url=${parsed.baseUrl}` : ''}；明文不回显）${consistency}`))
         }
       }
     } catch (e) {

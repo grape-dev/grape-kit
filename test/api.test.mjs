@@ -254,7 +254,8 @@ test('QA#P2 readAuthChannel 单源解析：GRAPE_AUTH_FILE 优先 / BOM 剥除 /
     assert.equal(fallback.authFile, join(home, 'config.json'))
 
     const broken = join(dir, 'broken.json')
-    writeFileSync(broken, 'tk_9oops_not_json')
+    // 多行非 JSON = 坏文件（单行纯 token 自 #106 起是受支持的文本形态，不再当坏文件）
+    writeFileSync(broken, '{"token":"grape_leak_me"\nstill-not-json\n')
     const fail = readAuthChannel({ GRAPE_AUTH_FILE: broken })
     assert.equal(fail.parseError, true, '解析失败应置 parseError 标志')
     assert.equal(fail.cfg, null)

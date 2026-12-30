@@ -2,13 +2,13 @@
  * 接管脚本共用件：零依赖（Node >= 20 原生 fetch）。
  * 地址优先级与 src/api.mjs 的 getBaseUrl() 保持一致（单一事实源）：
  * GRAPE_BASE_URL > ~/.grape/config.json 的 base_url/baseUrl > 默认生产实例。
- * 凭据与运行时/预检同口径（Issue #84）：
+ * 凭据与运行时/预检同口径（Issue #84 / #106）：
  *   - 会话级（report / request-finish / attach）：GRAPE_SESSION_TOKEN，其次 `GRAPE_AUTH_FILE`
  *     （缺省 `<GRAPE_HOME>/config.json`）里 `token` 字段，且必须是 tko_/tk_ 会话级身份；
  *   - 用户级（finish）：GRAPE_API_TOKEN，其次同一文件的 `token` 字段，且必须**不是**会话级。
- * `GRAPE_AUTH_FILE` 只作为文件路径（GRAPE_HOME 覆盖默认目录），token 取 JSON 的 token 字段，
- * 绝不把整段 JSON 当 Bearer；文件必须是 `{token, base_url}` JSON——纯 token 文本本通道读不到
- * （预检 doctor --takeover 对纯文本判 fail 并给改写指引）。不按脚本目录相对路径硬读 token 文件。
+ * `GRAPE_AUTH_FILE` 只作为文件路径（GRAPE_HOME 覆盖默认目录），token 取 JSON 的 token 字段或
+ * 单行纯 token 文本，绝不把整段 JSON 当 Bearer；多行非 JSON / 坏文件按未配置处理（fail-closed）。
+ * 不按脚本目录相对路径硬读 token 文件。
  */
 import { readFileSync, existsSync } from 'node:fs'
 import { homedir } from 'node:os'
@@ -16,16 +16,21 @@ import { join } from 'node:path'
 
 const isSessionToken = (token) => /^(?:tko_|tk_)/.test(String(token ?? '').trim())
 
-function readAuthFile() {
+export function readAuthFile() {
   // GRAPE_HOME 覆盖凭据目录（默认 ~/.grape），与 src/api.mjs 的 readFileConfig 同语义：
   // 本文件是无依赖 skill 副本（随 skills/grape-remote 单独分发），无法 import src/api.mjs，
   // 表达式必须与其保持逐字一致；README 宣称 API client / doctor / takeover scripts 共用该覆盖点。
+  // Issue #106 双形态：去 BOM、trim 后 `{` 开头按 JSON {token, base_url} 解析；否则单行
+  // 纯 token（dsh / grape-cli 形态）整行即 token；多行非 JSON / 空文件 fail-closed。
   const home = String(process.env.GRAPE_HOME || '').trim() || join(homedir(), '.grape')
   const authFile = process.env.GRAPE_AUTH_FILE || join(home, 'config.json')
   if (!existsSync(authFile)) return { authFile, cfg: null }
   try {
-    // 剥 BOM，与 src/api.mjs 的文件通道处理一致
-    return { authFile, cfg: JSON.parse(readFileSync(authFile, 'utf-8').replace(/^\uFEFF/, '')) }
+    const raw = readFileSync(authFile, 'utf-8').replace(/^\uFEFF/, '').trim()
+    if (!raw) return { authFile, cfg: null }
+    if (raw.startsWith('{')) return { authFile, cfg: JSON.parse(raw) }
+    if (/[\r\n]/.test(raw)) return { authFile, cfg: null }
+    return { authFile, cfg: { token: raw } }
   } catch {
     return { authFile, cfg: null }
   }

@@ -12,6 +12,7 @@
 
 ### Changed
 
+- **`GRAPE_AUTH_FILE` 双形态兼容与 CLI 回退注入（#106）**：文件通道（`src/api.mjs` `readAuthChannel` / `doctor` `parseAuthFileText` / 随包接管脚本 `_lib.mjs`）同时接受 `{token, base_url}` JSON 与单行纯 token 文本（dsh / grape-cli 形态，去 BOM、trim 后整行即 token）；空文件 / 多行非 JSON / 坏 JSON fail-closed 且不回显文件内容，纯文本为新增兼容形态、不改凭据优先级，`auth init` 写 JSON 时保留既有 `base_url`。CLI 回退（`src/cli.mjs` `runGrape`）spawn 前按 native 同源解析合并子进程 env：缺省注入归一化 `GRAPE_BASE_URL`（`getBaseUrl()`，不落 `localhost:8000`），按身份注入 `GRAPE_API_TOKEN` / `GRAPE_SESSION_TOKEN` 并保留 `GRAPE_CLI_MODE=USER`，不再把 JSON `GRAPE_AUTH_FILE` 路径原样交给 CLI；回退失败提示含实际 baseUrl 与来源、不含 token。`test/auth-file-dual-form.test.mjs` 覆盖四态解析、doctor/_lib 同口径、fake CLI env 与 401 提示，双语 README + `skills/grape-remote/SKILL.md` 同步格式差异与 CLI 注入口径（`test/docs-sync.test.mjs` 锚定）。无工具面/schema 变更。
 - **W5 客户端契约对齐（#101，代码准备不发布）**：遥测信封补 `app.channel='mcp'`（单常量 `APP_CHANNEL`，`app.id` 保持 `grape-kit`）；遥测 `sendBatch`、`apiRequest`、`apiUpload`（multipart）统一发送 `x-grape-app` / `x-grape-app-version` 与条件头 `X-Grape-Contract-Version`（来源依次为显式注入/`GRAPE_CONTRACT_VERSION`、`probeServer` 实测结果、共享 `~/.grape/openapi-*.json` 缓存；值 trim、≤64 截断，非法或缺失时省略头且不阻塞请求；`opts.headers` 仍可覆盖）。`kit.tool.invoke` 事件目录 props/schema 补齐 `harness` / `app_version`（对齐 `kit.session.start`，实际事件值域不变）。`test/telemetry.test.mjs` / `test/api.test.mjs` 覆盖信封、统一头有值/省略/截断/覆盖与 props 声明；`README.md` / `README.zh.md` 遥测传输小节同步版本头、条件契约头与信封 `app.channel='mcp'`（`test/docs-sync.test.mjs` 锚定）。仅产 PR 待审：不 bump 版本、不发布、不合入。
 
 ## 0.6.1-next.1 (2026-12-28)
