@@ -134,8 +134,63 @@ export function materializeRepair(code) {
   return MATERIALIZE_REPAIRS[key] || MATERIALIZE_REPAIRS.unclassified
 }
 
+// Issue #105：展示面唯一固定掩码；凭据本体/前缀片段一律不再回显。
+export const MASKED_TOKEN = '*******'
+
+const SECRET_KEY_RE = /(?:token|api_key|apikey|password|secret|authorization|cookie)/i
+const BEARER_VALUE_RE = /\bBearer\s+[A-Za-z0-9._~+/=-]+/gi
+const PREFIXED_TOKEN_RE = /(?:grape_|tko_|tk_)[A-Za-z0-9._~+/=-]+/g
+const REDACT_MAX_DEPTH = 64
+
+function redactString(value) {
+  const s = String(value ?? '')
+  if (!s) return s
+  return s.replace(BEARER_VALUE_RE, MASKED_TOKEN).replace(PREFIXED_TOKEN_RE, MASKED_TOKEN)
+}
+
+/**
+ * 递归脱敏器（Issue #105）：键名命中 token/api_key/password/secret/authorization/cookie
+ * （大小写不敏感）→ *******；字符串命中 grape_/tko_/tk_ 或 Bearer ... → *******。
+ * WeakSet 只跟踪当前祖先链去环（共享引用可安全复制），深度上限防递归爆栈。
+ */
+export function redactSecrets(data) {
+  const ancestors = new WeakSet()
+  const walk = (value, depth) => {
+    if (value === null || value === undefined) return value
+    const type = typeof value
+    if (type === 'string') return redactString(value)
+    if (type !== 'object') return value
+    if (depth > REDACT_MAX_DEPTH) return '[MaxDepth]'
+    if (ancestors.has(value)) return '[Circular]'
+    if (value instanceof Date) return Number.isNaN(value.getTime()) ? '' : value.toISOString()
+    if (Buffer.isBuffer(value)) return `[Buffer ${value.length} bytes]`
+    ancestors.add(value)
+    try {
+      if (Array.isArray(value)) return value.map((item) => walk(item, depth + 1))
+      const out = {}
+      for (const [k, v] of Object.entries(value)) {
+        if (SECRET_KEY_RE.test(k)) {
+          out[k] = v === null || v === undefined || v === '' ? v : MASKED_TOKEN
+        } else {
+          out[k] = walk(v, depth + 1)
+        }
+      }
+      return out
+    } finally {
+      ancestors.delete(value)
+    }
+  }
+  return walk(data, 0)
+}
+
 export function fallbackJson(data) {
-  try { return '```json\n' + JSON.stringify(data, null, 2).slice(0, 8000) + '\n```' } catch { return String(data) }
+  try {
+    const redacted = redactSecrets(data)
+    const body = JSON.stringify(redacted, null, 2)
+    return '```json\n' + String(body ?? '').slice(0, 8000) + '\n```'
+  } catch {
+    return redactString(String(data))
+  }
 }
 
 /** 异常形态兜底：保留可排查的 JSON，但必须附下一步（AGENTS「render() 必须给出下一步动作」） */
@@ -145,14 +200,12 @@ export function fallbackWithNext(data, nextStep) {
 }
 
 /**
- * 凭据掩码（Issue #31）：只保留首尾各 2 位，长度 ≤6 一律全掩。
- * 渲染层唯一入口——任何工具都不得把明文口令拼进输出/注释/评论。
+ * 凭据掩码单源（Issue #105）：非空 → 固定 *******，空 → 空串。
+ * 渲染层唯一入口——任何工具都不得把明文/前缀拼进输出/注释/评论。
  */
 export function maskSecret(secret) {
   const s = String(secret ?? '')
-  if (!s) return ''
-  if (s.length <= 6) return '****'
-  return `${s.slice(0, 2)}****${s.slice(-2)}`
+  return s ? MASKED_TOKEN : ''
 }
 
 /** 到期 epoch → 可读时间（UTC ISO；同时保留 epoch 便于脚本比对） */

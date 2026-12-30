@@ -747,8 +747,11 @@ test('#105 README 双语 / SKILL / CHANGELOG Unreleased 记录固定 ******* 展
     assert.match(md, /maskSecret/, `${name} 应披露单源 maskSecret`)
     assert.match(md, /placeholder|占位/, `${name} 应说明用刚输入的 Key 替换占位符`)
   }
-  const skill = read('skills/grape-remote/SKILL.md')
-  assert.ok(skill.includes('*******'), 'grape-remote SKILL 应披露固定 ******* 展示口径')
+  for (const skillPath of ['skills/grape-remote/SKILL.md', 'integrations/atomcode/plugins/grape-kit/skills/grape-remote/SKILL.md']) {
+    const skill = read(skillPath)
+    assert.ok(skill.includes('*******'), `${skillPath} 应披露固定 ******* 展示口径`)
+    assert.match(skill, /maskSecret|脱敏/, `${skillPath} 应说明展示脱敏口径`)
+  }
   const md = read('CHANGELOG.md')
   const at = md.search(/^## Unreleased$/m)
   assert.ok(at >= 0, 'CHANGELOG 应保留 Unreleased 段')

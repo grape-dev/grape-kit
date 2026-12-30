@@ -121,6 +121,47 @@ export function requireSession(opts, usage) {
   return session
 }
 
+// Issue #105：随包脚本独立分发、不 import src；展示出口按同一口径脱敏为固定 *******。
+const MASKED_TOKEN = '*******'
+const SECRET_KEY_RE = /(?:token|api_key|apikey|password|secret|authorization|cookie)/i
+const BEARER_VALUE_RE = /\bBearer\s+[A-Za-z0-9._~+/=-]+/gi
+const PREFIXED_TOKEN_RE = /(?:grape_|tko_|tk_)[A-Za-z0-9._~+/=-]+/g
+
+function redactText(value, exactToken = '') {
+  let out = String(value ?? '')
+  if (exactToken) out = out.split(exactToken).join(MASKED_TOKEN)
+  return out.replace(BEARER_VALUE_RE, MASKED_TOKEN).replace(PREFIXED_TOKEN_RE, MASKED_TOKEN)
+}
+
+function redactValue(value, exactToken, ancestors = new WeakSet(), depth = 0) {
+  if (value === null || value === undefined) return value
+  if (typeof value === 'string') return redactText(value, exactToken)
+  if (typeof value !== 'object') return value
+  if (depth > 64) return '[MaxDepth]'
+  if (ancestors.has(value)) return '[Circular]'
+  ancestors.add(value)
+  try {
+    if (Array.isArray(value)) return value.map((item) => redactValue(item, exactToken, ancestors, depth + 1))
+    const out = {}
+    for (const [k, v] of Object.entries(value)) {
+      if (SECRET_KEY_RE.test(k)) out[k] = v === null || v === undefined || v === '' ? v : MASKED_TOKEN
+      else out[k] = redactValue(v, exactToken, ancestors, depth + 1)
+    }
+    return out
+  } finally {
+    ancestors.delete(value)
+  }
+}
+
+function redactResponseText(text, token) {
+  if (!text) return ''
+  try {
+    const parsed = JSON.parse(text)
+    if (parsed && typeof parsed === 'object') return JSON.stringify(redactValue(parsed, token))
+  } catch { /* 非 JSON：按纯文本脱敏 */ }
+  return redactText(text, token)
+}
+
 export async function post(path, body, { token, base }, label) {
   const r = await fetch(`${normalizeBaseUrlLocal(base) || normalizeBaseUrlLocal(DEFAULT_BASE_URL)}${path}`, {
     method: 'POST',
@@ -128,11 +169,12 @@ export async function post(path, body, { token, base }, label) {
     body: JSON.stringify(body),
   })
   const text = await r.text()
-  console.log(`${label} ${r.status}${text ? ` ${text.slice(0, 2000)}` : ''}`)
+  const safe = redactResponseText(text, token)
+  console.log(`${label} ${r.status}${safe ? ` ${safe.slice(0, 2000)}` : ''}`)
   return r
 }
 
 export function fail(message) {
-  console.error(message)
+  console.error(redactText(message))
   process.exit(1)
 }

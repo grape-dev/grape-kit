@@ -3329,7 +3329,7 @@ export const TOOLS = [
         lines.push(`- capabilities: ${cc.version || '未知版本'} [${(cc.capabilities || []).join(', ') || '—'}]（来源 ${cc.source || 'unknown'}）| 判据：通过（required=${cc.required_count ?? 1}）`)
       }
       lines.push(`- 会话: \`${sid}\`${json.reused ? '（复用已有会话）' : ''}`)
-      if (env.GRAPE_SESSION_TOKEN) lines.push(`- 接管凭据: \`${String(env.GRAPE_SESSION_TOKEN).slice(0, 8)}…\`（完整值在 env.GRAPE_SESSION_TOKEN，12h TTL）`)
+      if (env.GRAPE_SESSION_TOKEN) lines.push(`- 接管凭据: \`${R.maskSecret(env.GRAPE_SESSION_TOKEN)}\`（完整值在 env.GRAPE_SESSION_TOKEN，12h TTL）`)
       if (b.task && b.task.id) lines.push(`- 让渡的云端任务: ${b.task.id}（已停止）`)
       if (json.token_expires_at) lines.push(`- 凭据到期 epoch: ${json.token_expires_at}`)
       const ws = b.workspace || {}
@@ -4004,7 +4004,7 @@ export const TOOLS = [
       }
       const lines = ['### git 凭据已换（一次性，短时）', '']
       lines.push(`- 仓库: ${json.owner}/${json.repo}${json.provider ? `（${json.provider}）` : ''}`)
-      lines.push(`- 用户名: ${json.username} · 口令: ${json.masked_password}（掩码；明文只在 askpass 文件内）`)
+      lines.push(`- 用户名: ${json.username} · 口令: ${R.maskSecret(json.masked_password)}（掩码；明文只在 askpass 文件内）`)
       lines.push(`- 到期: ${R.formatEpoch(json.expires_at)}（epoch ${json.expires_at}，TTL ${json.ttl_seconds}s）`)
       lines.push(`- askpass: \`${json.askpass_path}\`（权限 ${json.mode}）`)
       if (json.session_root_note) lines.push(`- ⚠️ 会话根: ${json.session_root_note}`)

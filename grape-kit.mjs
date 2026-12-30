@@ -24,6 +24,7 @@ import { classifyRegQuery, REG_QUERY } from './src/registry.mjs'
 import { CREDENTIAL_ENV_KEYS, BACKUP_NAMESPACE, scanRcResidues, cleanCredentialChannels } from './src/credential-channels.mjs'
 import { changelogVersionCheck } from './src/changelog-check.mjs'
 import { runTakeoverDoctor } from './src/takeover-doctor.mjs'
+import { MASKED_TOKEN, maskSecret } from './src/render.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const DEFAULT_SCRIPT = resolve(HERE, 'grape-kit-mcp.mjs')
@@ -421,7 +422,7 @@ function detectWorkbuddy() {
 /**
  * 宿主 MCP 生效凭据（Issue #82）：读 WorkBuddy `mcpServers.grape-kit.env.GRAPE_API_TOKEN`。
  * 与 shell 侧三档（runtime/env/file）是两条通道——宿主配置里的 token 只注入 MCP 连接器进程，
- * doctor 与 MCP 是不同进程，故这里只读配置、零网络、不落明文（仅返回前缀 3 字符 + 长度指纹）。
+ * doctor 与 MCP 是不同进程，故这里只读配置、零网络、不落明文（不返回 token 本体或任何片段）。
  * 状态区分：no-file（未装配）/ error（配置损坏）/ absent（条目在但未注入 env）/ present（命中）。
  */
 function mcpEntryEnvToken() {
@@ -432,8 +433,7 @@ function mcpEntryEnvToken() {
   const env = cfg?.mcpServers?.['grape-kit']?.env
   const tok = env && typeof env === 'object' ? env.GRAPE_API_TOKEN : undefined
   if (typeof tok !== 'string' || !tok.trim()) return { state: 'absent', path: file }
-  const t = tok.trim()
-  return { state: 'present', path: file, fingerprint: `${t.slice(0, 3)}…（长度 ${t.length}）` }
+  return { state: 'present', path: file }
 }
 
 /** MCP 生效凭据检查行：命中 [ok]；未注入/未装配/配置损坏均 [--]（不误报成凭据缺失） */
@@ -2396,7 +2396,7 @@ async function authInit() {
     process.exit(1)
   }
   if (!token.startsWith('grape_')) {
-    console.error(`凭据前缀不合法：${token.slice(0, 6)}…（用户级 API Key 必须以 grape_ 开头；tko_ 是节点级凭据，不写入文件通道）`)
+    console.error(`凭据前缀不合法：${maskSecret(token)}（用户级 API Key 必须以 grape_ 开头；会话级凭据不写入文件通道）`)
     process.exit(1)
   }
   if (!base) base = getBaseUrl(process.env)
@@ -2441,18 +2441,17 @@ async function authInit() {
     console.log(`[注意] 检测到更高优先级的环境变量已设置：${higher.join('、')}——当前生效凭据仍是它，不是刚写入的文件通道（双通道不一致）。`)
     console.log('  要让文件通道生效：删除上述环境变量（uninstall --clean-global 可代为清理 rc/注册表），然后重启宿主会话。')
   }
-  // QA 复审可疑项：非 TTY（CI/agent 代跑）把 token 明文打进 stdout 会落日志——与 doctor
-  // 「不回显 token」口径不一致。TTY 下保留完整命令便于复制，非 TTY 只给掩码占位。
-  const shown = process.stdout.isTTY ? token : `${token.slice(0, 6)}${'*'.repeat(Math.max(6, token.length - 8))}`
+  // Issue #105：TTY 与非 TTY 同口径——只输出固定 ******* 占位，不因终端类型回显明文/前缀。
   if (process.platform === 'win32') {
     console.log('环境变量通道（Windows：setx 只对新进程生效，需重启宿主会话）：')
     console.log(`  setx GRAPE_BASE_URL "${base}"`)
-    console.log(`  setx GRAPE_API_TOKEN "${shown}"${process.stdout.isTTY ? '' : '（非交互会话掩码回显；token 已写入上方文件通道）'}`)
+    console.log(`  setx GRAPE_API_TOKEN="${MASKED_TOKEN}"`)
   } else {
     console.log('环境变量通道（POSIX：写入 shell 配置后 source 或重开终端）：')
     console.log(`  export GRAPE_BASE_URL="${base}"`)
-    console.log(`  export GRAPE_API_TOKEN="${shown}"${process.stdout.isTTY ? '' : '（非交互会话掩码回显；token 已写入上方文件通道）'}`)
+    console.log(`  export GRAPE_API_TOKEN="${MASKED_TOKEN}"`)
   }
+  console.log(`用刚输入的 Key 替换上述 ${MASKED_TOKEN} 占位符；真实 token 已写入文件通道（${cfgPath}），终端不回显。`)
   console.log('优先级：GRAPE_API_TOKEN_ONCE（runtime）> GRAPE_API_TOKEN（env）> GRAPE_AUTH_FILE / GRAPE_HOME/config.json（file）')
 }
 

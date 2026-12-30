@@ -73,6 +73,7 @@ grape-kit 凭据取值链（`src/api.mjs` 的 `resolveCredentials`），按优�
 - **宿主 MCP env 命中而 shell 侧三档未命中属预期**：此时 doctor 的 shell 侧凭据行按 note 降级、`workbuddy MCP 进程实际生效凭据` 行为 [ok]，MCP 工具可正常调用，**不必执行 `auth init`**；只有 MCP 工具也调用失败时才按三档排查。
 - **stdio 型 MCP 与宿主连接卡片**：部分宿主的 Token 连接卡片面向 HTTP 型远程 MCP 设计（回填到请求 headers 的 `${VAR}` 占位）；grape-kit 是 stdio 型（`command: npx`），没有 HTTP 请求，卡片 token 不保证经 env 送达。凭据主路径是文件通道 `auth init`；卡片填了但调用仍 401 时，如实说明这是送达机制不匹配，不是用户填错，不要让用户反复重试。
 - **不要在对话正文索要或复述 token**：真实 token 一旦贴进对话即视为泄露，应提示用户到平台轮换。
+- **输出只呈现固定 `*******`（#105）**：`auth init` 的 env 命令以 `GRAPE_API_TOKEN="*******"` 占位（用刚输入的 Key 替换占位符，真实 token 只落文件通道）；工具渲染、兜底 JSON 与错误消息统一经 `src/render.mjs` 的 `maskSecret` 与递归脱敏器脱敏（`grape_`/`tko_`/`tk_`/`Bearer` 片段不回显，`base_url` 保持明文）。
 
 **凭据分层**：本地连接只需要 `grape_` API Token（grape-kit 客户端消费）；华为云 AK/SK 属 Grape 平台服务端配置（账户页，供 SRE 节点部署与 OBS 使用），不进 grape-kit 进程 env，也不要在对话中索要云厂商密钥。
 

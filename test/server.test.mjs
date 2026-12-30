@@ -319,16 +319,15 @@ test('#105 server 渲染异常兜底走 fallbackJson：含 token 载荷不回显
   let thrown = false
   const payload = {
     GRAPE_SESSION_TOKEN: tok,
-    seq: 1,
-    get status() {
+    get session() {
       if (!thrown) { thrown = true; throw new Error('render boom') }
-      return 'completed'
+      return { id: 'tkos_fallback', status: 'active' }
     },
   }
-  await withNative('taskStatus', async () => payload, async () => {
+  await withNative('takeoverGet', async () => payload, async () => {
     const client = await pair({})
-    const res = await client.callTool({ name: 'grape_get_task_status', arguments: { seq: 1 } })
-    assert.equal(res.isError, undefined)
+    const res = await client.callTool({ name: 'grape_takeover_status', arguments: { session_id: 'tkos_fallback' } })
+    assert.equal(res.isError, undefined, res.content?.[0]?.text)
     const text = res.content[0].text
     assert.ok(text.includes('*******'), text)
     assert.ok(!text.includes(tok), text)
