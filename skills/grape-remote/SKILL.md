@@ -61,6 +61,9 @@ grape-kit 凭据取值链（`src/api.mjs` 的 `resolveCredentials`），按优�
 
 注意：**`GRAPE_AUTH_FILE` 只是替换默认 config 路径，与 `~/.grape/config.json` 同属 file 档，是同一档的两种路径，不是两层覆盖**。kit 错误提示里把它写成 `GRAPE_API_TOKEN > GRAPE_AUTH_FILE > ~/.grape/config.json` 属表述歧义，排查时按上面的三段式为准。`base_url` 另走一条链：`GRAPE_BASE_URL` > 文件里的 `base_url/baseUrl` > 默认 `https://www.grapedev.cn`。
 
+- **`GRAPE_AUTH_FILE` 双形态（#106）**：kit 文件通道同时读 `{token, base_url}` JSON（`auth init` 与接管落盘写的形态）与**单行纯 token 文本**（去 BOM/trim 后整行即 token，即 dsh 写入、grape-cli 读取的形态）；多行非 JSON / 坏文件 fail-closed，错误文案不回显内容。同一份文件两种写法 kit / doctor / 随包接管脚本都能读，纯文本只是新增兼容形态、不改凭据优先级。`auth init` 写 JSON 时保留既有 `base_url`。
+- **CLI 回退 env 注入（#106）**：kit 走 CLI 回退前按 native 同源解析结果合并子进程 env——缺省注入归一化 `GRAPE_BASE_URL`（`getBaseUrl()`，不再落 CLI 默认 `localhost:8000`）、按身份注入 `GRAPE_API_TOKEN`（user 级）或 `GRAPE_SESSION_TOKEN`（session 级）并保留 `GRAPE_CLI_MODE=USER`，不把 `GRAPE_AUTH_FILE`（JSON）原样交给只认纯文本的 grape CLI；回退失败提示只报目标 baseUrl 与来源，不含 token。
+
 排障要点：
 
 - **env 里的坏 token 会覆盖 file 里的好 token**（优先级所致）。doctor 全绿但调用 401 时，先怀疑当前生效档的 token 已失效或为占位残留（如测试期写入的假值），清理后用 `auth init` 重写。

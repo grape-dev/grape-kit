@@ -162,17 +162,27 @@ export function npxCacheRoot(env = process.env, platform = process.platform) {
 }
 
 /**
- * 文件通道单源解析（QA P2：config.json 解析此前四处各写一份）：
- * 返回 { authFile, exists, parseError, cfg }，doctor 优先级视图与 auth init 共用。
- * 解析失败只置 parseError 标志、不携带 e.message——JSON.parse 的报错消息会带出
- * 文件原文片段，凭据文件会因此泄露 token（QA 安全回归）。
+ * 文件通道单源解析（Issue #106 双形态）：返回 { authFile, exists, parseError, cfg }，
+ * doctor 优先级视图与 auth init 共用。
+ * 文件内容去 BOM、trim 后：
+ *   - 以 `{` 开头 → 按 JSON 解析 {token, base_url}（kit / auth init 形态）；
+ *   - 否则要求单行（dsh / grape-cli 写入的纯 token 文本形态），整行即 token（{ token }）；
+ *   - 空文件 / 多行非 JSON / JSON 解析失败 → parseError:true, cfg:null（fail-closed，错误对象
+ *     不携带 e.message 或文件原文——JSON.parse 的报错消息会带出 token 片段）。
  */
 export function readAuthChannel(env = process.env) {
   const authFile = env.GRAPE_AUTH_FILE || join(grapeHome(env), 'config.json')
   if (!existsSync(authFile)) return { authFile, exists: false, parseError: false, cfg: null }
   try {
     // 剥 BOM：Windows 记事本保存会带 UTF-8 BOM，JSON.parse 直接抛错（P2 实修，不只写文档）
-    return { authFile, exists: true, parseError: false, cfg: JSON.parse(readFileSync(authFile, 'utf-8').replace(/^\uFEFF/, '')) }
+    const raw = readFileSync(authFile, 'utf-8').replace(/^\uFEFF/, '').trim()
+    if (!raw) return { authFile, exists: true, parseError: true, cfg: null }
+    if (raw.startsWith('{')) {
+      return { authFile, exists: true, parseError: false, cfg: JSON.parse(raw) }
+    }
+    // 单行纯 token（dsh / grape-cli）：多行非 JSON 判坏文件，不把整段文本当 token
+    if (/[\r\n]/.test(raw)) return { authFile, exists: true, parseError: true, cfg: null }
+    return { authFile, exists: true, parseError: false, cfg: { token: raw } }
   } catch {
     return { authFile, exists: true, parseError: true, cfg: null }
   }
