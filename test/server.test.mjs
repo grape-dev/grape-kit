@@ -311,3 +311,49 @@ test('INSTRUCTIONS Grape 会话段：用户级凭据边界与 ensure/send/recall
   }
   assert.match(confirmLine, /必须先向用户确认/, '确认门须首句标明必须先向用户确认')
 })
+
+/* ── Issue #105：兜底 JSON 与错误出口共用递归脱敏器 ── */
+
+test('#105 server 渲染异常兜底走 fallbackJson：含 token 载荷不回显本体/前缀', async () => {
+  const tok = 'tko_server_fallback_secret_1'
+  let thrown = false
+  const payload = {
+    GRAPE_SESSION_TOKEN: tok,
+    seq: 1,
+    get status() {
+      if (!thrown) { thrown = true; throw new Error('render boom') }
+      return 'completed'
+    },
+  }
+  await withNative('taskStatus', async () => payload, async () => {
+    const client = await pair({})
+    const res = await client.callTool({ name: 'grape_get_task_status', arguments: { seq: 1 } })
+    assert.equal(res.isError, undefined)
+    const text = res.content[0].text
+    assert.ok(text.includes('*******'), text)
+    assert.ok(!text.includes(tok), text)
+    assert.ok(!text.includes(tok.slice(0, 8)), text)
+    await client.close()
+  })
+})
+
+test('#105 server 错误消息（message/detailErrors/hint）脱敏：tk_/grape_/Bearer 片段零残留', async () => {
+  const secrets = ['tk_err_secret_123456', 'grape_err_key_654321', 'Bearer errJwt.secret.value']
+  await withNative('taskStatus', async () => {
+    const e = new GrapeApiError(`grape API 500: 回显 ${secrets[0]} / ${secrets[1]}`, {
+      status: 500,
+      hint: `debug ${secrets[2]} / ${secrets[0]}`,
+    })
+    e.detailErrors = [`invalid ${secrets[1]}`, `${secrets[2]}`]
+    throw e
+  }, async () => {
+    const client = await pair({})
+    const res = await client.callTool({ name: 'grape_get_task_status', arguments: { seq: 1 } })
+    assert.equal(res.isError, true)
+    const text = res.content[0].text
+    assert.ok(text.includes('*******'), text)
+    for (const s of secrets) assert.ok(!text.includes(s), `不得含 ${s}：${text}`)
+    assert.ok(!text.includes('errJwt.secret'), text)
+    await client.close()
+  })
+})

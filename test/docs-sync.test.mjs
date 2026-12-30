@@ -737,3 +737,31 @@ test('#104 README 双语 / SKILL / mcp.json / CHANGELOG Unreleased 同步默认�
   assert.match(unreleased, /https:\/\/www\.grapedev\.cn\//, 'CHANGELOG 应写明带尾斜杠默认地址')
   assert.match(unreleased, /test\/api\.test\.mjs|test\/setup\.test\.mjs|test\/cli\.test\.mjs/, 'CHANGELOG 应锚定新增/更新测试')
 })
+
+/* ── Issue #105：token 展示统一 *******（单源掩码 + 递归脱敏器 + auth init 占位） ── */
+
+test('#105 README 双语 / SKILL / CHANGELOG Unreleased 记录固定 ******* 展示口径与 auth init 占位说明', () => {
+  for (const name of ['README.md', 'README.zh.md']) {
+    const md = read(name)
+    assert.ok(md.includes('*******'), `${name} 应写固定掩码 *******`)
+    assert.match(md, /maskSecret/, `${name} 应披露单源 maskSecret`)
+    assert.match(md, /placeholder|占位/, `${name} 应说明用刚输入的 Key 替换占位符`)
+  }
+  const skill = read('skills/grape-remote/SKILL.md')
+  assert.ok(skill.includes('*******'), 'grape-remote SKILL 应披露固定 ******* 展示口径')
+  const md = read('CHANGELOG.md')
+  const at = md.search(/^## Unreleased$/m)
+  assert.ok(at >= 0, 'CHANGELOG 应保留 Unreleased 段')
+  const next = md.slice(at + 1).search(/^## /m)
+  const body = next === -1 ? md.slice(at) : md.slice(at, at + 1 + next)
+  for (const [re, what] of [
+    [/#105/, '#105 条目'],
+    [/\*\*\*\*\*\*\*/, '固定 ******* 掩码'],
+    [/maskSecret/, 'maskSecret 单源'],
+    [/fallbackJson|兜底/, '兜底递归脱敏'],
+    [/auth init/, 'auth init 占位'],
+    [/secret-display\.test\.mjs|setup\.test\.mjs/, '测试锚定'],
+  ]) {
+    assert.match(body, re, `CHANGELOG Unreleased 应记录 ${what}`)
+  }
+})

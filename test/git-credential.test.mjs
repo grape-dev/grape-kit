@@ -54,12 +54,15 @@ test('换券写 askpass（0700）、内嵌到期 epoch，返回值/渲染不回�
     assert.match(body, /重新换券/, '过期自检文案')
     assert.equal(j.expires_at, NOW + 600)
     assert.equal(j.askpass_path, p)
+    assert.equal(j.masked_password, '*******', '掩码固定为 *******')
     assert.ok(!JSON.stringify(j).includes(PASSWORD), '返回值不得含明文口令')
     const out = t.render(j)
     assert.match(out, /git-askpass\.sh/)
     assert.match(out, /0700/)
     assert.match(out, /GIT_ASKPASS/)
     assert.ok(!out.includes(PASSWORD), '渲染不得含明文口令')
+    assert.ok(!out.includes(PASSWORD.slice(0, 8)), '渲染不得含口令前缀')
+    assert.ok(out.includes('*******'), '渲染应呈现固定 *******')
   } finally { rmSync(ws, { recursive: true, force: true }) }
 })
 

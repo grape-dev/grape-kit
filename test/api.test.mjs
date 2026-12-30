@@ -644,3 +644,36 @@ test('Issue #103 chat API 六端点显式 AUTH_USER：tk_/tko_ 拒绝为 require
     globalThis.fetch = orig
   }
 })
+
+/* ── Issue #105：错误 detail 先脱敏后截断，token 片段不回显 ── */
+
+test('#105 apiRequest 错误 detail 脱敏：tk_/grape_/Bearer 片段不回显且仍截断 300 字', async () => {
+  const origFetch = globalThis.fetch
+  const token = 'tk_api_secret_abcdef123456'
+  const bearer = 'Bearer apiBearer.secret.value'
+  globalThis.fetch = async () => new Response(JSON.stringify({
+    message: `upstream rejected ${token} ${bearer} ${'z'.repeat(500)}`,
+  }), { status: 400, headers: { 'content-type': 'application/json' } })
+  try {
+    await assert.rejects(
+      apiRequest('GET', '/api/x', {
+        env: {
+          GRAPE_AUTH_FILE: '/nonexistent/x.json',
+          GRAPE_API_TOKEN: 'grape_fake_for_api',
+          GRAPE_BASE_URL: 'https://grape.test',
+        },
+      }),
+      (e) => {
+        assert.equal(e.status, 400)
+        assert.ok(e.message.includes('*******'), e.message)
+        assert.ok(!e.message.includes(token), e.message)
+        assert.ok(!e.message.includes('apiBearer.secret'), e.message)
+        assert.ok(!e.message.includes(token.slice(0, 8)), e.message)
+        assert.ok(e.message.length <= 330, `detail 仍应截断：${e.message.length}`)
+        return true
+      },
+    )
+  } finally {
+    globalThis.fetch = origFetch
+  }
+})
