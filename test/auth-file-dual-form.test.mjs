@@ -259,4 +259,8 @@ test('#106 文档同步：README 双语与 SKILL 讲清 GRAPE_AUTH_FILE 双形�
   const skill = readFileSync(join(ROOT, 'skills/grape-remote/SKILL.md'), 'utf8')
   assert.match(skill, /纯文本/, '随包 SKILL 应说明纯文本兼容形态')
   assert.match(skill, /GRAPE_SESSION_TOKEN/, '随包 SKILL 应说明 CLI 回退按身份注入会话凭据')
+  const arch = readFileSync(join(ROOT, 'docs/20261114-takeover-architecture.md'), 'utf8')
+  const tokenFileLine = arch.split('\n').find((l) => l.includes('`token-file`')) || ''
+  assert.match(tokenFileLine, /单行纯/, '架构文档 token-file 口径应写明单行纯文本受支持')
+  assert.doesNotMatch(tokenFileLine, /运行时不支持/, '架构文档 token-file 不得再写纯文本运行时不支持')
 })
