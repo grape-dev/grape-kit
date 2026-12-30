@@ -418,11 +418,18 @@ test('T17 接管脚本 _lib 从 GRAPE_AUTH_FILE 解析 token（会话/用户级�
     assert.equal(resolveCreds().token, 'tko_envWins123456')
     assert.equal(resolveCreds().source, 'env:GRAPE_SESSION_TOKEN')
 
-    // R4 一致性：纯 token 文本文件脚本侧同样读不到（不把整行文本当 Bearer）
+    // #106 双形态：纯 token 文本文件脚本侧同样可读（分身份：tko_ 会话级 / grape_ 用户级）
     delete process.env.GRAPE_SESSION_TOKEN
     writeFileSync(auth, 'tko_plainScriptToken99\n')
-    assert.equal(resolveCreds().token, '', '纯 token 文本脚本侧不支持，不得当会话凭据')
-    assert.equal(resolveUserToken().token, '', '纯 token 文本不得当用户级凭据')
+    assert.equal(resolveCreds().token, 'tko_plainScriptToken99', '纯 token 文本脚本侧可读（会话级）')
+    assert.equal(resolveUserToken().token, '', 'tko_ 纯文本不得当用户级凭据')
+    writeFileSync(auth, 'grape_plainScriptKey99\n')
+    assert.equal(resolveCreds().token, '', 'grape_ 纯文本不得当会话级凭据')
+    assert.equal(resolveUserToken().token, 'grape_plainScriptKey99', '纯 token 文本脚本侧可读（用户级）')
+    // 多行非 JSON fail-closed
+    writeFileSync(auth, 'tko_plainScriptToken99\nsecond-line\n')
+    assert.equal(resolveCreds().token, '', '多行非 JSON 不得当会话凭据')
+    assert.equal(resolveUserToken().token, '', '多行非 JSON 不得当用户级凭据')
   } finally {
     for (const [k, v] of Object.entries({ GRAPE_SESSION_TOKEN: saved.session, GRAPE_API_TOKEN: saved.api, GRAPE_AUTH_FILE: saved.auth, GRAPE_HOME: saved.home, GRAPE_BASE_URL: saved.base })) {
       if (v === undefined) delete process.env[k]; else process.env[k] = v
@@ -507,7 +514,9 @@ test('T21 纯 token 文本两侧一致：运行时/脚本命中 → 预检 token
     // 运行时参考口径：文件通道拿到纯文本 token（#106 双形态）
     assert.equal(resolveSessionCredentials(env).token, 'tko_plainTextToken999', '运行时文件通道支持单行纯文本')
 
-    const res = runTakeoverDoctor({ cwd, env, platform: 'linux', runGit: gitOk })
+    const inside = join(cwd, '.grape-takeover-token')
+    writeFileSync(inside, 'tko_plainTextToken999\n', { mode: 0o600 })
+    const res = runTakeoverDoctor({ cwd, env: { GRAPE_AUTH_FILE: inside }, platform: 'linux', runGit: gitOk })
     const tf = checkOf(res, 'token-file')
     assert.equal(tf.status, 'ok', '运行时支持的形态预检同口径判 ok')
     assert.doesNotMatch(tf.detail, /tko_plainTextToken999/, '不得回显明文')

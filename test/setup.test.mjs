@@ -395,9 +395,9 @@ test('QA#P1 doctor 文件通道解析失败：报错固定为「解析失败」�
   const h = home()
   const grapeHome = join(h, 'grapehome')
   mkdirSync(grapeHome, { recursive: true })
-  // 非法 JSON：JSON.parse 的 e.message 会带出原文（实测 `Unexpected token 'k', "tk_9…"`），
-  // 凭据片段由此进入 doctor 输出——违反 Spec「never echo the token」
-  writeFileSync(join(grapeHome, 'config.json'), 'tk_9leaked_fragment_not_json')
+  // 多行非 JSON 坏文件：#106 起单行纯 token 是受支持形态，坏文件改用 JSON 前缀+多行触发解析失败
+  // JSON.parse 的 e.message 会带出原文，凭据片段不得由此进入 doctor 输出
+  writeFileSync(join(grapeHome, 'config.json'), '{"token":"tk_9leaked_fragment_not_json"\nnot-json\n')
   const r = run(['doctor'], h, { ...cleanCredEnv, GRAPE_HOME: grapeHome, GRAPE_KIT_SKIP_UPDATE_CHECK: '1' })
   assert.equal(r.status, 0, '解析失败按未配置处理，doctor 不非零退出', r.stderr)
   const out = `${r.stdout}${r.stderr}`
