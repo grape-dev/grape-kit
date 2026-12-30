@@ -20,6 +20,8 @@ export const APP_VERSION_MAX_LEN = 16
 export const GRAPE_APP_VERSION = normalizeAppVersion(PKG.version)
 export const CONTRACT_VERSION_MAX_LEN = 64
 export const CONTRACT_VERSION_HEADER = 'X-Grape-Contract-Version'
+export const FEEDBACK_MINE_DEFAULT_PAGE_SIZE = 10
+export const FEEDBACK_MINE_MAX_PAGE_SIZE = 50
 
 /** 版本归一：trim、≤APP_VERSION_MAX_LEN 截断（API 与遥测同口径单源） */
 export function normalizeAppVersion(value) {
@@ -364,7 +366,8 @@ export function hintFor(status, ctx = {}) {
     if (status === 400 || status === 422) {
       return '反馈提交被拒（400/422）：voice 必须显式传非空 repo_key（grape-kit 默认 gitcode:grape-dev/grape-kit）以及 title/description/kind，平台不会按 app_id 猜仓库；按服务端提示修正后重新预览并请用户确认。'
     }
-    if (status === 429) return '提交过于频繁（429）：请稍后再试；不要自动重试或重复提交，等用户确认后再重发。'
+    if (status === 404) return '反馈不存在、已撤回或已转 issue（404）：先用 grape_voice_mine 核对编号；不要重复撤回，也不要自动重试。'
+    if (status === 429) return '提交/撤回过于频繁（429）：请稍后再试；不要自动重试或重复提交，等用户确认后再重发。'
     if (status >= 500) return '平台暂时不可用（5xx）：保留预览内容，稍后征得用户确认后再重试；不要静默自动重试。'
   }
   return ''
@@ -723,6 +726,31 @@ export const api = {
   startIssue: (issueId) => apiRequest('POST', `/api/issues/${issueId}/start`),
 
   feedbackSubmit: (payload) => apiRequest('POST', '/api/feedback', { body: payload }),
+  feedbackMine: (opts = {}) => {
+    const rawPage = Number(opts.page)
+    const rawSize = Number(opts.size)
+    const page = Number.isInteger(rawPage) && rawPage > 0 ? rawPage : 1
+    const size = Number.isInteger(rawSize) && rawSize > 0
+      ? Math.min(FEEDBACK_MINE_MAX_PAGE_SIZE, rawSize)
+      : FEEDBACK_MINE_DEFAULT_PAGE_SIZE
+    return apiRequest('GET', '/api/feedback/mine', {
+      query: {
+        app_id: String(opts.app_id ?? opts.appId ?? 'grape-kit'),
+        origin: String(opts.origin ?? 'conversation'),
+        page,
+        size,
+      },
+      auth: AUTH_USER,
+      env: opts.env,
+    })
+  },
+  feedbackDelete: (id, opts = {}) => {
+    const n = Number(id)
+    if (!Number.isInteger(n) || n <= 0 || typeof id === 'boolean' || String(id ?? '').trim() === '') {
+      return Promise.reject(new GrapeApiError('invalid feedback id: 需正整数', { status: 400, code: 'invalid_id' }))
+    }
+    return apiRequest('DELETE', `/api/feedback/${n}`, { auth: AUTH_USER, env: opts.env })
+  },
 
   // 场景
   //
