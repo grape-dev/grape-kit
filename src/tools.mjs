@@ -1,5 +1,5 @@
 /**
- * 精选工具面 —— 随服务端最新契约刷新，人工筛选的 59 个工具（scope 硬门禁先行）。
+ * 精选工具面 —— 随服务端最新契约刷新，人工筛选的 65 个工具（scope 硬门禁先行）。
  *
  * 纳入原则（对齐设计文档 §11 + grape-dsh CLI-CAPABILITY-BOUNDARY / DESIGN-A-MCP）：
  * - 只触发、只观察、可推进（start/resume/cancel 属用户决策层，工具描述里强制「需用户确认」）；
@@ -997,6 +997,41 @@ function requiredAuthOrThrow(e, endpoint) {
     return { required_auth: { code: 'required_auth', endpoint, scope, message: e.message, hint: e.hint || '' } }
   }
   throw e
+}
+
+/* ── Issue #103：Grape 会话（/api/chat/*）共用归一/轮询 helper ── */
+
+const CHAT_TERMINAL_STATUSES = new Set(['done', 'error', 'cancelled', 'not_found'])
+const defaultChatSleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+
+/** repo_key / owner+repo 归一：显式 repo_key 优先；裸 owner/repo 补 gitcode: 前缀 */
+function normalizeChatRepoKey(args = {}) {
+  const explicit = String(args.repo_key ?? '').trim()
+  if (explicit) {
+    if (/^https?:\/\//i.test(explicit) || explicit.includes(':')) return explicit
+    if (/^[^/\s]+\/[^/\s]+$/.test(explicit)) return `gitcode:${explicit}`
+    return explicit
+  }
+  const owner = String(args.owner ?? '').trim()
+  const repo = String(args.repo ?? '').trim()
+  if (owner && repo) return `gitcode:${owner}/${repo}`
+  if (owner || repo) {
+    throw new GrapeApiError('owner 与 repo 必须同时提供（或直接传 repo_key）', {
+      status: 400,
+      hint: '传 repo_key="gitcode:owner/repo"，或同时传 owner + repo。',
+    })
+  }
+  return ''
+}
+
+/** 状态终态归一（兼容大写/别名 canceled/cancel） */
+function normalizeChatTaskStatus(raw) {
+  const st = String(raw ?? '').trim().toLowerCase()
+  if (st === 'canceled') return 'cancelled'
+  if (st === 'completed' || st === 'success' || st === 'succeeded') return 'done'
+  if (st === 'failed') return 'error'
+  if (st === 'notfound' || st === 'not_found') return 'not_found'
+  return st
 }
 
 /* ── Issue #53：QA 审核结论派生（只读；事件流 + review_point 两个事实源） ── */
@@ -4618,6 +4653,345 @@ export const TOOLS = [
     render: renderHostPlan,
   },
 
+  /* ── Issue #103：Grape 会话（/api/chat/*，用户级 grape_ 凭据专属，6 工具） ── */
+  {
+    name: 'grape_list_chat_conversations',
+    description:
+      '什么时候用：查看当前账号可见的 Grape 会话列表（按仓库筛选或列全部），拿到 conversation_id 后读历史消息；什么时候别用：不知道 conversation_id 时先按 issue 调 `grape_ensure_issue_chat`；要读消息用 `grape_get_chat_messages`，不要重复调本工具轮询。' +
+      '只读，无副作用。端点：GET /api/chat/conversations（可选 repo_key，或 owner+repo 归一到 gitcode:owner/repo）。' +
+      '平台固有限制：会话列表固定只返回最近 20 条、无分页；不输出 user_gitcode_token（以及任何凭据字段）。' +
+      '凭据边界：仅接受用户级 grape_ 凭据；tk_/tko_ 会返回 required_auth，不会换身份重试；401 按 token_expired 指引重置 API Key（更新后重启宿主会话），403 属身份/权限边界不要重试。' +
+      '失败下一步：401 重置 API Key；403 检查仓库权限或改用 WebUI；空列表用 `grape_ensure_issue_chat` 确保 issue 会话。',
+    schema: {
+      type: 'object',
+      properties: {
+        owner: str('仓库 owner（与 repo 成对提供；可选，优先用 repo_key）'),
+        repo: str('仓库名（与 owner 成对提供；可选，优先用 repo_key）'),
+        repo_key: str('仓库键（如 gitcode:owner/repo；与 owner+repo 二选一，优先本字段）'),
+      },
+    },
+    buildArgs(a) {
+      const repoKey = normalizeChatRepoKey(a)
+      return ['chat', 'conversations', 'list', ...(repoKey ? ['--repo_key', repoKey] : [])]
+    },
+    async native(a) {
+      const repoKey = normalizeChatRepoKey(a)
+      let json
+      try {
+        json = await api.listChatConversations({ repoKey })
+      } catch (e) {
+        return requiredAuthOrThrow(e, 'chat_conversations')
+      }
+      const rawRows = Array.isArray(json) ? json : (json?.conversations || json?.items || json?.data || [])
+      const conversations = R.sanitizeChatConversations(rawRows).slice(0, R.CHAT_CONVERSATION_LIST_LIMIT)
+      return {
+        conversations,
+        total: Array.isArray(rawRows) ? rawRows.length : 0,
+        limit: R.CHAT_CONVERSATION_LIST_LIMIT,
+        has_more: Array.isArray(rawRows) && rawRows.length > R.CHAT_CONVERSATION_LIST_LIMIT,
+        repo_key: repoKey,
+      }
+    },
+    render: R.renderChatConversations,
+  },
+  {
+    name: 'grape_ensure_issue_chat',
+    description:
+      '⚠️ 用户决策层动作：创建/确保 issue 会话前必须先向用户确认（幂等写，会在平台留下或返回会话记录）。' +
+      '什么时候用：需要针对某个 issue 开启/取得 Grape 会话（conversation_id）以便发送消息或读取历史时；什么时候别用：只是查看已有会话用 `grape_list_chat_conversations`，读消息用 `grape_get_chat_messages`，不要反复 ensure。' +
+      '端点：POST /api/chat/conversations/ensure-issue，body {repo_key, issue_number}（owner/repo 归一到 gitcode:owner/repo）。幂等写：已有会话返回原 conversation_id。' +
+      '返回 conversation_id、deleted 与平台深链 {base}/app/{owner}/{repo}/#chat/issue:{number}:{repo_key}。' +
+      '平台固有限制：已删 issue 会话不自动重建——响应 deleted=true / conversation_id 为空时必须明确告知「会话已删，平台不自动重建」，给 WebUI 深链或 `grape chat` CLI 下一步，不得伪造 id。' +
+      '回读判据：接口返回 id 后用 `grape_get_chat_messages` 读历史确认可用，不以 HTTP 200 当作成功。' +
+      '凭据与失败：仅用户级 grape_ 可用；tk_/tko_ 返回 required_auth 不换身份重试；401 按 token_expired 重置 API Key；403 检查仓库权限；deleted=true 按上方 WebUI/CLI 路径处理。',
+    schema: {
+      type: 'object',
+      properties: {
+        owner: str('仓库 owner（必填）'),
+        repo: str('仓库名（必填）'),
+        number: num('issue 编号（必填）'),
+      },
+      required: ['owner', 'repo', 'number'],
+    },
+    buildArgs(a) {
+      return ['chat', 'conversations', 'ensure-issue', '--json', JSON.stringify({ repo_key: `gitcode:${a.owner}/${a.repo}`, issue_number: Number(a.number) })]
+    },
+    async native(a) {
+      const owner = String(a.owner ?? '').trim()
+      const repo = String(a.repo ?? '').trim()
+      const number = Number(a.number)
+      if (!owner || !repo) {
+        throw new GrapeApiError('ensure issue 会话需要 owner 与 repo', { status: 400, hint: '传 owner、repo 与 issue number。' })
+      }
+      if (!Number.isFinite(number) || number <= 0) {
+        throw new GrapeApiError(`number 必须是正整数（收到 '${a.number}'）`, { status: 400, hint: '传 issue 编号（正整数）。' })
+      }
+      const repoKey = `gitcode:${owner}/${repo}`
+      let json
+      try {
+        json = await api.ensureIssueChat(owner, repo, number)
+      } catch (e) {
+        return requiredAuthOrThrow(e, 'chat_ensure_issue')
+      }
+      const deleted = json?.deleted === true
+      const conversationId = deleted ? '' : String(json?.conversation_id ?? json?.id ?? '')
+      const base = getBaseUrl().replace(/\/+$/, '')
+      return {
+        owner,
+        repo,
+        number,
+        repo_key: repoKey,
+        conversation_id: conversationId,
+        deleted,
+        deep_link: `${base}/app/${owner}/${repo}/#chat/issue:${number}:${repoKey}`,
+      }
+    },
+    render: R.renderEnsureIssueChat,
+  },
+  {
+    name: 'grape_get_chat_messages',
+    description:
+      '什么时候用：按 conversation_id 读取 Grape 会话历史消息（可用 before 游标翻更早的消息）；什么时候别用：发消息用 `grape_send_chat_message`（需用户确认），撤回用 `grape_recall_chat_message`（需用户确认）；不知道 conversation_id 先 `grape_list_chat_conversations` / `grape_ensure_issue_chat`。' +
+      '只读，无副作用。端点：GET /api/chat/messages/{conversation_id}?before=（默认约 50 条，只能 before 向前翻页）。' +
+      '安全裁剪：conversation 字段按白名单输出（id/title/issue_number/repo_key/conv_type/updated_at 等），剔除 user_gitcode_token 等凭据字段；`[chat_img:...]` / `[chat_file:...]` marker 补 baseUrl 绝对链接。' +
+      '长正文超过 3000 字会截断并显式告警（原文到 WebUI 查看）；翻页提示给 `before=首条有效消息 id`。' +
+      '凭据与失败：仅用户级 grape_；tk_/tko_ 返回 required_auth 不换身份重试；401 按 token_expired 重置 API Key；403 检查权限；404 核对 conversation_id 是否来自会话列表/ensure。',
+    schema: {
+      type: 'object',
+      properties: {
+        conversation_id: str('会话 id（来自 grape_ensure_issue_chat / grape_list_chat_conversations）'),
+        before: str('翻页游标：取更早消息时传上一页首条有效 message id（可选）'),
+      },
+      required: ['conversation_id'],
+    },
+    buildArgs(a) {
+      return ['chat', 'messages', String(a.conversation_id ?? ''), ...(a.before ? ['--before', String(a.before)] : [])]
+    },
+    async native(a) {
+      const convId = String(a.conversation_id ?? a.id ?? '').trim()
+      if (!convId) {
+        throw new GrapeApiError('缺少 conversation_id', { status: 400, hint: '先用 grape_ensure_issue_chat 或 grape_list_chat_conversations 拿 conversation_id。' })
+      }
+      const before = String(a.before ?? '').trim()
+      let json
+      try {
+        json = await api.getChatMessages(convId, before)
+      } catch (e) {
+        if (e instanceof GrapeApiError && e.status === 404) {
+          throw new GrapeApiError(`会话消息不存在或无权访问（404）：${convId}`, {
+            status: 404,
+            code: 'chat_conversation_not_found',
+            hint: '用 grape_list_chat_conversations 或 grape_ensure_issue_chat 核对 conversation_id；已删会话平台不自动重建。',
+          })
+        }
+        return requiredAuthOrThrow(e, 'chat_messages')
+      }
+      const base = getBaseUrl().replace(/\/+$/, '')
+      const conversation = R.sanitizeChatConversation(json?.conversation ?? json?.data?.conversation ?? {})
+      const rawMsgs = Array.isArray(json?.messages) ? json.messages
+        : Array.isArray(json?.data?.messages) ? json.data.messages
+          : Array.isArray(json) ? json : []
+      const messages = rawMsgs.map((m) => {
+        const clean = R.stripChatSecrets(m && typeof m === 'object' ? { ...m } : {})
+        for (const field of ['content', 'text', 'message']) {
+          if (typeof clean[field] === 'string') clean[field] = R.linkChatMarkers(clean[field], base)
+        }
+        return clean
+      })
+      return { conversation, messages, conversation_id: convId, before, base_url: base }
+    },
+    render: R.renderChatMessages,
+  },
+  {
+    name: 'grape_send_chat_message',
+    description:
+      '⚠️ 用户决策层动作：发送前必须先向用户确认——Chat Agent 会实际执行并消耗引擎（不是只读查询）。' +
+      '什么时候用：用户确认后向已有 Grape 会话发送消息并触发 Chat Agent 回复；什么时候别用：只是看历史用 `grape_get_chat_messages`；撤回用 `grape_recall_chat_message`（需确认）；删除会话/取消任务/改 Chat 配置不在本工具范围（走 WebUI）。' +
+      '端点：POST /api/chat/submit，body {message, conversation_id?, repo_key?}（二者至少一个；附件 image_data/file_data/video_data 首期不暴露，请走 WebUI/CLI）。' +
+      '返回 task_id/message_id/conversation_id/status（异步执行）；平台在引擎未绑定等拒绝场景也返回 HTTP 200 error receipt（含 error_code/engine_guide）——本工具结构化渲染 error_code + engine_guide 并给下一步，不当作成功、不抛 schema 错。' +
+      '回读判据：提交成功不等于回复完成——用 `grape_wait_chat_reply(task_id)` 等终态，再用 `grape_get_chat_messages` 读取实际回复。' +
+      '凭据与失败：仅用户级 grape_；tk_/tko_ 返回 required_auth 不换身份重试；401 按 token_expired 重置 API Key；403 检查权限；200 error receipt 按 engine_guide 到 WebUI 绑定/修复引擎后重新向用户确认；400 修正 message/conversation_id。',
+    schema: {
+      type: 'object',
+      properties: {
+        message: str('要发送的消息正文（必填，不能为空）'),
+        conversation_id: str('目标会话 id（与 repo_key 至少传一个；优先本字段）'),
+        repo_key: str('目标仓库键（如 gitcode:owner/repo；没有 conversation_id 时用于定位/创建会话）'),
+      },
+      required: ['message'],
+    },
+    buildArgs(a) {
+      const payload = { message: String(a.message ?? '') }
+      if (a.conversation_id) payload.conversation_id = String(a.conversation_id)
+      if (a.repo_key) payload.repo_key = normalizeChatRepoKey(a)
+      return ['chat', 'submit', '--json', JSON.stringify(payload)]
+    },
+    async native(a) {
+      const message = String(a.message ?? '')
+      if (!message.trim()) {
+        throw new GrapeApiError('message 不能为空', { status: 400, hint: '传非空 message，并在发送前向用户确认。' })
+      }
+      const conversationId = String(a.conversation_id ?? '').trim()
+      const repoKey = normalizeChatRepoKey({ repo_key: a.repo_key })
+      if (!conversationId && !repoKey) {
+        throw new GrapeApiError('需要 conversation_id 或 repo_key（至少一个）', {
+          status: 400,
+          hint: '先 grape_ensure_issue_chat 拿 conversation_id，或传 repo_key 定位仓库会话。',
+        })
+      }
+      const payload = { message }
+      if (conversationId) payload.conversation_id = conversationId
+      if (repoKey) payload.repo_key = repoKey
+      let json
+      try {
+        json = await api.submitChatMessage(payload)
+      } catch (e) {
+        return requiredAuthOrThrow(e, 'chat_submit')
+      }
+      const data = json && typeof json === 'object' ? json : {}
+      const hasTask = Boolean(data.task_id || data.message_id)
+      const errorCode = data.error_code ?? data.error?.code ?? data.code ?? ''
+      const engineGuide = data.engine_guide ?? data.error?.engine_guide ?? data.guide ?? ''
+      const isReceipt = Boolean(errorCode || engineGuide || data.ok === false || data.detail
+        || (typeof data.error === 'string' && !hasTask)
+        || (String(data.status ?? '').toLowerCase() === 'error' && !data.task_id))
+      if (isReceipt) {
+        return {
+          error_receipt: true,
+          error_code: String(errorCode || 'unknown'),
+          engine_guide: String(engineGuide || ''),
+          conversation_id: String(data.conversation_id ?? conversationId ?? ''),
+          message: String(data.message ?? data.error ?? ''),
+          status: String(data.status ?? ''),
+        }
+      }
+      return {
+        task_id: String(data.task_id ?? ''),
+        message_id: String(data.message_id ?? ''),
+        conversation_id: String(data.conversation_id ?? conversationId ?? ''),
+        status: String(data.status ?? (data.task_id ? 'running' : 'unknown')),
+        plugins: data.plugins,
+        plugin_warnings: Array.isArray(data.plugin_warnings) ? data.plugin_warnings : [],
+      }
+    },
+    render: R.renderSendChatMessage,
+  },
+  {
+    name: 'grape_wait_chat_reply',
+    description:
+      '什么时候用：轮询 Grape 会话任务状态直到终态（done/error/cancelled/not_found）或超时；什么时候别用：只想看一次状态不要反复等待；不要用它替代 `grape_get_chat_messages` 读完整消息。' +
+      '只读轮询，无副作用。端点：GET /api/chat/task/{task_id}/status（waitBased）。' +
+      '参数：timeout 默认 120 秒、上限 300 秒（超出按 300 截断）；interval 默认 2 秒（范围 1.5–2 秒）。' +
+      '终态区分 done / error / cancelled / not_found；刚入队的 HTTP 404 会容忍并继续轮询（不当作终态）。' +
+      '超时返回 timedOut + task_id + 最后状态 + 下一步，不宣称完成；完成后用 `grape_get_chat_messages` 读回复。' +
+      '凭据与失败：仅用户级 grape_；tk_/tko_ 返回 required_auth 不换身份重试；401 按 token_expired 重置 API Key；403 检查权限。',
+    schema: {
+      type: 'object',
+      properties: {
+        task_id: str('任务 id（来自 grape_send_chat_message 回执）'),
+        timeout: { type: 'number', default: 120, description: '超时秒数，默认 120，上限 300' },
+        interval: { type: 'number', default: 2, description: '轮询间隔秒数，默认 2（范围 1.5–2）' },
+      },
+      required: ['task_id'],
+    },
+    async run(a, deps = {}) {
+      const apiModule = deps.apiModule || api
+      const sleepFn = deps.sleep || defaultChatSleep
+      const taskId = String(a.task_id ?? '').trim()
+      if (!taskId) throw new GrapeApiError('缺少 task_id', { status: 400, hint: '传 grape_send_chat_message 返回的 task_id。' })
+      const rawTimeout = Number(a.timeout)
+      const timeoutSec = Number.isFinite(rawTimeout) && rawTimeout > 0 ? Math.min(rawTimeout, 300) : 120
+      const rawInterval = Number(a.interval)
+      const intervalSec = Number.isFinite(rawInterval) && rawInterval > 0
+        ? Math.min(2, Math.max(1.5, rawInterval))
+        : 2
+      const start = Date.now()
+      const deadline = start + timeoutSec * 1000
+      let polls = 0
+      let last = null
+      while (Date.now() < deadline) {
+        polls += 1
+        try {
+          const r = await apiModule.chatTaskStatus(taskId)
+          last = r && typeof r === 'object' ? r : { status: 'unknown' }
+        } catch (e) {
+          if (e instanceof GrapeApiError && e.code === 'required_auth') {
+            const ra = requiredAuthOrThrow(e, 'chat_task_status')
+            return { json: ra, polls, elapsedMs: Date.now() - start }
+          }
+          if (e instanceof GrapeApiError && e.status === 404) {
+            last = { status: 'queued', http_status: 404 }
+          } else {
+            throw e
+          }
+        }
+        const st = normalizeChatTaskStatus(last?.status)
+        if (CHAT_TERMINAL_STATUSES.has(st)) {
+          return {
+            json: { ...last, task_id: last?.task_id ?? taskId, status: st },
+            polls,
+            elapsedMs: Date.now() - start,
+          }
+        }
+        if (Date.now() >= deadline) break
+        await sleepFn(intervalSec * 1000)
+      }
+      return {
+        json: { ...(last || {}), task_id: last?.task_id ?? taskId, status: normalizeChatTaskStatus(last?.status) || 'unknown' },
+        polls,
+        elapsedMs: Date.now() - start,
+        timedOut: true,
+      }
+    },
+    waitBased: true,
+    render: R.renderChatTaskStatus,
+  },
+  {
+    name: 'grape_recall_chat_message',
+    description:
+      '⚠️ 用户决策层动作：撤回前必须先向用户确认——撤回会软删同轮回复并终止执行（影响用户可见会话与任务终态）。' +
+      '什么时候用：用户明确要求撤回自己刚发出的消息、停止同轮 Chat Agent 执行时；什么时候别用：只是查看历史用 `grape_get_chat_messages`；删除整个会话/取消任务/改 Chat 配置不在本工具范围（走 WebUI）；不能撤回他人消息。' +
+      '写操作；端点：POST /api/chat/messages/{message_id}/recall（仅本人 user 消息，返回 recalled/message_id/task_id/terminated）。' +
+      '本工具为 native-only：CLI 2.1.0 快照无此 operation，401 不尝试 CLI 回退。' +
+      '回读判据：返回 recalled=true 不代表终态——用 `grape_get_chat_messages` 确认消息已软删、同轮回复已处理。' +
+      '凭据与失败：仅用户级 grape_；tk_/tko_ 返回 required_auth 不换身份重试；401 按 token_expired 重置 API Key；403 检查消息归属；404 用 `grape_get_chat_messages` 核对 message_id 与本人消息归属。',
+    schema: {
+      type: 'object',
+      properties: {
+        message_id: str('要撤回的消息 id（仅本人发出的 user 消息）'),
+      },
+      required: ['message_id'],
+    },
+    nativeOnly: true,
+    async native(a) {
+      const messageId = String(a.message_id ?? '').trim()
+      if (!messageId) {
+        throw new GrapeApiError('缺少 message_id', { status: 400, hint: '先用 grape_get_chat_messages 拿到本人消息的 message_id。' })
+      }
+      let json
+      try {
+        json = await api.recallChatMessage(messageId)
+      } catch (e) {
+        if (e instanceof GrapeApiError && e.status === 404) {
+          throw new GrapeApiError(`撤回失败：消息 ${messageId} 不存在或不可撤回（404）`, {
+            status: 404,
+            code: 'chat_message_not_found',
+            hint: '仅可撤回本人的 user 消息；先用 grape_get_chat_messages 确认 message_id 与消息归属，再重试或到 WebUI 处理。',
+          })
+        }
+        return requiredAuthOrThrow(e, 'chat_recall')
+      }
+      const data = json && typeof json === 'object' ? json : {}
+      const recalled = data.recalled ?? data.ok ?? false
+      return {
+        recalled: recalled === true,
+        message_id: String(data.message_id ?? messageId),
+        task_id: String(data.task_id ?? ''),
+        terminated: data.terminated === true,
+      }
+    },
+    render: R.renderRecallChatMessage,
+  },
   {
     name: 'grape_kit_uninstall',
     description:

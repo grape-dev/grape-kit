@@ -25,11 +25,11 @@ Grape-kit helps **mainstream agents** (opencode / CodeArts / WorkBuddy / dsh / o
 
 ```
 agent (MCP stdio: opencode / CodeArts / WorkBuddy / dsh…; other MCP-capable agents wire up manually)
-  → grape-kit (59 tools · native HTTP · Markdown rendering · initialize-instruction bootstrap)
+  → grape-kit (65 tools · native HTTP · Markdown rendering · initialize-instruction bootstrap)
     → grape server (pipelines / events / takeover session API; CLI only as 401 fallback)
 ```
 
-## Capabilities (59 tools)
+## Capabilities (65 tools)
 
 - **Pipeline control**: trigger (the only A2A entry) · wait_task · task status · cancel/resume with decision gates
 - **Issues & events**: list/detail/events/my-issues · create · structured hand-back templates
@@ -42,6 +42,7 @@ agent (MCP stdio: opencode / CodeArts / WorkBuddy / dsh…; other MCP-capable ag
   - **Local takeover workspace override** (Issue #37): `grape_takeover_start` accepts an optional `workspace` (absolute local path). The resolution priority is `workspace` > `bundle.workspace.cwd_hint` > `process.cwd()`; skill materialization, the scripts' `{{CWD}}`, and `GRAPE_AUTH_FILE` are all resolved against the local path, and the result carries `workspace_effective`. When it differs from the cloud `cwd_hint`, the render explicitly states that the cloud path does not exist locally instead of silently substituting. `GRAPE_AUTH_FILE` is rewritten only when it carries `{{CWD}}` or lies under `cwd_hint` (the platform default `<hint>/.grape-takeover-token` is covered by the latter); custom absolute and relative paths are left untouched with a hint to verify/source. `grape_git_credential` shares the same session-root resolution: when `cwd_hint` exists locally it is the boundary (out-of-root paths are rejected), otherwise the explicit workspace is the root and the response explicitly discloses that no cloud boundary applies (`session_boundary` / `session_root_note`).
 - **Pre-takeover self-check** (Issue #84): `grape_takeover_doctor` (MCP, read-only, zero network) and `doctor --takeover` (installer) share one check module — git on the MCP process PATH, `credential.helper`/GCM, token file path + `{token, base_url}` parsing (only the `token` field, never the whole JSON as a Bearer; an out-of-workspace `GRAPE_AUTH_FILE` only downgrades to `warn` and is still parsed), session credential (tko_) four-state — hit / landed-but-not-exported `warn` / file-parse `fail` / takeover not started `unknown` (decided by the runtime `resolveSessionCredentials`, so a non-takeover machine is never a FAIL) — runtime env (node >= 20, writable workspace, unknown when the workspace does not exist, Windows Git Bash/MSYS, GUI vs CLI form), and token permission 0600 (win32 degrades to an `icacls` note, never a false FAIL). Each item returns `ok` / `warn` / `fail` / `unknown` plus a copy-paste repair command; a failed pre-check only warns and never blocks the takeover. `grape_takeover_start` receipts embed the pre-check summary recomputed **after** credential/script materialization (no more "credential landed" and "credential missing" in one receipt), and materialization failures carry stable reason codes (`git_missing`, `git_check_ignore_failed`, `path_not_writable`, `scripts_body_missing`, `scripts_cwd_unrendered`, `scripts_too_large`, ...) rendered code-by-code as executable repair steps; `required_auth` renders a fixed "symptom → cause → fix steps" section separating session-credential gaps from user-level identity mismatches. Bundled takeover scripts share the same token rule: `resolveCreds()` reads the `token` field via `GRAPE_AUTH_FILE` (default `<GRAPE_HOME>/config.json`, session-class only) and `resolveUserToken()` handles `finish`'s user-level credential.
 - **Read-only review** (Issue #53): `grape_list_pulls` / `grape_get_pull` / `grape_get_pull_files` (PR list / detail / diff file list, session-scoped tk_/tko_) · `grape_get_issue_review_result` (QA verdict: verdict/reason/evidence + recent review events + review_point). All GET-only — no PR creation, review or merge; identity mismatch renders `required_auth`.
+- **Grape sessions / Grape chat** (Issue #103): six `/api/chat/*` tools — `grape_list_chat_conversations` (read-only, recent 20 only, no pagination, never outputs `user_gitcode_token`) · `grape_ensure_issue_chat` (idempotent ensure-issue; returns `conversation_id`, `deleted`, platform deep link; `deleted=true` means the platform will not recreate it and no id is fabricated) · `grape_get_chat_messages` (read-only history with `before` cursor, conversation whitelist, `[chat_img:...]`/`[chat_file:...]` absolute links, explicit long-body truncation warning) · `grape_send_chat_message` (write, requires user confirmation first; renders HTTP 200 `error_code`/`engine_guide` receipts) · `grape_wait_chat_reply` (read-only polling, timeout default 120s ≤300s, 1.5–2s interval, terminal done/error/cancelled/not_found, tolerant of fresh-queue 404, `timedOut` never claims completion) · `grape_recall_chat_message` (write, requires user confirmation first; native-only, no 401→CLI fallback). All six use user-level `grape_` credentials only: `tk_`/`tko_` return structured `required_auth` without switching identity, 401 gives `token_expired` recovery, 403 is a channel boundary. Attachments (`image_data`/`file_data`/`video_data`) are not exposed in v1 — use WebUI/CLI.
 - **Scenes & repos**: list_scenes (market / repo copies) · apply_scene (creates the repo copy, optional set-default; name-collision preflight returns reuse/rename advice instead of a bare 409) · set_repo_scene (repo default = which pipeline new issues take) · host_repo · sync_repos (`repo=` filter + `page`/`page_size`, explicit truncation marker) · managed/member repos (missing fields marked `(not returned by the endpoint)`, roles normalized to Member/Maintainer/Admin) · project templates · project-info
 - **Search, knowledge & skills**: search (all/event/repo/agent) · skills ×6 (list/search/detail + **upload/update/convert**: local preflight, auto ZIP with top-level dir, full server `errors`) · knowledge ×2 · dashboard
   - `grape_get_skill_detail` returns the **full** SKILL.md (the old 3000-char cut is gone); above **64KB (UTF-8 bytes)** the body is written **byte-for-byte** to a temp file and only a 2000-char preview plus an explicit `已截断，全文在 <path>` notice (with the byte count) comes back.
@@ -188,7 +189,7 @@ npx -y @grape-dev/grape-kit install --target dsh          # re-assembly after up
 npx -y @grape-dev/grape-kit uninstall --target dsh        # removes the managed block + skill copy only
 ```
 
-> dsh uses the **MCP minimal path** (all 59 tools reused unchanged). The full native Cordis plugin lives in [grape-dsh](https://gitcode.com/grape-dev/grape-dsh); the two coexist.
+> dsh uses the **MCP minimal path** (all 65 tools reused unchanged). The full native Cordis plugin lives in [grape-dsh](https://gitcode.com/grape-dev/grape-dsh); the two coexist.
 
 ### Codex CLI
 
@@ -248,7 +249,7 @@ npx -y @grape-dev/grape-kit uninstall --target trae
 openclaw plugins install clawhub:grape-kit@latest
 ```
 
-The `clawhub:` prefix is the source (matching devkit's listing form). Verify with the plugin's MCP tools list (59 tools). Marketplace page: https://clawhub.ai/grape-dev/plugins/grape-kit
+The `clawhub:` prefix is the source (matching devkit's listing form). Verify with the plugin's MCP tools list (65 tools). Marketplace page: https://clawhub.ai/grape-dev/plugins/grape-kit
 
 Alternatively, register the MCP server directly with the file-based installer (no marketplace needed):
 

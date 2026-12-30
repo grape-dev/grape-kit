@@ -6,6 +6,10 @@
 
 ## Unreleased
 
+### Added
+
+- **Grape 会话工具组（#103，工具面 59→65）**：新增 6 个 `/api/chat/*` MCP 工具（`src/api.mjs` 全部端点显式 `AUTH_USER`）——`grape_list_chat_conversations`（只读，仅最近 20 条无分页，不输出 `user_gitcode_token`）· `grape_ensure_issue_chat`（幂等 ensure-issue，返回 `conversation_id`/`deleted`/深链 `{base}/app/{owner}/{repo}/#chat/issue:{number}:{repo_key}`，`deleted=true` 明示会话已删、平台不自动重建并给 WebUI/CLI 下一步，不伪造 id）· `grape_get_chat_messages`（只读，conversation 白名单裁剪、`[chat_img:...]`/`[chat_file:...]` marker 补 baseUrl 绝对链接、`before` 翻页提示、长正文截断显式告警）· `grape_send_chat_message`（写，描述首句要求先向用户确认；HTTP 200 error receipt 渲染 `error_code`+`engine_guide`，不抛 schema 错）· `grape_wait_chat_reply`（只读轮询 waitBased，timeout 默认 120s ≤300s、interval 1.5–2s，区分 done/error/cancelled/not_found，容忍刚入队 404，超时返回 `timedOut`+`task_id`+下一步不宣称完成）· `grape_recall_chat_message`（写，前置用户确认；native-only，禁止 401→CLI 回退）。凭据边界：仅用户级 `grape_`，`tk_`/`tko_` 返回结构化 `required_auth` 不换身份重试，401 给 `token_expired` 恢复步骤；附件 `image_data`/`file_data`/`video_data` 首期不暴露（描述明示走 WebUI/CLI）。`src/server.mjs` INSTRUCTIONS 增「Grape 会话」段；`skills/grape-remote/SKILL.md`（含 AtomCode 副本）与 tool-map 增无 GUI 交互流；README 双语/plugin.json/integrations/atomcode/CONTRIBUTING/docs/模板/smoke/sweep 工具数同步 65；新增 `test/chat-tools.test.mjs`，更新 `tools`/`docs-sync`/`voice-capture` 断言。
+
 ### Changed
 
 - **W5 客户端契约对齐（#101，代码准备不发布）**：遥测信封补 `app.channel='mcp'`（单常量 `APP_CHANNEL`，`app.id` 保持 `grape-kit`）；遥测 `sendBatch`、`apiRequest`、`apiUpload`（multipart）统一发送 `x-grape-app` / `x-grape-app-version` 与条件头 `X-Grape-Contract-Version`（来源依次为显式注入/`GRAPE_CONTRACT_VERSION`、`probeServer` 实测结果、共享 `~/.grape/openapi-*.json` 缓存；值 trim、≤64 截断，非法或缺失时省略头且不阻塞请求；`opts.headers` 仍可覆盖）。`kit.tool.invoke` 事件目录 props/schema 补齐 `harness` / `app_version`（对齐 `kit.session.start`，实际事件值域不变）。`test/telemetry.test.mjs` / `test/api.test.mjs` 覆盖信封、统一头有值/省略/截断/覆盖与 props 声明；`README.md` / `README.zh.md` 遥测传输小节同步版本头、条件契约头与信封 `app.channel='mcp'`（`test/docs-sync.test.mjs` 锚定）。仅产 PR 待审：不 bump 版本、不发布、不合入。
