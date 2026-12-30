@@ -190,7 +190,7 @@ test('组1 脱敏：键/值黑名单、嵌套整键丢弃、>20 拒收、>128 �
   assert.deepEqual(voice.schema.outcome, { type: 'enum', values: VOICE_CAPTURE_OUTCOMES })
   assert.equal(voice.schema.ok.type, 'boolean')
   assert.equal(voice.schema.redacted.type, 'boolean')
-  assert.deepEqual(voice.schema.err_class, { type: 'enum', values: ['api_4xx', 'api_5xx', 'api_timeout', 'cli_error', 'local_error'] })
+  assert.deepEqual(voice.schema.err_class, { type: 'enum', values: ['api_4xx', 'api_5xx', 'api_timeout', 'cli_error', 'local_error'], optional: true })
   assert.deepEqual(voice.schema.harness, EVENT_CATALOG['kit.session.start'].schema.harness)
   assert.deepEqual(voice.schema.app_version, EVENT_CATALOG['kit.session.start'].schema.app_version)
   for (const forbidden of ['title', 'description', 'body', 'prompt', 'message', 'repo', 'owner', 'user', 'issue', 'installId']) {

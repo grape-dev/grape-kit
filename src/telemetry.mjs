@@ -46,6 +46,74 @@ export const OS_VALUES = ['darwin', 'linux', 'windows']
 export const OUTCOME_VALUES = ['ok', 'failed', 'timeout']
 export const CHANNEL_VALUES = ['native', 'cli', 'run']
 export const ERR_CLASS_VALUES = ['api_4xx', 'api_5xx', 'api_timeout', 'cli_error', 'local_error']
+export const VOICE_CAPTURE_KINDS = ['complaint', 'wish', 'error_report']
+export const VOICE_CAPTURE_OUTCOMES = ['submitted', 'failed', 'unverified']
+export const TOOL_CATEGORIES = ['pipeline', 'issue', 'event', 'scene', 'repo', 'skill', 'knowledge', 'dashboard', 'project', 'voice', 'other']
+
+/** 61 工具语义审阅表：category 枚举 + write/handoff 显式集合（未登记工具回落 other/false/false） */
+export const TOOL_SEMANTICS = {
+  grape_trigger_pipeline: { category: 'pipeline', write: true, handoff: true },
+  grape_get_task_status: { category: 'pipeline', write: false, handoff: false },
+  grape_wait_task: { category: 'pipeline', write: false, handoff: false },
+  grape_list_issues: { category: 'issue', write: false, handoff: false },
+  grape_list_my_issues: { category: 'issue', write: false, handoff: false },
+  grape_get_issue_detail: { category: 'issue', write: false, handoff: false },
+  grape_get_pipeline_info: { category: 'pipeline', write: false, handoff: false },
+  grape_get_issue_events: { category: 'event', write: false, handoff: false },
+  grape_retry_event: { category: 'event', write: true, handoff: true },
+  grape_list_runtime_credentials: { category: 'other', write: false, handoff: false },
+  grape_switch_credential_scope: { category: 'other', write: true, handoff: false },
+  grape_create_issue: { category: 'issue', write: true, handoff: false },
+  grape_list_scenes: { category: 'scene', write: false, handoff: false },
+  grape_apply_scene: { category: 'scene', write: true, handoff: false },
+  grape_set_repo_scene: { category: 'scene', write: true, handoff: false },
+  grape_search: { category: 'other', write: false, handoff: false },
+  grape_get_repo_dashboard: { category: 'dashboard', write: false, handoff: false },
+  grape_get_pipeline_roadmap: { category: 'dashboard', write: false, handoff: false },
+  grape_review_pass: { category: 'pipeline', write: true, handoff: true },
+  grape_review_reject: { category: 'pipeline', write: true, handoff: true },
+  grape_confirm_done: { category: 'pipeline', write: true, handoff: true },
+  grape_cancel_issue: { category: 'issue', write: true, handoff: false },
+  grape_resume_issue: { category: 'issue', write: true, handoff: false },
+  grape_start_issue: { category: 'issue', write: true, handoff: false },
+  grape_list_managed_repos: { category: 'repo', write: false, handoff: false },
+  grape_list_repos_member: { category: 'repo', write: false, handoff: false },
+  grape_get_repo_project_info: { category: 'repo', write: false, handoff: false },
+  grape_host_repo: { category: 'repo', write: true, handoff: false },
+  grape_sync_repos: { category: 'repo', write: true, handoff: false },
+  grape_list_skills: { category: 'skill', write: false, handoff: false },
+  grape_search_skills: { category: 'skill', write: false, handoff: false },
+  grape_get_skill_detail: { category: 'skill', write: false, handoff: false },
+  grape_upload_skill: { category: 'skill', write: true, handoff: false },
+  grape_update_skill: { category: 'skill', write: true, handoff: false },
+  grape_convert_skill: { category: 'skill', write: true, handoff: false },
+  grape_list_knowledge: { category: 'knowledge', write: false, handoff: false },
+  grape_get_knowledge_detail: { category: 'knowledge', write: false, handoff: false },
+  grape_list_project_templates: { category: 'project', write: false, handoff: false },
+  grape_create_project: { category: 'project', write: true, handoff: false },
+  grape_takeover_context: { category: 'pipeline', write: false, handoff: false },
+  grape_takeover_start: { category: 'pipeline', write: true, handoff: false },
+  grape_takeover_doctor: { category: 'pipeline', write: false, handoff: false },
+  grape_takeover_status: { category: 'pipeline', write: false, handoff: false },
+  grape_takeover_progress: { category: 'pipeline', write: true, handoff: false },
+  grape_takeover_finish: { category: 'pipeline', write: true, handoff: true },
+  grape_takeover_abort: { category: 'pipeline', write: true, handoff: false },
+  grape_git_credential: { category: 'repo', write: true, handoff: false },
+  grape_create_pull: { category: 'repo', write: true, handoff: false },
+  grape_list_pulls: { category: 'repo', write: false, handoff: false },
+  grape_get_pull: { category: 'repo', write: false, handoff: false },
+  grape_get_pull_files: { category: 'repo', write: false, handoff: false },
+  grape_get_issue_review_result: { category: 'issue', write: false, handoff: false },
+  grape_voice_capture: { category: 'voice', write: true, handoff: false },
+  grape_voice_mine: { category: 'voice', write: false, handoff: false },
+  grape_voice_retract: { category: 'voice', write: true, handoff: false },
+  grape_worker_onboard: { category: 'other', write: false, handoff: false },
+  grape_kit_version: { category: 'other', write: false, handoff: false },
+  grape_kit_check_update: { category: 'other', write: false, handoff: false },
+  grape_kit_upgrade: { category: 'other', write: true, handoff: false },
+  grape_kit_install: { category: 'other', write: true, handoff: false },
+  grape_kit_uninstall: { category: 'other', write: true, handoff: false },
+}
 
 export const TELEMETRY_CONSTANTS = {
   QUEUE_MAX,
@@ -64,7 +132,7 @@ export const TELEMETRY_CONSTANTS = {
   EVENT_NAME_RE,
 }
 
-/** 事件目录 4 项（voice 正文只走 /api/feedback，不再经遥测事件上报） */
+/** 事件目录 5 项（voice 正文只走 /api/feedback；kit.voice.capture 仅发枚举/布尔结果） */
 export const EVENT_CATALOG = {
   'kit.session.start': {
     type: 'sys',
@@ -77,12 +145,28 @@ export const EVENT_CATALOG = {
   },
   'kit.tool.invoke': {
     type: 'action',
-    props: ['tool', 'duration_ms', 'outcome', 'channel', 'err_class', 'harness', 'app_version'],
+    props: ['tool', 'duration_ms', 'outcome', 'channel', 'err_class', 'category', 'write', 'handoff', 'harness', 'app_version'],
     schema: {
       tool: { type: 'string', maxLen: 64 },
       duration_ms: { type: 'integer', min: 0, max: 600_000 },
       outcome: { type: 'enum', values: OUTCOME_VALUES },
       channel: { type: 'enum', values: CHANNEL_VALUES },
+      err_class: { type: 'enum', values: ERR_CLASS_VALUES, optional: true },
+      category: { type: 'enum', values: TOOL_CATEGORIES },
+      write: { type: 'boolean' },
+      handoff: { type: 'boolean' },
+      harness: { type: 'enum', values: HARNESSES },
+      app_version: { type: 'string', maxLen: MAX_APP_VERSION_LEN },
+    },
+  },
+  'kit.voice.capture': {
+    type: 'action',
+    props: ['kind', 'outcome', 'ok', 'redacted', 'err_class', 'harness', 'app_version'],
+    schema: {
+      kind: { type: 'enum', values: VOICE_CAPTURE_KINDS },
+      outcome: { type: 'enum', values: VOICE_CAPTURE_OUTCOMES },
+      ok: { type: 'boolean' },
+      redacted: { type: 'boolean' },
       err_class: { type: 'enum', values: ERR_CLASS_VALUES, optional: true },
       harness: { type: 'enum', values: HARNESSES },
       app_version: { type: 'string', maxLen: MAX_APP_VERSION_LEN },
@@ -562,11 +646,15 @@ export function createTelemetry(options = {}) {
       if (folded !== null) return folded
       const outcome = OUTCOMES.has(info.outcome) ? info.outcome : 'failed'
       const channel = CHANNELS.has(info.channel) ? info.channel : 'cli'
+      const semantics = TOOL_SEMANTICS[info.name] || { category: 'other', write: false, handoff: false }
       const props = {
         tool: String(info.name ?? '').slice(0, 64),
         duration_ms: clampDuration(info.durationMs),
         outcome,
         channel,
+        category: semantics.category,
+        write: semantics.write === true,
+        handoff: semantics.handoff === true,
       }
       if (outcome !== 'ok' && info.errClass && ERR_CLASSES.has(info.errClass)) {
         props.err_class = info.errClass
