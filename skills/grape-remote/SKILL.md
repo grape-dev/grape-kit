@@ -115,6 +115,9 @@ grape issues confirm done --issue_id <issue_id> \
 - **预览与确认**：先调用 `grape_voice_capture(title, description, kind, repo_key)`（不要传 confirm）→ 工具返回本地脱敏预览（app_id=grape-kit、origin=conversation、kind、repo_key、摘要、原话）。把预览交给用户确认；**只有用户明确同意后**再用相同参数加 `confirm=true` 调用，才提交 `POST /api/feedback`。不自动提交；用户未确认或拒绝时不得传 confirm=true，也不得自行提交。
 - **隐私**：工具在本地把 token/邮箱/手机号/路径/IP/私钥等脱敏为 `[REDACTED]`；不要把凭据放进 title/description，不要回显敏感内容；voice 内容只走 `/api/feedback`，不走遥测。
 - **回执与下一步**：提交成功后把反馈编号/状态告诉用户；平台 converter 异步建 issue（最长约 5 分钟），到 Grape WebUI「我的反馈」或 `GET /api/feedback/mine` 查看；5 分钟后仍未建单再检查，不要重复提交。提交 400/422 按提示修正（尤其 repo_key/title/description/kind）后重新预览并请用户确认；401 重置 API Key；429 稍后再试且不自动重试。
+- **查询我的反馈（grape_voice_mine）**：用户问「我提交过的反馈/建单进度」或需要回读核对时用 `grape_voice_mine`（只读 `GET /api/feedback/mine`，app_id=grape-kit、origin=conversation，page/size 有界）；只渲染 `id / kind / status / issue_number / created_at / title`（截断清洗），**不回显 description 正文**；没有记录时如实说明并给提交入口，不要编造记录。
+- **撤回反馈（grape_voice_retract）**：⚠️ 决策门——调用前先把反馈编号与影响交给用户，**用户明确确认后**才传 `confirm=true`；缺省/`confirm=false` 只返回预览、不调用 `DELETE /api/feedback/{id}`，`id` 必填正整数；撤回只撤回反馈本身、**不会删除已创建的 issue**（已建单保留），不自动重试，401/403/404/429 按错误映射给下一步，响应未明确 `withdrawn` 时标 unverified 不伪造成功。
+- **反馈客户端上下文**：`grape_voice_capture` 载荷自动携带 `client_channel`（真实探测到的宿主/agent 名归一，不固定为 `mcp`）、`plugin_version`（≤16）与 `client_os`（darwin→macos、win32→windows）；提交结果另发 `kit.voice.capture` 枚举埋点（仅 kind/outcome/ok/redacted/err_class，不含正文），preview/invalid 不调 `/api/feedback`、不发该事件。
 
 ## 等待与复查节奏（用户参数优先，规则不冲突）
 

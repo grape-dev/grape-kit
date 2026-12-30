@@ -25,11 +25,11 @@
 
 ```
 agent 宿主（MCP stdio：opencode / CodeArts / WorkBuddy / dsh…；其他 MCP 能力宿主可手动接线）
-  → grape-kit（59 工具 · 原生 HTTP 直连 · Markdown 渲染 · initialize instructions 自举）
+  → grape-kit（61 工具 · 原生 HTTP 直连 · Markdown 渲染 · initialize instructions 自举）
     → grape 服务端（流水线 / events / takeover 会话 API；CLI 仅 401 回退用）
 ```
 
-## 能力总览（59 工具）
+## 能力总览（61 工具）
 
 - **流水线遥控**：触发（唯一 A2A 入口）· 等待任务 · 任务状态 · 取消/恢复（带决策门）
 - **需求与事件**：列表/详情/事件流/我的需求 · 建单 · 结构化交回模板
@@ -49,6 +49,7 @@ agent 宿主（MCP stdio：opencode / CodeArts / WorkBuddy / dsh…；其他 MCP
 - **场景与仓库**：场景列表 · 应用场景 · 托管仓库 · 同步仓库（`repo=` 过滤 + 分页 + 截断标记）· 纳管/成员仓库（缺失字段标注、角色归一）· 项目模板 · 项目信息
 - **搜索、知识与技能**：全局搜索 · 技能 ×3 · 知识库 ×2 · 看板
 - **用户声音提取**：`grape_voice_capture` 从对话中提取一条与 grape 相关的 `complaint` / `wish` / `error_report`：`title`=摘要、`description`=用户原话逐字（本地脱敏）、`kind`、`app_id=grape-kit`、`origin=conversation`、显式 `repo_key`（默认 `gitcode:grape-dev/grape-kit`；缺省/为空直接拒绝，不按 `app_id` 猜仓库）。首次调用只返回预览，**不自动提交**；必须把预览交给用户确认，用户明确确认后再传 `confirm=true` 才 `POST /api/feedback`。只存摘要+原话，不存整段对话；voice 内容不走 `/api/track/voice`，也不进遥测。
+- **反馈查询与撤回**：`grape_voice_mine` 只读查询自己的反馈（`GET /api/feedback/mine`），仅渲染 `id / kind / status / issue_number / created_at / title`，**不回显 description 正文**；`grape_voice_retract` 撤回单条反馈（`DELETE /api/feedback/{id}`，id 必填正整数），首句即决策门——缺省/`confirm=false` 只返回预览、零 DELETE，仅用户明确确认后传 `confirm=true` 才删除；撤回只撤回反馈本身，**不会删除已创建的 issue**（渲染 `withdrawn / converted / issue_retained / issue_url / issue_number`），不自动重试，401/403/404/429 映射为明确下一步。feedback 载荷补 `client_channel`（按真实探测到的 agent/宿主名归一：opencode/workbuddy/codearts/officeace/dsh/codex/openclaw/hermes/atomcode/unknown，不得固定为 `mcp`）、`plugin_version`（≤16）与 `client_os`（darwin→macos、win32→windows）。
 - **Worker 接入**：把本机注册为 grape 执行引擎（`grape_worker_onboard`）
 - **自管理**（v0.4.1+）：`grape_kit_version`（版本全景：本地 kit 版本 / npm 最新版 / grape CLI / 服务端连通性与契约版本 / 凭据来源）与 `grape_kit_check_update`（更新检查，支持 `dismiss` 3 天冷却）进程内只读直执行；`grape_kit_upgrade` / `grape_kit_install` / `grape_kit_uninstall` **只生成可复制命令**（自动识别安装形态：全局 npm / npx 缓存 / ClawHub / 项目本地依赖）——工具本身不执行任何变更，由用户确认后手动执行。只生成命令，无静默执行。
 
@@ -188,7 +189,7 @@ npx -y @grape-dev/grape-kit install --target dsh          # 升级后重新装�
 npx -y @grape-dev/grape-kit uninstall --target dsh        # 只删托管块 + skill 副本
 ```
 
-> dsh 走 **MCP 最小路径**（59 工具）*零改动复用）；完整形态的原生 Cordis 插件由 [grape-dsh](https://gitcode.com/grape-dev/grape-dsh) 承载，二者并存。
+> dsh 走 **MCP 最小路径**（61 工具）*零改动复用）；完整形态的原生 Cordis 插件由 [grape-dsh](https://gitcode.com/grape-dev/grape-dsh) 承载，二者并存。
 
 ### Codex CLI
 
@@ -248,7 +249,7 @@ npx -y @grape-dev/grape-kit uninstall --target trae
 openclaw plugins install clawhub:grape-kit@latest
 ```
 
-`clawhub:` 为来源前缀（与 devkit 上架同款）。装后用插件 MCP 工具列表验证（59 工具）*。市场页：https://clawhub.ai/grape-dev/plugins/grape-kit
+`clawhub:` 为来源前缀（与 devkit 上架同款）。装后用插件 MCP 工具列表验证（61 工具）*。市场页：https://clawhub.ai/grape-dev/plugins/grape-kit
 
 也可不经市场，直接用文件注册（与其它宿主同一套四件套）：
 
@@ -336,7 +337,7 @@ npx -y @grape-dev/grape-kit intro     # 随时重看能力地图
 
 grape-kit 会上报少量可关闭的客户端遥测，帮助维护者了解工具、版本与宿主类型的使用分布。遥测全程静默：任何遥测故障都不影响工具调用、退出码与 stdio。
 
-- **采集面**：工具名、耗时、成败（`ok`/`failed`/`timeout`）、执行通道（`native`/`cli`/`run`）、错误枚举桶；进程级 `kit.session.start`、突发折叠 `kit.tool.burst`、节流心跳 `sys.heartbeat`；宿主类型（九宿主 + `unknown`）；kit 版本；操作系统枚举；所操作仓库的 `owner/name` 引用（事件级字段 `repo_ref`）；按安装生成的匿名 UUID。voice 正文不进遥测：`grape_voice_capture` 仅在用户确认后提交到 `/api/feedback`，不走遥测或 `/api/track/voice`。安装器 / 卸载 / `doctor` 命令在 0.6.0 不发射遥测事件（安装器事件留位注记，后续批承接；`doctor` 保持零网络）。
+- **采集面**：工具名、耗时、成败（`ok`/`failed`/`timeout`）、执行通道（`native`/`cli`/`run`）、错误枚举桶，以及 `kit.tool.invoke` 语义字段 `category`（pipeline/issue/event/scene/repo/skill/knowledge/dashboard/project/voice/other）、`write` 与 `handoff`（布尔，来自 61 工具显式映射表；不发 args、正文或仓库/issue 原文）；进程级 `kit.session.start`、突发折叠 `kit.tool.burst`、节流心跳 `sys.heartbeat`，以及 `kit.voice.capture`（仅在 `grape_voice_capture` `confirm=true` 提交返回后发射：`kind`/`outcome` submitted|failed|unverified、`ok`、可选 `redacted` 与 `err_class`，超级属性 `harness`/`app_version`，仅枚举/布尔/短值）；宿主类型（九宿主 + `unknown`）；kit 版本；操作系统枚举；所操作仓库的 `owner/name` 引用（事件级字段 `repo_ref`）；按安装生成的匿名 UUID。voice 正文不进遥测：`grape_voice_capture` 仅在用户确认后提交到 `/api/feedback`；preview/invalid 路径不调 `/api/feedback`、不发 `kit.voice.capture`；均不走 `/api/track/voice`；`grape_voice_capture` 调用仍照常计入 `kit.tool.invoke`。feedback 载荷（`POST /api/feedback`）另带 `client_channel`（真实探测到的宿主/agent 名）、`plugin_version`（≤16）、`client_os`（darwin→macos、win32→windows）。安装器 / 卸载 / `doctor` 命令在 0.6.0 不发射遥测事件（安装器事件留位注记，后续批承接；`doctor` 保持零网络）。
 - **不采面**：prompt、正文/issue/PR/voice 内容、文件路径、URL、凭据/token、设备名、用户名、仓库内容。
 - **身份**：`installId` 为随机 UUID，落盘 `~/.grape/track-install-id`（或 `$GRAPE_HOME/track-install-id`），删除该文件即重置；不采机器指纹（hostname/MAC 哈希不采纳）。`session_id` 为每个 MCP server 进程随机生成。
 - **传输**：`POST {base}/api/track/collect`，使用用户级 `grape_` Key——凭据解析与 API 客户端同源同优先级：`GRAPE_API_TOKEN_ONCE` > `GRAPE_API_TOKEN` > 文件通道（`GRAPE_AUTH_FILE` 或 `~/.grape/config.json`，容忍 UTF-8 BOM）；仅接受 `grape_` Key（`tk_`/`tko_` 被拒、服务端 403）。请求头 `Authorization: Bearer …`、`x-grape-app: grape-kit`、`x-grape-app-version`（kit 版本，trim 后 ≤16 截断），以及条件头 `X-Grape-Contract-Version`（仅在有可用契约版本时发送：来源依次为显式注入/`GRAPE_CONTRACT_VERSION` > `probeServer` 实测结果 > 共享 `~/.grape/openapi-*.json` 缓存；值 trim、≤64 截断，非法或缺失时省略头且不阻塞请求；`opts.headers` 可覆盖默认头）。遥测请求信封携带 `app.id='grape-kit'`、`app.version` 与 `app.channel='mcp'`。凭据只在内存中解析，零落盘。传输失败丢批不重试/不缓存/不补发；401/403 进程内自禁用；未解析到 `grape_` Key 静默不上报、不缓存不补发。

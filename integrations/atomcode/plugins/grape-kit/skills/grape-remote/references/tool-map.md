@@ -1,9 +1,11 @@
-# grape-kit 工具面速查（59 工具）
+# grape-kit 工具面速查（61 工具）
 
 ## 用户声音
 | 工具 | 用途 |
 |---|---|
 | grape_voice_capture | 从对话提取一条 grape 相关 complaint/wish/error_report：先返回本地脱敏预览，用户明确确认后传 confirm=true 才提交 POST /api/feedback（app_id=grape-kit、origin=conversation、显式 repo_key） |
+| grape_voice_mine | 只读查询自己的反馈（GET /api/feedback/mine，page/size 有界）：仅渲染 id/kind/status/issue_number/created_at/title，不回显 description 正文；无记录如实说明并给下一步 |
+| grape_voice_retract | 撤回单条反馈（DELETE /api/feedback/{id}，id 必填正整数）：⚠️ 必须先向用户确认；缺省/confirm=false 只返回预览零 DELETE，confirm=true 才删；撤回不删已建 issue，不自动重试，401/403/404/429 映射下一步 |
 
 ## 流水线触发与跟踪
 | 工具 | 用途 |

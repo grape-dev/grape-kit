@@ -6,7 +6,14 @@
 
 ## Unreleased
 
+### Added
+
+- **用户声音埋点与反馈上下文（#108）**：`kt` 客户端 `src/telemetry.mjs` 新增 `kit.voice.capture` 事件目录（`kind` complaint/wish/error_report、`outcome` submitted/failed/unverified、`ok`、可选 `redacted`/`err_class` + 超级属性 `harness`/`app_version`；仅枚举/布尔/短值，不含 title/description/正文），只在 `grape_voice_capture` 的 `confirm=true` 提交路径、`feedbackSubmit` 返回后发射：成功 `submitted/ok=true`，失败与未证实按 `err_class` 分类；preview/invalid 不调 `/api/feedback`、不发 `kit.voice.capture`。`buildVoicePayload` 补齐 `client_channel`（真实 harness 归一：opencode/workbuddy/codearts/officeace/dsh/codex/openclaw/hermes/atomcode/unknown，不得固定为 `mcp`）、`plugin_version`（≤16）与 `client_os`（darwin→macos、win32→windows）。`test/telemetry.test.mjs`（组 16/17）与 `test/voice-capture.test.mjs` 覆盖事件 schema、脱敏、opt-out、payload 归一与 preview/confirm 分支。
+- **反馈查询与撤回两工具（#108，工具面 59 → 61）**：`src/api.mjs` 新增 `feedbackMine`（`GET /api/feedback/mine`，默认 `app_id=grape-kit`、`origin=conversation`，page/size 有界）与 `feedbackDelete`（`DELETE /api/feedback/{id}`，用户级凭据、非法 id 本地拒绝、不自动重试）；`src/tools.mjs` 新增 `grape_voice_mine`（只渲染 `id/kind/status/issue_number/created_at/title`，**不回显 description 正文**，空态给真零说明与下一步）与 `grape_voice_retract`（首句决策门：缺省/`confirm=false` 只预览零 DELETE、`confirm=true` 才删；渲染 `withdrawn/converted/issue_retained/issue_url/issue_number` 并明确撤回不删已建 issue；错误映射覆盖 401/403/404/429 且不自动重试、不伪造成功）。工具面计数同步 61：`README.md`/`README.zh.md`、`CONTRIBUTING.md`、`plugin.json`、AtomCode 集成清单与随包 skill/tool-map、`docs/20261114-takeover-architecture.md`、`scripts/smoke.mjs`/`sweep-0.2.mjs` 与贡献模板；`test/voice-capture.test.mjs`、`test/docs-sync.test.mjs` 锚定 README 双语/CHANGELOG Unreleased/SKILL 同步。
+
 ### Changed
+
+- **`kit.tool.invoke` 语义字段扩展（#108）**：事件目录 props/schema 新增 `category`（pipeline/issue/event/scene/repo/skill/knowledge/dashboard/project/voice/other）、`write`、`handoff`（布尔），由 `TOOL_SEMANTICS` 显式映射表覆盖全部 61 个工具（未登记回落 other/false/false）；只发枚举/布尔，不发 args/正文/仓库/issue 原文，`repo_ref` 继续走事件级信封，保留既有 4 个事件、白名单/脱敏/队列/降级行为与 `GRAPE_TELEMETRY=0` 静默。`README.md`/`README.zh.md` 遥测披露节同步 `kit.voice.capture` 仅枚举不含正文、preview 不调 feedback、既有 `kit.tool.invoke` 仍采样，以及 `client_channel`/`plugin_version`/`client_os`。本单仅记录 Unreleased，不 bump 版本、不发布。
 
 - **W5 客户端契约对齐（#101，代码准备不发布）**：遥测信封补 `app.channel='mcp'`（单常量 `APP_CHANNEL`，`app.id` 保持 `grape-kit`）；遥测 `sendBatch`、`apiRequest`、`apiUpload`（multipart）统一发送 `x-grape-app` / `x-grape-app-version` 与条件头 `X-Grape-Contract-Version`（来源依次为显式注入/`GRAPE_CONTRACT_VERSION`、`probeServer` 实测结果、共享 `~/.grape/openapi-*.json` 缓存；值 trim、≤64 截断，非法或缺失时省略头且不阻塞请求；`opts.headers` 仍可覆盖）。`kit.tool.invoke` 事件目录 props/schema 补齐 `harness` / `app_version`（对齐 `kit.session.start`，实际事件值域不变）。`test/telemetry.test.mjs` / `test/api.test.mjs` 覆盖信封、统一头有值/省略/截断/覆盖与 props 声明；`README.md` / `README.zh.md` 遥测传输小节同步版本头、条件契约头与信封 `app.channel='mcp'`（`test/docs-sync.test.mjs` 锚定）。仅产 PR 待审：不 bump 版本、不发布、不合入。
 

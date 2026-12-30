@@ -25,11 +25,11 @@ Grape-kit helps **mainstream agents** (opencode / CodeArts / WorkBuddy / dsh / o
 
 ```
 agent (MCP stdio: opencode / CodeArts / WorkBuddy / dsh…; other MCP-capable agents wire up manually)
-  → grape-kit (59 tools · native HTTP · Markdown rendering · initialize-instruction bootstrap)
+  → grape-kit (61 tools · native HTTP · Markdown rendering · initialize-instruction bootstrap)
     → grape server (pipelines / events / takeover session API; CLI only as 401 fallback)
 ```
 
-## Capabilities (59 tools)
+## Capabilities (61 tools)
 
 - **Pipeline control**: trigger (the only A2A entry) · wait_task · task status · cancel/resume with decision gates
 - **Issues & events**: list/detail/events/my-issues · create · structured hand-back templates
@@ -49,6 +49,7 @@ agent (MCP stdio: opencode / CodeArts / WorkBuddy / dsh…; other MCP-capable ag
 - **Scenes & repos**: list_scenes · apply_scene · host_repo · sync_repos (`repo=` filter + pagination + truncation marker) · managed/member repos (missing fields marked, roles normalized) · project templates · project-info
 - **Search, knowledge & skills**: search (all/event/repo/agent) · skills ×3 · knowledge ×2 · dashboard
 - **User voice capture**: `grape_voice_capture` extracts one grape-related `complaint` / `wish` / `error_report` from the conversation: `title` = summary, `description` = the user's original words verbatim (locally redacted), `kind`, `app_id=grape-kit`, `origin=conversation`, and an explicit `repo_key` (default `gitcode:grape-dev/grape-kit`; missing/empty is rejected, never inferred from `app_id`). The first call returns a preview only; it will **never auto-submit** — after the user confirms the preview in chat, call again with `confirm=true` to `POST /api/feedback`. Only the summary + original words are stored (no full conversation); voice content does not go through `/api/track/voice` or telemetry.
+- **Voice feedback lifecycle**: `grape_voice_mine` queries your own feedback (`GET /api/feedback/mine`, read-only) and renders only `id / kind / status / issue_number / created_at / title` — it **never echoes the `description` body**; `grape_voice_retract` withdraws one feedback (`DELETE /api/feedback/{id}`, id required positive integer) under a mandatory user confirmation gate: without `confirm=true` it returns a preview and calls zero DELETE, only `confirm=true` deletes; withdrawal never deletes an already-created issue (`withdrawn / converted / issue_retained / issue_url / issue_number` are rendered), it never auto-retries, and 401/403/404/429 are mapped to explicit next steps. Feedback payloads carry `client_channel` (real detected agent/host name normalized from opencode/workbuddy/codearts/officeace/dsh/codex/openclaw/hermes/atomcode/unknown — never hardcoded to `mcp`), `plugin_version` (≤16 chars), and `client_os` (darwin→macos, win32→windows).
 - **Worker onboarding**: register this machine as a grape execution engine (`grape_worker_onboard`)
 - **Self-management** (v0.4.1+): `grape_kit_version` (version panorama: local kit / npm latest / grape CLI / server reachability + contract version / credential source) and `grape_kit_check_update` (update check with a 3-day `dismiss` cooldown) run read-only in-process; `grape_kit_upgrade`, `grape_kit_install` and `grape_kit_uninstall` only **generate copy-pasteable commands** (install form detection: global npm / npx cache / ClawHub / local dependency) — the tools never execute anything, the user confirms and runs them. Command generation only, no silent execution.
 
@@ -188,7 +189,7 @@ npx -y @grape-dev/grape-kit install --target dsh          # re-assembly after up
 npx -y @grape-dev/grape-kit uninstall --target dsh        # removes the managed block + skill copy only
 ```
 
-> dsh uses the **MCP minimal path** (all 59 tools reused unchanged). The full native Cordis plugin lives in [grape-dsh](https://gitcode.com/grape-dev/grape-dsh); the two coexist.
+> dsh uses the **MCP minimal path** (all 61 tools reused unchanged). The full native Cordis plugin lives in [grape-dsh](https://gitcode.com/grape-dev/grape-dsh); the two coexist.
 
 ### Codex CLI
 
@@ -248,7 +249,7 @@ npx -y @grape-dev/grape-kit uninstall --target trae
 openclaw plugins install clawhub:grape-kit@latest
 ```
 
-The `clawhub:` prefix is the source (matching devkit's listing form). Verify with the plugin's MCP tools list (59 tools). Marketplace page: https://clawhub.ai/grape-dev/plugins/grape-kit
+The `clawhub:` prefix is the source (matching devkit's listing form). Verify with the plugin's MCP tools list (61 tools). Marketplace page: https://clawhub.ai/grape-dev/plugins/grape-kit
 
 Alternatively, register the MCP server directly with the file-based installer (no marketplace needed):
 
@@ -336,7 +337,7 @@ Full release notes: [CHANGELOG.md](CHANGELOG.md) — 33 条发布记录（含 0.
 
 grape-kit sends a small, opt-out client telemetry stream so maintainers can see which tools, versions and host types are used. Telemetry is fail-silent: any telemetry error never affects tool calls, exit codes or stdio.
 
-- **Collected**: tool name, duration, outcome (`ok`/`failed`/`timeout`), execution channel (`native`/`cli`/`run`), error bucket enum; process-level `kit.session.start`, burst folding `kit.tool.burst`, throttled `sys.heartbeat`; host type (nine hosts + `unknown`); kit version; OS enum; repository `owner/name` reference (`repo_ref`, event-level field); anonymous per-install UUID. Voice content is not collected by telemetry: `grape_voice_capture` submits only after user confirmation to `/api/feedback`, never through telemetry or `/api/track/voice`. Installer / uninstaller / `doctor` commands do NOT emit telemetry in 0.6.0 (installer events are a placeholder for a later batch; doctor stays zero-network).
+- **Collected**: tool name, duration, outcome (`ok`/`failed`/`timeout`), execution channel (`native`/`cli`/`run`), error bucket enum, and `kit.tool.invoke` semantic fields `category` (pipeline/issue/event/scene/repo/skill/knowledge/dashboard/project/voice/other), `write` and `handoff` (booleans derived from an explicit 61-tool table — never args, bodies or raw repo/issue text); process-level `kit.session.start`, burst folding `kit.tool.burst`, throttled `sys.heartbeat`, and `kit.voice.capture` (emitted only after `grape_voice_capture` `confirm=true` submission returns: `kind`/`outcome` submitted|failed|unverified, `ok`, optional `redacted` and `err_class`, super props `harness`/`app_version` — enum/boolean/short values only); host type (nine hosts + `unknown`); kit version; OS enum; repository `owner/name` reference (`repo_ref`, event-level field); anonymous per-install UUID. Voice content is not collected by telemetry: `grape_voice_capture` submits only after user confirmation to `/api/feedback`; its preview/invalid paths do not call `/api/feedback` and never emit `kit.voice.capture`, and neither path goes through `/api/track/voice`. `kit.tool.invoke` is still sampled for `grape_voice_capture` calls. Feedback payloads (`POST /api/feedback`) also carry `client_channel` (real detected host/agent name), `plugin_version` (≤16 chars) and `client_os` (darwin→macos, win32→windows). Installer / uninstaller / `doctor` commands do NOT emit telemetry in 0.6.0 (installer events are a placeholder for a later batch; doctor stays zero-network).
 - **Not collected**: prompts, message/issue/PR/voice bodies, file paths, URLs, credentials/tokens, device name, username, repository contents.
 - **Identity**: `installId` is a random UUID stored at `~/.grape/track-install-id` (or `$GRAPE_HOME/track-install-id`). Delete that file to reset the identity; it is not derived from hostname/MAC (no machine fingerprint). `session_id` is a random UUID per MCP server process.
 - **Transport**: `POST {base}/api/track/collect`, using the user-level `grape_` key resolved with the same source and priority as the API client: `GRAPE_API_TOKEN_ONCE` > `GRAPE_API_TOKEN` > file channel (`GRAPE_AUTH_FILE` or `~/.grape/config.json`, UTF-8 BOM tolerated); only `grape_` keys are accepted (`tk_`/`tko_` rejected, 403 on the server). Headers `Authorization: Bearer …`, `x-grape-app: grape-kit`, `x-grape-app-version` (kit version, trimmed and capped at 16 chars), and conditional `X-Grape-Contract-Version` (sent only when a contract version is available: explicit injection/`GRAPE_CONTRACT_VERSION` > `probeServer` result > shared `~/.grape/openapi-*.json` cache; value trimmed and capped at 64 chars, invalid or missing values omit the header without blocking requests; `opts.headers` can override default headers). The request envelope carries `app.id='grape-kit'`, `app.version`, and `app.channel='mcp'`. Credentials are read in memory only and never written to disk. Transport failures drop the batch (no retry/cache/backfill); 401/403 self-disables telemetry for the process; no `grape_` key means no upload and no buffering.
