@@ -159,6 +159,7 @@ test('T6 session-credential：env tko_ 命中（掩码）/ 文件通道命中 / 
     assert.ok(!envHit.detail.includes('tko_sessionToken123'), '必须掩码')
     assert.ok(envHit.detail.includes('*******'), '掩码应统一为固定 *******')
     assert.ok(!envHit.detail.includes('tko_se'), '不得回显 slice(0,6) 前缀')
+    assert.ok(!envHit.detail.includes('tko_sessionToken123'.slice(0, 8)), '不得回显 slice(0,8) 前缀')
     assert.ok(!envHit.detail.includes('tk****'), '不得再出现首尾 2 位+星')
 
     const p = writeAuth(cwd, JSON.stringify({ token: 'tko_fromFile123456' }))

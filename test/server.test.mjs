@@ -356,3 +356,32 @@ test('#105 server 错误消息（message/detailErrors/hint）脱敏：tk_/grape_
     await client.close()
   })
 })
+
+test('#105 server 错误出口保留工具名恢复指引，仅抹除敏感值', async () => {
+  const tok = 'tko_err_secret_9876'
+  const hint = '用 grape_takeover_start 重开接管；换券用 grape_git_credential；审核决策用 grape_review_pass'
+  await withNative('taskStatus', async () => {
+    throw new GrapeApiError(`grape API 500: 回显 ${tok}`, { status: 500, hint })
+  }, async () => {
+    const client = await pair({})
+    const res = await client.callTool({ name: 'grape_get_task_status', arguments: { seq: 1 } })
+    assert.equal(res.isError, true)
+    const text = res.content[0].text
+    assert.ok(text.includes(hint), `错误提示的工具名指引必须保留：${text}`)
+    assert.ok(!text.includes(tok), text)
+    await client.close()
+  })
+})
+
+test('#105 server 常规成功渲染出口统一脱敏：工具渲染文本中的 token 片段不回显', async () => {
+  const tok = 'tk_render_visible_12345'
+  const client = await pair({
+    runGrape: async () => ({ json: [{ number: 7, title: `回调 ${tok}`, state: 'open' }] }),
+  })
+  const res = await client.callTool({ name: 'grape_list_issues', arguments: { owner: 'a', repo: 'b' } })
+  assert.equal(res.isError, undefined, res.content?.[0]?.text)
+  const text = res.content[0].text
+  assert.ok(!text.includes(tok), `常规 render 不得回显 token：${text}`)
+  assert.ok(text.includes('*******'), text)
+  await client.close()
+})

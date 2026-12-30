@@ -16,7 +16,6 @@ test('#105 render 单源掩码：MASKED_TOKEN / maskSecret 多长度与空前缀
   for (const tok of ['a', 'tk_1', 'tko_short', 'grape_mid_123', `grape_${'a'.repeat(64)}`, 'Bearer-like-secret']) {
     assert.equal(maskSecret(tok), MASKED_TOKEN, `非空 token 应统一为 *******：${tok}`)
   }
-  assert.ok(!read('src/render.mjs').includes('slice(0, 2)****'), '不得保留首尾前缀掩码')
   assert.ok(!read('src/takeover-doctor.mjs').includes('maskToken'), 'doctor 不得再自带 maskToken 两套实现')
 })
 

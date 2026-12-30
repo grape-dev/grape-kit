@@ -746,6 +746,10 @@ test('#105 README 双语 / SKILL / CHANGELOG Unreleased 记录固定 ******* 展
     assert.ok(md.includes('*******'), `${name} 应写固定掩码 *******`)
     assert.match(md, /maskSecret/, `${name} 应披露单源 maskSecret`)
     assert.match(md, /placeholder|占位/, `${name} 应说明用刚输入的 Key 替换占位符`)
+    assert.match(md, /setx GRAPE_API_TOKEN "/, `${name} 的 Windows setx 模板应为空格分隔语法（setx VAR "value"）`)
+    assert.doesNotMatch(md, /setx GRAPE_API_TOKEN=/, `${name} 不得把 POSIX export 的 = 误套到 setx`)
+    assert.match(md, /工具名|tool names?/i, `${name} 应说明脱敏不误伤 grape_* 工具名`)
+    assert.match(md, /token_expires_at/, `${name} 应说明非敏感字段（token_expires_at 等）保留`)
   }
   for (const skillPath of ['skills/grape-remote/SKILL.md', 'integrations/atomcode/plugins/grape-kit/skills/grape-remote/SKILL.md']) {
     const skill = read(skillPath)
@@ -759,12 +763,17 @@ test('#105 README 双语 / SKILL / CHANGELOG Unreleased 记录固定 ******* 展
   const body = next === -1 ? md.slice(at) : md.slice(at, at + 1 + next)
   for (const [re, what] of [
     [/#105/, '#105 条目'],
-    [/\*\*\*\*\*\*\*/, '固定 ******* 掩码'],
+    [/\*{7}/, '固定 ******* 掩码'],
     [/maskSecret/, 'maskSecret 单源'],
     [/fallbackJson|兜底/, '兜底递归脱敏'],
     [/auth init/, 'auth init 占位'],
+    [/setx GRAPE_API_TOKEN "/, 'setx 空格分隔语法'],
+    [/工具名|tool names?/i, '脱敏不误伤工具名'],
+    [/token_expires_at/, '非敏感字段豁免'],
+    [/apiUpload|常规渲染/, '常规展示出口统一脱敏'],
     [/secret-display\.test\.mjs|setup\.test\.mjs/, '测试锚定'],
   ]) {
     assert.match(body, re, `CHANGELOG Unreleased 应记录 ${what}`)
   }
+  assert.doesNotMatch(body, /setx GRAPE_API_TOKEN=/, 'CHANGELOG 不得保留 setx = 写法')
 })

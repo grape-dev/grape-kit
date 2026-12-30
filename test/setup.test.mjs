@@ -290,7 +290,8 @@ test('Issue #20 auth init 写入 GRAPE_HOME/config.json（权限 600）并打印
   }
   // env 通道指引按平台分流：POSIX 打印 export，Windows 打印 setx（并提示需重启宿主）
   if (process.platform === 'win32') {
-    assert.match(r.stdout, /setx GRAPE_API_TOKEN=/, 'Windows 应打印 setx 设置命令')
+    assert.match(r.stdout, /setx GRAPE_API_TOKEN "/, 'Windows 应打印 setx VAR "value" 空格分隔语法')
+    assert.doesNotMatch(r.stdout, /setx GRAPE_API_TOKEN=/, 'Windows setx 不得套用 POSIX 的 = 语法')
     assert.match(r.stdout, /重启/, 'setx 只对新进程生效，应提示重启')
   } else {
     assert.match(r.stdout, /export GRAPE_API_TOKEN=/, 'POSIX 应打印 export 设置命令')
@@ -381,7 +382,7 @@ test('QA#可疑3 auth init 非 TTY 输出掩码 token：明文不落 CI 日志�
   assert.equal(r.status, 0, r.stderr)
   assert.doesNotMatch(r.stdout, /grape_fake_init/, '非 TTY 不得把 token 明文打进 stdout')
   assert.doesNotMatch(r.stdout, /grape_\*{2,}/, '不得回显前缀加星的旧掩码形态')
-  assert.match(r.stdout, /export GRAPE_API_TOKEN="\*\*\*\*\*\*\*"|setx GRAPE_API_TOKEN="\*\*\*\*\*\*\*"/, 'env 通道应输出固定 ******* 占位命令')
+  assert.match(r.stdout, /export GRAPE_API_TOKEN="\*{7}"|setx GRAPE_API_TOKEN "\*{7}"/, 'env 通道应输出固定 ******* 占位命令')
   assert.match(r.stdout, /用刚输入的 Key 替换/, '应说明用刚输入的 Key 替换占位符')
   assert.match(r.stdout, /文件通道/, '应说明 token 已写入文件通道')
   // 文件通道照常写入（掩码只影响回显，不影响落盘目标）
@@ -401,13 +402,19 @@ test('#105 auth init TTY/非 TTY 同口径：均只输出 ******* 占位与替�
       assert.ok(!out.includes(tok.slice('grape_'.length, 'grape_'.length + 4)), `${label} 不得回显 token 前缀`)
       assert.doesNotMatch(out, /grape_\*{2,}/, `${label} 不得回显旧掩码形态`)
       assert.ok(out.includes('*******'), `${label} 应输出固定占位符`)
-      assert.match(out, /export GRAPE_API_TOKEN="\*\*\*\*\*\*\*"|setx GRAPE_API_TOKEN="\*\*\*\*\*\*\*"/, `${label} 应输出占位 env 命令`)
+      assert.match(out, /export GRAPE_API_TOKEN="\*{7}"|setx GRAPE_API_TOKEN "\*{7}"/, `${label} 应输出占位 env 命令`)
       assert.match(out, /用刚输入的 Key 替换/, `${label} 应说明替换占位符`)
       assert.match(out, /文件通道/, `${label} 应说明 token 已写入文件通道`)
       const written = JSON.parse(readFileSync(join(grapeHome, 'config.json'), 'utf8'))
       assert.equal(written.token, tok, '文件通道仍写真实 token')
     }
   }
+})
+
+test('#105 Windows setx 语法为空格分隔（setx VAR "value"），源码/文档不得出现 = 写法', () => {
+  const src = readFileSync(SETUP, 'utf8')
+  assert.match(src, /setx GRAPE_API_TOKEN "\$\{MASKED_TOKEN\}"/, 'Windows setx 应为 setx GRAPE_API_TOKEN "*******"（空格分隔）')
+  assert.doesNotMatch(src, /setx GRAPE_API_TOKEN=/, '不得把 POSIX export 的 = 误套到 setx')
 })
 
 /* ── QA 复审（PR #11）P1：auth init 写入目标必须与 resolveCredentials 解析目标一致 ── */

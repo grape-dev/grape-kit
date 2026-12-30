@@ -62,6 +62,8 @@ test('换券写 askpass（0700）、内嵌到期 epoch，返回值/渲染不回�
     assert.match(out, /GIT_ASKPASS/)
     assert.ok(!out.includes(PASSWORD), '渲染不得含明文口令')
     assert.ok(!out.includes(PASSWORD.slice(0, 8)), '渲染不得含口令前缀')
+    assert.ok(!out.includes(PASSWORD.slice(0, 6)), '渲染不得含 6 位前缀')
+    assert.ok(!out.includes(`${PASSWORD.slice(0, 2)}*****`), '渲染不得出现前缀+星掩码形态')
     assert.ok(out.includes('*******'), '渲染应呈现固定 *******')
   } finally { rmSync(ws, { recursive: true, force: true }) }
 })

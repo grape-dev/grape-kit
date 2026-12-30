@@ -677,3 +677,37 @@ test('#105 apiRequest 错误 detail 脱敏：tk_/grape_/Bearer 片段不回显�
     globalThis.fetch = origFetch
   }
 })
+
+test('#105 apiUpload 校验 detailErrors 与 message 同步脱敏，工具指引保留', async () => {
+  const origFetch = globalThis.fetch
+  const secret = 'tk_upload_secret_123456'
+  globalThis.fetch = async () => new Response(JSON.stringify({
+    detail: {
+      message: `上传失败 ${secret}`,
+      errors: [`字段错误 ${secret}`, '请用 grape_upload_skill 重新上传'],
+    },
+  }), { status: 422, headers: { 'content-type': 'application/json' } })
+  try {
+    await assert.rejects(
+      apiUpload('/api/skills/upload', new FormData(), {
+        env: {
+          GRAPE_AUTH_FILE: '/nonexistent/x.json',
+          GRAPE_API_TOKEN: 'grape_fake_for_api',
+          GRAPE_BASE_URL: 'https://grape.test',
+        },
+      }),
+      (e) => {
+        assert.equal(e.status, 422)
+        assert.ok(!e.message.includes(secret), e.message)
+        assert.ok(e.message.includes('*******'), e.message)
+        assert.equal(e.detailErrors.length, 2)
+        assert.ok(!e.detailErrors[0].includes(secret), e.detailErrors[0])
+        assert.ok(e.detailErrors[0].includes('*******'), e.detailErrors[0])
+        assert.equal(e.detailErrors[1], '请用 grape_upload_skill 重新上传', '工具名指引不得被抹除')
+        return true
+      },
+    )
+  } finally {
+    globalThis.fetch = origFetch
+  }
+})
