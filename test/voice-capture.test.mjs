@@ -797,6 +797,11 @@ test('Issue #108 文档同步：README 双语 61 工具 + kit.voice.capture/clie
   for (const re of [/### (Added|Changed)/, /#108/, /kit\.voice\.capture/, /grape_voice_mine/, /grape_voice_retract/, /client_channel/, /plugin_version/, /client_os/, /category/, /write/, /handoff/, /59\s*→\s*61|61 工具/]) {
     assert.match(body, re, `CHANGELOG Unreleased 应记录 #108：${re}`)
   }
+  assert.match(body, /`kit` 客户端/, 'CHANGELOG Unreleased 产品名应为 `kit` 客户端')
+  assert.doesNotMatch(body, /`kt` 客户端/, 'CHANGELOG Unreleased 不得残留误写 `kt` 客户端')
+  const toolsSrc = read('src/tools.mjs')
+  assert.match(toolsSrc, /import \{[^}]*FEEDBACK_MINE_DEFAULT_PAGE_SIZE[^}]*FEEDBACK_MINE_MAX_PAGE_SIZE[^}]*\} from '\.\/api\.mjs'/, 'tools.mjs 应复用 api.mjs 导出的分页常量')
+  assert.doesNotMatch(toolsSrc, /const FEEDBACK_MINE_(?:DEFAULT|MAX)_SIZE\b/, 'tools.mjs 不得重复定义 feedbackMine 分页常量')
   const pkg = JSON.parse(read('package.json'))
   assert.equal(pkg.version, '0.6.1-next.1', '本单不 bump 版本')
   for (const rel of [

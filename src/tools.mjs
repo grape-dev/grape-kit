@@ -23,7 +23,7 @@ import {
 import { basename, join, resolve, dirname, isAbsolute, resolve as resolvePath } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { zipDirectory } from './zip.mjs'
-import { api, apiRequest, getBaseUrl, AGENT_TYPES, normalizeTriggerAgent, GrapeApiError, AUTH_SESSION, AUTH_ANY, verifyCreatedIssue, credentialScopePayload } from './api.mjs'
+import { api, apiRequest, getBaseUrl, AGENT_TYPES, normalizeTriggerAgent, GrapeApiError, AUTH_SESSION, AUTH_ANY, verifyCreatedIssue, credentialScopePayload, FEEDBACK_MINE_DEFAULT_PAGE_SIZE, FEEDBACK_MINE_MAX_PAGE_SIZE } from './api.mjs'
 import { materializeSkillAssets, materializeTakeoverScripts, materializeTakeoverToken, SKILL_ROOT_DIRNAME, SCRIPTS_DIRNAME, TAKEOVER_TOKEN_FILENAME } from './skill-materialize.mjs'
 import { runTakeoverDoctor } from './takeover-doctor.mjs'
 import { ensureIgnored, GitIgnoreError } from './git-ignore.mjs'
@@ -1849,9 +1849,6 @@ export function applyDeliveryVerdict(json, delivery) {
   return out
 }
 
-
-const FEEDBACK_MINE_DEFAULT_SIZE = 10
-const FEEDBACK_MINE_MAX_SIZE = 50
 
 function feedbackFailureNextStep(status, action) {
   const s = Number(status || 0)
@@ -4431,7 +4428,7 @@ export const TOOLS = [
       const rawPage = Number(a?.page)
       const rawSize = Number(a?.size)
       const page = Number.isInteger(rawPage) && rawPage > 0 ? rawPage : 1
-      const size = Number.isInteger(rawSize) && rawSize > 0 ? Math.min(FEEDBACK_MINE_MAX_SIZE, rawSize) : FEEDBACK_MINE_DEFAULT_SIZE
+      const size = Number.isInteger(rawSize) && rawSize > 0 ? Math.min(FEEDBACK_MINE_MAX_PAGE_SIZE, rawSize) : FEEDBACK_MINE_DEFAULT_PAGE_SIZE
       const A = deps.apiModule || api
       let raw
       try {
