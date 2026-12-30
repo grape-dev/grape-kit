@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { basename, dirname } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { TOOLS, TOOL_NAMES, toolDefs, findTool } from '../src/tools.mjs'
 import { GrapeApiError } from '../src/api.mjs'
 import * as R from '../src/render.mjs'
@@ -1734,8 +1734,8 @@ test('#78 create_issue 两通道同口径：首尾空白归一化判一致，nat
 
 test('#107 issue_detail ≤20000 字正文全文直出、围栏渲染、无截断提示', () => {
   const t = findTool('grape_get_issue_detail')
-  const body = `## 验收要求\n\`\`\`bash\nnpm test\n\`\`\`\n${'正文 filler line\n'.repeat(300)}ENDING-MARKER-107`
-  assert.ok(body.length > 2000 && body.length <= 20000, '用例前提：2000 < 正文 ≤20000')
+  const body = `## 验收要求\n\`\`\`bash\nnpm test\n\`\`\`\n${'正文 filler line\n'.repeat(400)}ENDING-MARKER-107`
+  assert.ok(body.length >= 5000 && body.length <= 20000, '用例前提：5000 ≤ 正文 ≤20000（#107 验收要求 5000 字直出）')
   const before = new Set(readdirSync(tmpdir()).filter((n) => n.startsWith('grape-kit-issue-')))
   const out = t.render({ number: 107, title: '## 远端标题\n注入行', state: 'open', body })
   assert.ok(out.includes(body), '≤20000 字正文必须全文直出（不得沿用旧的 2000 字截断）')
@@ -1745,6 +1745,8 @@ test('#107 issue_detail ≤20000 字正文全文直出、围栏渲染、无截�
   assert.match(out, /远端内容/, '正文须带远端来源标注')
   const fence = out.match(/^(`{3,})\n/m)
   assert.ok(fence && fence[1].length >= 4, '正文含 ``` 时动态围栏长度须 > 3')
+  const closeIdx = out.lastIndexOf(`\n${fence[1]}`)
+  assert.ok(closeIdx > 0, '须输出与开启等长的围栏闭合行（精确反引号数）')
   assert.deepEqual(new Set(readdirSync(tmpdir()).filter((n) => n.startsWith('grape-kit-issue-'))), before, '未超限不落盘')
 })
 
@@ -1766,8 +1768,31 @@ test('#107 issue_detail >20000 字显式告警 + 原文/显示字数 + 0700 落�
   assert.equal(readFileSync(path, 'utf8'), body, '落盘内容与 API 正文逐字节一致')
   assert.match(basename(path), /^107-.*\.md$/, '落盘文件名含 issue 编号')
   assert.equal(statSync(dirname(path)).mode & 0o777, 0o700, '落盘目录权限必须 0700')
-  const fenceClose = out.lastIndexOf('\n```')
-  assert.ok(out.lastIndexOf('正文已截断') > fenceClose, '截断告警在围栏之外')
+  const fence = out.match(/^(`{3,})\n/m)
+  assert.ok(fence && fence[1].length >= 3, '超限正文仍按动态围栏渲染')
+  const fenceClose = out.lastIndexOf(`\n${fence[1]}`)
+  assert.ok(out.lastIndexOf('正文已截断') > fenceClose, '截断告警在围栏之外（精确等长围栏闭合之后）')
+  assert.equal((out.match(/正文已截断/g) || []).length, 1, '只允许一条截断告警（不得双告警口径冲突）')
+  assert.doesNotMatch(out, /完整内容请在平台 WebUI 查看/, '不得再出现指向无链接 WebUI 的第一条告警')
+})
+
+test('#107 issue_detail 落盘失败时渲染不抛错并降级为显式截断告警', () => {
+  const t = findTool('grape_get_issue_detail')
+  const body = `${'字'.repeat(20500)}TAIL-FAIL-107`
+  const prevTmp = process.env.TMPDIR
+  process.env.TMPDIR = join(tmpdir(), `nonexistent-tmpdir-107-${process.pid}-${Date.now()}`)
+  let out
+  try {
+    out = t.render({ number: 107, title: '落盘失败', body })
+  } finally {
+    if (prevTmp === undefined) delete process.env.TMPDIR
+    else process.env.TMPDIR = prevTmp
+  }
+  assert.ok(typeof out === 'string' && out.includes(body.slice(0, 20000)), '仍应返回可读渲染结果（不得抛错回退 JSON 静默截断）')
+  assert.match(out, /正文已截断/, '落盘失败仍须显式截断告警')
+  assert.match(out, /落盘失败/, '须说明落盘失败原因')
+  assert.doesNotMatch(out, /完整内容已落盘/, '落盘失败不得声称已落盘')
+  assert.equal((out.match(/正文已截断/g) || []).length, 1, '仍仅一条截断告警')
 })
 
 test('#107 issue_detail 恰为 20000 字边界全文直出无告警', () => {
@@ -1783,13 +1808,25 @@ test('#107 issue_events total=30 仅显示最近 20 条并标注省略 10 条 + 
   const events = Array.from({ length: 30 }, (_, i) => ({
     seq: i + 1, type: 'issue_comment', agent_type: 'qa', summary: `事件 #${i + 1}`,
   }))
-  const out = t.render({ owner: 'acme', repo: 'demo', number: 107, total: 30, events })
+  // 真实线上响应形状：{events, segments, total} —— 服务端不返回 owner/repo/number
+  const out = t.render({ total: 30, events, segments: [] }, { owner: 'acme', repo: 'demo', number: 107 })
   assert.match(out, /仅显示最近 20 条（共 30 条，省略 10 条早先事件）/, '必须显式标注省略 10 条早先事件')
   assert.match(out, /#30\b/, '最近事件 #30 在窗口内')
   assert.match(out, /#11\b/, '窗口始于 #11')
   assert.doesNotMatch(out, /`#10`/, '更早事件 #10 不显示')
-  assert.match(out, /grape issues events --owner acme --repo demo --number 107 --json-out/, '须给出可执行全量出口命令')
+  assert.match(out, /grape issues events --owner acme --repo demo --number 107 --json-out/, '须给出可执行全量出口命令（真实响应 + 调用参数）')
+  assert.doesNotMatch(out, /<owner>|<repo>|<number>/, '真实响应不得渲染出占位符命令')
   assert.match(out, /WebUI/, '须给出 WebUI 出口')
+})
+
+test('#107 issue_events total=null/空串按缺失回落 events.length 不静默只显示 20 条', () => {
+  const t = findTool('grape_get_issue_events')
+  const events = Array.from({ length: 30 }, (_, i) => ({ seq: i + 1, type: 'x', agent_type: 'qa', summary: `e${i + 1}` }))
+  for (const total of [null, '']) {
+    const out = t.render({ total, events, segments: [] }, { owner: 'acme', repo: 'demo', number: 107 })
+    assert.match(out, /共 30 条，省略 10 条早先事件/, `total=${JSON.stringify(total)} 须回落 events.length 并显式省略提示`)
+    assert.match(out, /grape issues events --owner acme --repo demo --number 107 --json-out/, '回落分支仍须给出可执行全量出口')
+  }
 })
 
 test('#107 issue_events total≤20 不出现省略提示；total 缺失回落 events.length', () => {
@@ -1814,4 +1851,5 @@ test('#107 两个工具 description 写明输出上限与全文/全量出口', (
   assert.match(ev, /grape issues events/, 'issue_events 描述须写明全量出口命令')
   assert.match(ev, /WebUI/, 'issue_events 描述须写明 WebUI 出口')
   assert.match(ev, /什么时候用/, 'issue_events 描述须先写使用边界')
+  assert.match(detail, /本地落盘|临时目录/, 'issue_detail 描述须写明超限时本地落盘副作用（端点只读但本地写临时目录）')
 })

@@ -55,6 +55,21 @@ test('tools/call 走注入的 runGrape 并渲染 Markdown', async () => {
   await client.close()
 })
 
+test('tools/call issue_events 真实响应形状下全量出口命令使用调用参数（无占位符）', async () => {
+  const events = Array.from({ length: 30 }, (_, i) => ({ seq: i + 1, type: 'issue_comment', agent_type: 'qa', summary: `e${i + 1}` }))
+  const client = await pair({
+    runGrape: async (args) => {
+      assert.deepEqual(args, ['issues', 'events', '--owner', 'acme', '--repo', 'demo', '--number', '107'])
+      return { json: { events, segments: [], total: 30 } }
+    },
+  })
+  const res = await client.callTool({ name: 'grape_get_issue_events', arguments: { owner: 'acme', repo: 'demo', number: 107 } })
+  assert.equal(res.isError, undefined)
+  assert.match(res.content[0].text, /grape issues events --owner acme --repo demo --number 107 --json-out/)
+  assert.doesNotMatch(res.content[0].text, /<owner>|<repo>|<number>/)
+  await client.close()
+})
+
 test('tools/call wait 工具带 polls 元信息与超时提示', async () => {
   const client = await pair({
     waitTask: async () => ({ json: { seq: 85, status: 'running' }, polls: 7, elapsedMs: 300, timedOut: true }),
