@@ -15,6 +15,10 @@ import {
   QUEUE_MAX,
   EVENT_CATALOG,
   HARNESSES,
+  TOOL_CATEGORIES,
+  TOOL_SEMANTICS,
+  VOICE_CAPTURE_KINDS,
+  VOICE_CAPTURE_OUTCOMES,
   sanitizeProps,
   validateRepoRef,
   extractRepoRef,
@@ -129,7 +133,19 @@ test('组1 脱敏：键/值黑名单、嵌套整键丢弃、>20 拒收、>128 �
 
   for (const name of TOOL_NAMES) {
     assert.equal(sanitizeProps({ tool: name }).props.tool, name, `真实工具名零误伤：${name}`)
+    const sem = TOOL_SEMANTICS[name]
+    assert.ok(sem, `工具语义映射应覆盖 ${name}`)
+    assert.ok(TOOL_CATEGORIES.includes(sem.category), `${name} category 应属枚举：${sem.category}`)
+    assert.equal(typeof sem.write, 'boolean', `${name} write 应为 boolean`)
+    assert.equal(typeof sem.handoff, 'boolean', `${name} handoff 应为 boolean`)
   }
+  assert.ok(TOOL_CATEGORIES.includes('voice'), 'category 枚举应含 voice')
+  assert.deepEqual(TOOL_SEMANTICS.grape_trigger_pipeline, { category: 'pipeline', write: true, handoff: true })
+  assert.deepEqual(TOOL_SEMANTICS.grape_list_issues, { category: 'issue', write: false, handoff: false })
+  assert.deepEqual(TOOL_SEMANTICS.grape_voice_mine, { category: 'voice', write: false, handoff: false })
+  assert.deepEqual(TOOL_SEMANTICS.grape_voice_retract, { category: 'voice', write: true, handoff: false })
+  assert.deepEqual(TOOL_SEMANTICS.grape_upload_skill, { category: 'skill', write: true, handoff: false })
+  assert.deepEqual(TOOL_SEMANTICS.grape_takeover_finish, { category: 'pipeline', write: true, handoff: true })
   for (const [name, def] of Object.entries(EVENT_CATALOG)) {
     assert.ok(def.schema, `${name} 目录应携带 schema`)
     for (const field of def.props) {
@@ -162,6 +178,25 @@ test('组1 脱敏：键/值黑名单、嵌套整键丢弃、>20 拒收、>128 �
     EVENT_CATALOG['kit.session.start'].schema.app_version,
     'kit.tool.invoke.app_version schema 应与 kit.session.start 对齐',
   )
+  for (const field of ['category', 'write', 'handoff']) {
+    assert.ok(EVENT_CATALOG['kit.tool.invoke'].props.includes(field), `kit.tool.invoke props 应声明 ${field}`)
+  }
+  assert.deepEqual(EVENT_CATALOG['kit.tool.invoke'].schema.category, { type: 'enum', values: TOOL_CATEGORIES })
+  assert.equal(EVENT_CATALOG['kit.tool.invoke'].schema.write.type, 'boolean')
+  assert.equal(EVENT_CATALOG['kit.tool.invoke'].schema.handoff.type, 'boolean')
+  const voice = EVENT_CATALOG['kit.voice.capture']
+  assert.ok(voice, '事件目录应新增 kit.voice.capture')
+  assert.deepEqual(voice.schema.kind, { type: 'enum', values: VOICE_CAPTURE_KINDS })
+  assert.deepEqual(voice.schema.outcome, { type: 'enum', values: VOICE_CAPTURE_OUTCOMES })
+  assert.equal(voice.schema.ok.type, 'boolean')
+  assert.equal(voice.schema.redacted.type, 'boolean')
+  assert.deepEqual(voice.schema.err_class, { type: 'enum', values: ['api_4xx', 'api_5xx', 'api_timeout', 'cli_error', 'local_error'] })
+  assert.deepEqual(voice.schema.harness, EVENT_CATALOG['kit.session.start'].schema.harness)
+  assert.deepEqual(voice.schema.app_version, EVENT_CATALOG['kit.session.start'].schema.app_version)
+  for (const forbidden of ['title', 'description', 'body', 'prompt', 'message', 'repo', 'owner', 'user', 'issue', 'installId']) {
+    assert.equal(voice.props.includes(forbidden), false, `kit.voice.capture props 不得含 ${forbidden}`)
+    assert.equal(Object.hasOwn(voice.schema, forbidden), false, `kit.voice.capture schema 不得含 ${forbidden}`)
+  }
 
   const clamped = tr.track('kit.tool.invoke', {
     tool: 'x'.repeat(100),
@@ -752,12 +787,12 @@ test('组15 遥测契约头：注入 trim/非法省略/≤64 截断、共享 ~/.
   assert.equal(noSource.body.app.channel, 'mcp')
 })
 
-test('组14 voice 遥测下线：kit.voice.submit 目录与 trackVoiceSubmit 均移除，其余四事件保留', async () => {
+test('组14 voice 遥测下线：kit.voice.submit 目录与 trackVoiceSubmit 均移除，保留既有四事件并新增 kit.voice.capture', async () => {
   const mod = await import('../src/telemetry.mjs')
   assert.deepEqual(
     Object.keys(EVENT_CATALOG).sort(),
-    ['kit.session.start', 'kit.tool.burst', 'kit.tool.invoke', 'sys.heartbeat'],
-    '事件目录应保留 4 项非 voice 事件',
+    ['kit.session.start', 'kit.tool.burst', 'kit.tool.invoke', 'kit.voice.capture', 'sys.heartbeat'],
+    '事件目录应保留既有 4 项并新增 kit.voice.capture',
   )
   assert.equal('trackVoiceSubmit' in mod, false, '不得再导出 kit.voice.submit 发射函数')
   assert.equal('VOICE_KIND_VALUES' in mod, false, 'voice kind 常量随 voice 遥测下线移除')
@@ -767,5 +802,69 @@ test('组14 voice 遥测下线：kit.voice.submit 目录与 trackVoiceSubmit 均
   assert.ok(invoke, 'kit.tool.invoke 遥测不回归')
   assert.equal(invoke.name, 'kit.tool.invoke')
   assert.equal(invoke.props.tool, 'grape_voice_capture')
+  tr.dispose()
+})
+
+test('组16 kit.voice.capture 事件：schema 归一、无敏感键、enum/布尔非法值剔除、opt-out 静默', () => {
+  const tr = createTelemetry({ env: baseEnv(), autoStart: false, autoFlush: false })
+  const ev = tr.track('kit.voice.capture', {
+    kind: 'wish', outcome: 'submitted', ok: true, redacted: true, err_class: 'api_4xx',
+  })
+  assert.ok(ev, '合法 kit.voice.capture 应入队')
+  assert.equal(ev.name, 'kit.voice.capture')
+  assert.equal(ev.type, 'action')
+  assert.equal(ev.props.kind, 'wish')
+  assert.equal(ev.props.outcome, 'submitted')
+  assert.equal(ev.props.ok, true)
+  assert.equal(ev.props.redacted, true)
+  assert.equal(ev.props.err_class, 'api_4xx')
+  assert.ok(ev.props.harness)
+  assert.ok(ev.props.app_version)
+  for (const forbidden of ['title', 'description', 'body', 'prompt', 'message', 'repo', 'owner', 'user', 'issue', 'installId']) {
+    assert.equal(Object.hasOwn(ev.props, forbidden), false, `事件 props 不得含 ${forbidden}`)
+  }
+  assert.equal(JSON.stringify(ev).includes('installId'), false, '事件不得夹带 installId')
+
+  const bad = tr.track('kit.voice.capture', {
+    kind: 'secret_kind', outcome: 'bogus', ok: 'yes', redacted: 1, err_class: 'nope',
+  })
+  assert.ok(bad, '非法枚举值应被剔除而非整条丢弃')
+  for (const field of ['kind', 'outcome', 'ok', 'redacted', 'err_class']) {
+    assert.equal(Object.hasOwn(bad.props, field), false, `非法 ${field} 应剔除`)
+  }
+  tr.dispose()
+
+  const disabled = createTelemetry({ env: baseEnv({ GRAPE_TELEMETRY: '0' }), autoStart: false, autoFlush: false })
+  assert.equal(disabled.track('kit.voice.capture', { kind: 'complaint', outcome: 'submitted', ok: true }), null)
+  assert.equal(disabled.peekQueue().length, 0, 'opt-out 时事件不入队')
+  disabled.dispose()
+})
+
+test('组17 kit.tool.invoke 语义字段：category/write/handoff 随工具名派生且不发 args/正文，repo_ref 仍走信封', () => {
+  const tr = createTelemetry({ env: baseEnv(), autoStart: false, autoFlush: false })
+  const ev = tr.trackToolInvoke({
+    name: 'grape_trigger_pipeline', durationMs: 12, outcome: 'ok', channel: 'run', repoRef: 'acme/demo',
+  })
+  assert.ok(ev)
+  assert.equal(ev.props.category, 'pipeline')
+  assert.equal(ev.props.write, true)
+  assert.equal(ev.props.handoff, true)
+  assert.equal(ev.repo_ref, 'acme/demo')
+  assert.equal(Object.hasOwn(ev.props, 'args'), false)
+  assert.equal(Object.hasOwn(ev.props, 'body'), false)
+  assert.equal(Object.hasOwn(ev.props, 'description'), false)
+
+  const mine = tr.trackToolInvoke({ name: 'grape_voice_mine', durationMs: 3, outcome: 'ok', channel: 'run' })
+  assert.equal(mine.props.category, 'voice')
+  assert.equal(mine.props.write, false)
+  assert.equal(mine.props.handoff, false)
+  const retract = tr.trackToolInvoke({ name: 'grape_voice_retract', durationMs: 3, outcome: 'ok', channel: 'run' })
+  assert.equal(retract.props.category, 'voice')
+  assert.equal(retract.props.write, true)
+  assert.equal(retract.props.handoff, false)
+  const unknown = tr.trackToolInvoke({ name: 'grape_nope', durationMs: 1, outcome: 'failed', channel: 'cli', errClass: 'local_error' })
+  assert.equal(unknown.props.category, 'other')
+  assert.equal(unknown.props.write, false)
+  assert.equal(unknown.props.handoff, false)
   tr.dispose()
 })

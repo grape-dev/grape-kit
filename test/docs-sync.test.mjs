@@ -661,3 +661,52 @@ test('Issue #101 README 双语遥测传输契约：统一 app/版本/条件契�
     assert.match(telem, /app\.channel[^\n]*mcp|mcp[^\n]*app\.channel|app: \{[^}]*channel: 'mcp'/, `${name} 应写明信封 app.channel='mcp'`)
   }
 })
+
+/* ── Issue #108：kit.voice.capture / feedback 上下文 / mine·retract / tool.invoke 语义字段 ── */
+
+test('Issue #108 CHANGELOG Unreleased 与双语 README / skill 同步（不 bump 版本）', () => {
+  const md = read('CHANGELOG.md')
+  const at = md.search(/^## Unreleased$/m)
+  assert.ok(at >= 0, 'CHANGELOG.md 必须保留 ## Unreleased 段')
+  const firstVersion = md.search(/^## \d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)? \(/m)
+  const body = md.slice(at, firstVersion)
+  for (const re of [
+    /### (Added|Changed)/,
+    /#108/,
+    /kit\.voice\.capture/,
+    /grape_voice_mine/,
+    /grape_voice_retract/,
+    /client_channel/,
+    /plugin_version/,
+    /client_os/,
+    /category/,
+    /write/,
+    /handoff/,
+    /59\s*→\s*61|61 工具/,
+  ]) {
+    assert.match(body, re, `CHANGELOG Unreleased 应记录 #108（${re}）`)
+  }
+  const pkg = JSON.parse(read('package.json'))
+  assert.equal(pkg.version, '0.6.1-next.1', '本单只记录 Unreleased，不 bump 版本')
+  for (const [name, re] of [
+    ['README.md', /kit\.voice\.capture/],
+    ['README.zh.md', /kit\.voice\.capture/],
+  ]) {
+    const text = read(name)
+    const telemAt = text.search(/^## (?:Usage statistics \(telemetry\)|使用统计（遥测）)/m)
+    assert.ok(telemAt >= 0, `${name} 应保留遥测披露节`)
+    const telem = text.slice(telemAt)
+    assert.match(telem, re, `${name} 披露节应说明 kit.voice.capture`)
+    assert.match(telem, /client_channel/, `${name} 披露节应说明 client_channel`)
+    assert.match(telem, /preview/i, `${name} 披露节应说明 preview 路径`)
+  }
+  for (const rel of [
+    'skills/grape-remote/SKILL.md',
+    'integrations/atomcode/plugins/grape-kit/skills/grape-remote/SKILL.md',
+    'integrations/atomcode/plugins/grape-kit/skills/grape-remote/references/tool-map.md',
+  ]) {
+    const skill = read(rel)
+    assert.match(skill, /grape_voice_mine/, `${rel} 应同步 grape_voice_mine`)
+    assert.match(skill, /grape_voice_retract/, `${rel} 应同步 grape_voice_retract`)
+  }
+})
