@@ -51,7 +51,7 @@ export const INSTRUCTIONS = `Grape DevOps 流水线遥控（多 agent：vod→is
   换券（有本地写盘副作用，需会话级 tk_/tko_）：\`grape_git_credential\` **不是只读 GET**——它换一次性本仓券（600s）并写 \`.grape/git-askpass.sh\`（Windows \`.cmd\`）与 \`.git/info/exclude\`，用户级 grape_ 403 同样属预期边界，但**不要按「只读端点」预期调用**，交回后无需再换券；
   仓库未纳管导致的 403（无权对该仓库发起 A2A）先用 \`grape_host_repo\` 纳管（需用户确认）。
 - 事件是事实源：QA 打回与评论从 \`grape_get_issue_events\` 读；下一节点是否已派发看 \`handoff.seq\` 与 issue 事件（\`next_seq\` 恒 0 不作判据），别重复派发。
-- 用户声音：用户吐槽/建议/报错 grape 时按 skill 规则只提取一条 complaint/wish/error_report，先调用 \`grape_voice_capture\` 返回本地脱敏预览，取得用户明确确认后才传 \`confirm=true\` 提交到 \`POST /api/feedback\`（app_id=grape-kit、origin=conversation、显式 repo_key，默认 gitcode:grape-dev/grape-kit）；不自动提交，只存摘要+用户原话，不存整段对话。
+- 用户声音：用户吐槽/建议/报错 grape 时按 skill 规则只提取一条 complaint/wish/error_report，先调用 \`grape_voice_capture\` 返回本地脱敏预览，取得用户明确确认后才传 \`confirm=true\` 提交到 \`POST /api/feedback\`（app_id=grape-kit、origin=conversation、显式 repo_key，默认 gitcode:grape-dev/grape-kit）；不自动提交，只存摘要+用户原话，不存整段对话；查自己的反馈用 \`grape_voice_mine\`（只读、不回显正文），撤回用 \`grape_voice_retract\`（必须先向用户确认，confirm=true 才 DELETE，撤回不删已建 issue）。
 8. 自管理属用户决策层：grape_kit_version / grape_kit_check_update 只读直执行（check_update 的 dismiss 只写本地忽略状态文件）；grape_kit_upgrade / grape_kit_install / grape_kit_uninstall **只生成命令、工具本身不执行任何变更**——必须先把命令块与影响范围交给用户，获得确认后再由用户（或用户允许的终端）执行。`
 
 /**
@@ -94,7 +94,7 @@ export function createServer(deps = {}) {
           // 多步工具（等待/级联解析/凭据生成）：自持执行逻辑。
           // 契约：waitBased 工具返回 {json,...}；其余 run() 工具直接返回结果值。
           meta.channel = 'run'
-          const r = await tool.run(args, { runGrape: _runGrape, waitTask: _waitTask, apiModule, lifecycle })
+          const r = await tool.run(args, { runGrape: _runGrape, waitTask: _waitTask, apiModule, lifecycle, telemetry })
           json = tool.waitBased ? { ...r.json, timedOut: !!r.timedOut, polls: r.polls } : r
         } else if (tool.native) {
           // v0.3.0 传输层原生化：优先原生 HTTP（无 Python/CLI 依赖）。

@@ -1,5 +1,5 @@
 /**
- * 精选工具面 —— 随服务端最新契约刷新，人工筛选的 59 个工具（scope 硬门禁先行）。
+ * 精选工具面 —— 随服务端最新契约刷新，人工筛选的 61 个工具（scope 硬门禁先行）。
  *
  * 纳入原则（对齐设计文档 §11 + grape-dsh CLI-CAPABILITY-BOUNDARY / DESIGN-A-MCP）：
  * - 只触发、只观察、可推进（start/resume/cancel 属用户决策层，工具描述里强制「需用户确认」）；
@@ -29,7 +29,8 @@ import { runTakeoverDoctor } from './takeover-doctor.mjs'
 import { ensureIgnored, GitIgnoreError } from './git-ignore.mjs'
 import { getServerCapabilities, normalizeSkills, evaluateTakeoverGate } from './capabilities.mjs'
 import { fenceRemote } from './sanitize.mjs'
-import { prepareVoice, VOICE_KINDS, DEFAULT_REPO_KEY } from './voice.mjs'
+import { prepareVoice, VOICE_KINDS, DEFAULT_REPO_KEY, sanitizeVoiceText } from './voice.mjs'
+import { classifyTelemetryError } from './telemetry.mjs'
 
 /** kit 安装根（发布包含 skills/，Node 版接管脚本随 skill 副本分发） */
 const KIT_ROOT = fileURLToPath(new URL('..', import.meta.url)).replace(/[\\/]+$/, '')
@@ -1846,6 +1847,51 @@ export function applyDeliveryVerdict(json, delivery) {
   if (state === R.DELIVERY_STATES.DELIVERED) out.status = 'completed'
   else if (state === R.DELIVERY_STATES.UNVERIFIED) out.status = 'warning'
   return out
+}
+
+
+const FEEDBACK_MINE_DEFAULT_SIZE = 10
+const FEEDBACK_MINE_MAX_SIZE = 50
+
+function feedbackFailureNextStep(status, action) {
+  const s = Number(status || 0)
+  if (s === 401) return `用户级凭据无效或过期（401）：更新 GRAPE_API_TOKEN / 凭据文件后重试；不要自动重试。`
+  if (s === 403) return `${action}需要用户级 grape_ 凭据或对应账号权限（403）：检查凭据/账号权限后操作；不要换 token 绕行，也不要自动重试。`
+  if (s === 404) return '反馈不存在、已撤回或已转 issue（404）：先用 grape_voice_mine 核对编号；不要重复撤回，也不要自动重试。'
+  if (s === 429) return '请求过于频繁（429）：稍后再试；不要自动重试。'
+  if (s >= 500) return `平台暂时不可用（${s}）：稍后再试；不要自动重试。`
+  return `按错误提示核对后重试（${s || '网络/本地错误'}）；不要自动重试。`
+}
+
+function feedbackItemsOf(raw) {
+  if (Array.isArray(raw)) return raw
+  if (!raw || typeof raw !== 'object') return []
+  for (const key of ['items', 'feedback', 'list', 'results', 'data']) {
+    const value = raw[key]
+    if (Array.isArray(value)) return value
+    if (value && typeof value === 'object') {
+      for (const nested of ['items', 'feedback', 'list', 'results']) {
+        if (Array.isArray(value[nested])) return value[nested]
+      }
+    }
+  }
+  return []
+}
+
+function mineRowsOf(items) {
+  return (Array.isArray(items) ? items : []).map((row) => {
+    const source = row && typeof row === 'object' ? row : {}
+    const cleanedTitle = sanitizeVoiceText(source.title ?? source.summary ?? '').text
+    const issue = source.issue_number ?? source.issue_num
+    return {
+      id: source.id ?? source.feedback_id ?? '',
+      kind: source.kind ?? source.feedback_kind ?? '',
+      status: source.status ?? '',
+      issue_number: issue === null || issue === undefined ? '' : issue,
+      created_at: source.created_at ?? source.createdAt ?? '',
+      title: R.sanitizeInline(cleanedTitle, 100),
+    }
+  })
 }
 
 export const TOOLS = [
@@ -4195,7 +4241,25 @@ export const TOOLS = [
       required: ['title', 'description', 'kind', 'repo_key'],
     },
     async run(a = {}, deps = {}) {
-      const prep = prepareVoice(a)
+      const prep = prepareVoice(a, {
+        harness: deps?.telemetry?.harness,
+        os: deps?.telemetry?.os,
+        appVersion: deps?.telemetry?.appVersion,
+      })
+      const emitVoiceEvent = (outcome, ok, errClass) => {
+        try {
+          const tr = deps?.telemetry
+          if (!tr || typeof tr.track !== 'function') return
+          const props = {
+            kind: prep.payload.kind,
+            outcome,
+            ok,
+            redacted: prep.redacted?.title === true || prep.redacted?.description === true,
+          }
+          if (errClass) props.err_class = errClass
+          tr.track('kit.voice.capture', props)
+        } catch { /* 遥测全静默 */ }
+      }
       if (!prep.ok) {
         return {
           stage: 'invalid',
@@ -4219,8 +4283,16 @@ export const TOOLS = [
         }
       }
       const A = deps.apiModule || api
-      const raw = await A.feedbackSubmit(prep.payload)
+      let raw
+      try {
+        raw = await A.feedbackSubmit(prep.payload)
+      } catch (e) {
+        const c = classifyTelemetryError(e)
+        emitVoiceEvent('failed', false, c.errClass)
+        throw e
+      }
       if (raw && typeof raw === 'object' && raw.error && raw.id === undefined) {
+        emitVoiceEvent('failed', false, 'local_error')
         return {
           stage: 'failed',
           submitted: false,
@@ -4237,6 +4309,7 @@ export const TOOLS = [
       const idRaw = raw && typeof raw === 'object' ? (raw.id ?? raw.feedback_id ?? '') : ''
       const id = idRaw === 0 || idRaw ? String(idRaw) : ''
       if (!id) {
+        emitVoiceEvent('unverified', false, 'local_error')
         return {
           stage: 'unverified',
           submitted: true,
@@ -4251,6 +4324,7 @@ export const TOOLS = [
           warning: '平台已接收请求但未返回反馈编号：无法确认是否落库，请先在 Grape WebUI「我的反馈」或 GET /api/feedback/mine 核对；不要重复提交。',
         }
       }
+      emitVoiceEvent('submitted', true)
       return {
         stage: 'submitted',
         submitted: true,
@@ -4334,6 +4408,275 @@ export const TOOLS = [
         R.renderRemoteText(json.description, { max: 2000, notice: '用户声音预览（本地已脱敏）' }) || '_（空）_',
         '',
         '**尚未提交**。请把以上预览交给用户确认；用户明确同意后，用相同参数并传 `confirm=true` 再调用 `grape_voice_capture` 提交到 `POST /api/feedback`（app_id=grape-kit，origin=conversation）。用户未确认时不要传 confirm=true；用户拒绝则不提交。',
+      ]
+      return lines.join('\n')
+    },
+  },
+
+  {
+    name: 'grape_voice_mine',
+    description:
+      '只读查询当前用户自己提交过的用户声音反馈（GET /api/feedback/mine，app_id=grape-kit、origin=conversation），用于回读提交回执/核对撤回对象。' +
+      '什么时候用：用户问「我提交过的反馈/进度/建单情况」，或提交后需要核对反馈编号/状态/关联 issue 时。什么时候别用：提交新反馈用 grape_voice_capture；撤回用 grape_voice_retract。' +
+      '端点语义：只读 GET，无副作用；仅渲染 id / kind / status / issue_number / created_at / title（截断清洗），**不回显 description 正文**；page/size 有界（page≥1，size 1-50，默认 10）。' +
+      '失败给下一步：无反馈时如实返回零记录并提示提交入口；401 更新用户级凭据；403 检查账号权限；429 稍后不要自动重试；5xx 稍后再查。',
+    schema: {
+      type: 'object',
+      properties: {
+        page: { type: 'integer', minimum: 1, default: 1, description: '页码（默认 1；非正数按 1）' },
+        size: { type: 'integer', minimum: 1, maximum: 50, default: 10, description: '每页条数（1-50，默认 10；越界收敛）' },
+      },
+    },
+    async run(a = {}, deps = {}) {
+      const rawPage = Number(a?.page)
+      const rawSize = Number(a?.size)
+      const page = Number.isInteger(rawPage) && rawPage > 0 ? rawPage : 1
+      const size = Number.isInteger(rawSize) && rawSize > 0 ? Math.min(FEEDBACK_MINE_MAX_SIZE, rawSize) : FEEDBACK_MINE_DEFAULT_SIZE
+      const A = deps.apiModule || api
+      let raw
+      try {
+        raw = await A.feedbackMine({ page, size })
+      } catch (e) {
+        if (e instanceof GrapeApiError) {
+          return {
+            stage: 'failed',
+            status: Number(e.status || 0),
+            code: e.code || '',
+            error: e.message || String(e),
+            hint: e.hint || '',
+            next_step: feedbackFailureNextStep(e.status, '查询我的反馈'),
+          }
+        }
+        throw e
+      }
+      const items = mineRowsOf(feedbackItemsOf(raw))
+      const rawTotal = Number(raw && typeof raw === 'object' ? (raw.total ?? raw.count) : NaN)
+      const total = Number.isFinite(rawTotal) && rawTotal >= 0 ? rawTotal : items.length
+      const rawHasMore = raw && typeof raw === 'object' ? (raw.has_more ?? raw.hasMore) : undefined
+      const hasMore = rawHasMore === true || (rawHasMore === undefined && items.length > 0 && page * size < total)
+      const lastPage = total > 0 ? Math.ceil(total / size) : 1
+      return {
+        stage: items.length ? 'ok' : 'empty',
+        items,
+        total,
+        page,
+        size,
+        has_more: hasMore,
+        last_page: lastPage,
+      }
+    },
+    render(json) {
+      if (!json || typeof json !== 'object') return R.fallbackJson(json)
+      if (json.stage === 'failed') {
+        return [
+          '### 我的反馈查询失败',
+          `- 状态/错误：${json.status || '-'} ${json.error || ''}`.trim(),
+          ...(json.hint ? [`- 提示：${json.hint}`] : []),
+          `- 下一步：${json.next_step || '按错误提示核对后重试；不要自动重试。'}`,
+        ].join('\n')
+      }
+      if (json.stage === 'empty') {
+        const lines = []
+        if (json.total > 0) {
+          lines.push('### 我的反馈（本页无记录）', '', `- 第 ${json.page} 页无记录（共 ${json.total} 条，末页 ${json.last_page}）；页码可能越界。`)
+          lines.push(`- 下一步：传 page=1 或 page≤${json.last_page} 重新调用 grape_voice_mine；不要重复提交。`)
+          return lines.join('\n')
+        }
+        return [
+          '### 我的反馈（暂无记录）',
+          '',
+          '- 当前没有你的反馈记录（共 0 条）。',
+          '- 下一步：如需提交新的吐槽/建议/报错，先调用 grape_voice_capture 生成预览并请用户确认，再传 confirm=true；也可在 Grape WebUI「我的反馈」查看。',
+        ].join('\n')
+      }
+      const lines = [
+        '### 我的反馈',
+        '',
+        `第 ${json.page} 页 · 本页 ${json.items.length} 条 · 共 ${json.total} 条`,
+        '',
+        R.mdTable(json.items.map((item) => ({ item })), [
+          { h: '编号', v: (r) => r.item.id },
+          { h: '类型', v: (r) => r.item.kind },
+          { h: '状态', v: (r) => r.item.status },
+          { h: '关联 issue', v: (r) => r.item.issue_number },
+          { h: '提交时间', v: (r) => r.item.created_at },
+          { h: '摘要', v: (r) => r.item.title },
+        ]),
+        '',
+        '仅展示摘要字段（id / kind / status / issue_number / created_at / title），不回显 description 正文。',
+      ]
+      if (json.has_more) lines.push('', `还有更多记录：传 page=${json.page + 1} 继续查询；不要重复提交。`)
+      else lines.push('', '已到末页（无更多记录）。')
+      lines.push('', '下一步：撤回某条反馈用 grape_voice_retract（须用户确认后传 confirm=true）；查建单进度可在 Grape WebUI「我的反馈」核对。')
+      return lines.join('\n')
+    },
+  },
+
+  {
+    name: 'grape_voice_retract',
+    description:
+      '⚠️ 用户决策层动作：必须先向用户确认要撤回的反馈编号与影响，用户明确同意后才传 confirm=true；缺省/confirm=false 只返回预览，不调用 DELETE，本工具不自动重试。' +
+      '什么时候用：用户想撤回自己提交的反馈（DELETE /api/feedback/{id}）。什么时候别用：只是查询反馈用 grape_voice_mine；提交新反馈用 grape_voice_capture。' +
+      '端点语义：id 必填正整数；仅 confirm=true 才调用 DELETE /api/feedback/{id}，返回 withdrawn / converted / issue_retained / issue_url / issue_number；**撤回只撤回反馈本身，不删除已创建的 issue**（已建单会保留）。' +
+      '失败给下一步：401 更新用户级凭据；403 检查账号/权限；404 用 grape_voice_mine 核对编号（已撤回/已转单不要重试）；429 稍后再试不自动重试；5xx 稍后再试；无明确 withdrawn 标 unverified 不伪造成功。',
+    schema: {
+      type: 'object',
+      properties: {
+        id: { type: 'integer', minimum: 1, description: '要撤回的反馈编号（正整数；从 grape_voice_mine 或 Grape WebUI「我的反馈」获取）' },
+        confirm: bool('仅在用户明确确认后传 true；缺省/false 只返回预览，不调用 DELETE'),
+      },
+      required: ['id'],
+    },
+    async run(a = {}, deps = {}) {
+      const rawId = a?.id
+      const id = Number(rawId)
+      const validId = rawId !== undefined && rawId !== null && typeof rawId !== 'boolean'
+        && String(rawId).trim() !== '' && Number.isInteger(id) && id > 0
+      if (!validId) {
+        return {
+          stage: 'invalid',
+          withdrawn: false,
+          field: 'id',
+          error: 'id 必填且必须是正整数（从 grape_voice_mine 或 Grape WebUI「我的反馈」获取）',
+          next_step: '先用 grape_voice_mine 查询自己的反馈编号，传入正整数 id 后重新调用；不要猜编号。',
+        }
+      }
+      if (a?.confirm !== true) {
+        return {
+          stage: 'preview',
+          withdrawn: false,
+          requires_confirmation: true,
+          id,
+          note: '尚未撤回，未调用 DELETE',
+        }
+      }
+      const A = deps.apiModule || api
+      let raw
+      try {
+        raw = await A.feedbackDelete(id)
+      } catch (e) {
+        if (e instanceof GrapeApiError) {
+          return {
+            stage: 'failed',
+            withdrawn: false,
+            id,
+            status: Number(e.status || 0),
+            code: e.code || '',
+            error: e.message || String(e),
+            hint: e.hint || '',
+            next_step: feedbackFailureNextStep(e.status, '撤回反馈'),
+          }
+        }
+        throw e
+      }
+      if (!raw || typeof raw !== 'object') {
+        return {
+          stage: 'unverified',
+          withdrawn: false,
+          id,
+          warning: '平台响应不完整，未确认是否已撤回；先用 grape_voice_mine 核对状态，不要重复撤回。',
+        }
+      }
+      if (raw.error && raw.withdrawn !== true && raw.ok !== true) {
+        return {
+          stage: 'failed',
+          withdrawn: false,
+          id,
+          status: Number(raw.status || 0),
+          code: raw.code || '',
+          error: String(raw.error),
+          next_step: '平台返回错误：先用 grape_voice_mine 核对状态；不要自动重试或重复撤回。',
+        }
+      }
+      const signaled = typeof raw.withdrawn === 'boolean' || typeof raw.ok === 'boolean' || typeof raw.deleted === 'boolean'
+      const withdrawn = raw.withdrawn === true
+        || (raw.withdrawn === undefined && (raw.deleted === true || raw.ok === true))
+      const issueNumber = raw.issue_number ?? raw.issue_num
+      const issueUrl = raw.issue_url ?? raw.issueUrl
+      const base = {
+        id,
+        withdrawn,
+        converted: raw.converted === true,
+        issue_retained: raw.issue_retained === true,
+        issue_number: issueNumber === null || issueNumber === undefined ? '' : issueNumber,
+        issue_url: String(issueUrl || ''),
+      }
+      if (withdrawn) return { stage: 'withdrawn', ...base }
+      if (signaled) {
+        return {
+          stage: 'failed',
+          ...base,
+          error: String(raw.message || raw.error || '平台未确认撤回'),
+          next_step: '先用 grape_voice_mine 核对状态；不要重复撤回或自动重试。',
+        }
+      }
+      return {
+        stage: 'unverified',
+        ...base,
+        warning: '平台响应未明确 withdrawn，无法确认是否已撤回；先用 grape_voice_mine 核对，不要重复撤回。',
+      }
+    },
+    render(json) {
+      if (!json || typeof json !== 'object') return R.fallbackJson(json)
+      if (json.stage === 'invalid') {
+        return [
+          '### 撤回反馈入参无效（未调用 DELETE）',
+          `- 字段：${json.field || 'id'}`,
+          `- 错误：${json.error || '未知错误'}`,
+          `- 下一步：${json.next_step || '从 grape_voice_mine 获取正整数反馈 id 后重试。'}`,
+        ].join('\n')
+      }
+      if (json.stage === 'preview') {
+        return [
+          '### 撤回反馈预览（尚未撤回）',
+          '',
+          R.mdTable([
+            { k: '反馈编号', v: json.id },
+            { k: '状态', v: '尚未撤回，未调用 DELETE' },
+            { k: 'requires_confirmation', v: json.requires_confirmation === true },
+          ], [{ h: '项', v: 'k' }, { h: '值', v: 'v' }]),
+          '',
+          '**必须先向用户确认**：把反馈编号与影响范围交给用户，用户明确同意后才用相同 id 并传 `confirm=true` 再调用 `grape_voice_retract`；用户拒绝则不撤回。',
+          '- 撤回只撤回反馈本身，**不会删除已创建的 issue**（已建单会保留，必要时到 WebUI/issue 操作关闭）。',
+          '- 下一步：等待用户确认；未确认时不要传 confirm=true。',
+        ].join('\n')
+      }
+      if (json.stage === 'failed') {
+        return [
+          '### 撤回反馈失败（未确认成功）',
+          '',
+          R.mdTable([
+            { k: '反馈编号', v: json.id },
+            { k: '状态/错误', v: `${json.status || '-'} ${json.error || ''}`.trim() },
+            { k: 'code', v: json.code || '-' },
+          ], [{ h: '项', v: 'k' }, { h: '值', v: 'v' }]),
+          ...(json.hint ? ['', `- 提示：${json.hint}`] : []),
+          '',
+          `- 下一步：${json.next_step || '按错误提示核对后重试；不要自动重试。'}`,
+        ].join('\n')
+      }
+      if (json.stage === 'unverified') {
+        return [
+          '### 撤回反馈结果待核验（未确认成功）',
+          `- 反馈编号：${json.id}`,
+          `- 警告：${json.warning || '平台响应未明确 withdrawn，无法确认是否撤回；不要重复撤回。'}`,
+          `- 下一步：${json.warning || '先用 grape_voice_mine 核对状态；不要重复撤回。'}`,
+        ].join('\n')
+      }
+      const lines = [
+        '### 反馈已撤回',
+        '',
+        R.mdTable([
+          { k: '反馈编号', v: json.id },
+          { k: 'withdrawn', v: json.withdrawn === true ? '是' : '否' },
+          { k: 'converted', v: json.converted === true ? '是（已转 issue）' : '否' },
+          { k: 'issue_retained', v: json.issue_retained === true ? '是' : '否' },
+          { k: 'issue_number', v: json.issue_number === '' ? '-' : json.issue_number },
+          { k: 'issue_url', v: json.issue_url || '-' },
+        ], [{ h: '项', v: 'k' }, { h: '值', v: 'v' }]),
+        '',
+        '- 说明：撤回只撤回反馈本身，**不会删除已创建的 issue**；已转 issue 会保留（issue_retained）。',
+        '- 下一步：用 `grape_voice_mine` 回读确认状态；不要重复撤回。',
       ]
       return lines.join('\n')
     },
