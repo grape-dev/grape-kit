@@ -294,7 +294,7 @@ test('#104 auth init 缺省落盘默认 base_url https://www.grapedev.cn/ 并回
   assert.equal(cfg.base_url, 'https://www.grapedev.cn/', '缺省 --base-url 必须写入带尾斜杠默认地址')
   const d = run(['doctor'], h, { ...cleanCredEnv, GRAPE_HOME: grapeHome, GRAPE_KIT_SKIP_UPDATE_CHECK: '1' })
   assert.equal(d.status, 0, d.stderr)
-  assert.match(d.stdout, /https:\/\/www\.grapedev\.cn\/\uFF1B\u6765\u6e90=\u6587\u4ef6\u901a\u9053/, 'doctor 展示与落盘同一默认地址')
+  assert.match(d.stdout, /https:\/\/www\.grapedev\.cn\uFF1B\u6765\u6e90=\u6587\u4ef6\u901a\u9053/, 'doctor 展示归一化后的默认地址并标注文件通道来源')
 })
 
 test('#104 旧配置缺 base_url：运行时按默认解析、doctor 显示默认来源且不改写用户文件', () => {

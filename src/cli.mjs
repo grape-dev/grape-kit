@@ -10,6 +10,7 @@
  */
 import { spawn } from 'node:child_process'
 import {
+  DEFAULT_BASE_URL, normalizeBaseUrl,
   getBaseUrl, readAuthChannel, resolveSessionCredentials, resolveUserCredentials,
 } from './api.mjs'
 
@@ -26,7 +27,8 @@ export class GrapeCliError extends Error {
 export function cliConfigFromEnv(env = process.env) {
   return {
     bin: env.GRAPE_CLI_BIN || 'grape',
-    baseUrl: env.GRAPE_BASE_URL || '',
+    // 无 GRAPE_BASE_URL 时注入归一化默认地址，CLI 不再回落 localhost:8000（#104，与 #106 协同）
+    baseUrl: normalizeBaseUrl(env.GRAPE_BASE_URL) || normalizeBaseUrl(DEFAULT_BASE_URL),
     tokenFile: env.GRAPE_AUTH_FILE || '',
     timeoutMs: Number(env.GRAPE_MCP_TIMEOUT || 60_000),
   }

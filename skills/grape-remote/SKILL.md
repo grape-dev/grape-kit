@@ -59,7 +59,7 @@ grape-kit 凭据取值链（`src/api.mjs` 的 `resolveCredentials`），按优�
 2. `GRAPE_API_TOKEN` —— 环境变量（env 档）
 3. `GRAPE_AUTH_FILE || ~/.grape/config.json` —— 文件通道（file 档）
 
-注意：**`GRAPE_AUTH_FILE` 只是替换默认 config 路径，与 `~/.grape/config.json` 同属 file 档，是同一档的两种路径，不是两层覆盖**。kit 错误提示里把它写成 `GRAPE_API_TOKEN > GRAPE_AUTH_FILE > ~/.grape/config.json` 属表述歧义，排查时按上面的三段式为准。`base_url` 另走一条链：`GRAPE_BASE_URL` > 文件里的 `base_url/baseUrl` > 默认 `https://www.grapedev.cn`。
+注意：**`GRAPE_AUTH_FILE` 只是替换默认 config 路径，与 `~/.grape/config.json` 同属 file 档，是同一档的两种路径，不是两层覆盖**。kit 错误提示里把它写成 `GRAPE_API_TOKEN > GRAPE_AUTH_FILE > ~/.grape/config.json` 属表述歧义，排查时按上面的三段式为准。`base_url` 另走一条链：`GRAPE_BASE_URL` > 文件里的 `base_url/baseUrl` > 默认 `https://www.grapedev.cn/`（值会 trim、去多余尾斜杠与结尾 `/app`，请求 URL 不出现 `//api`）。
 
 - **`GRAPE_AUTH_FILE` 双形态（#106）**：kit 文件通道同时读 `{token, base_url}` JSON（`auth init` 与接管落盘写的形态）与**单行纯 token 文本**（去 BOM/trim 后整行即 token，即 dsh 写入、grape-cli 读取的形态）；多行非 JSON / 坏文件 fail-closed，错误文案不回显内容。同一份文件两种写法 kit / doctor / 随包接管脚本都能读，纯文本只是新增兼容形态、不改凭据优先级。`auth init` 写 JSON 时保留既有 `base_url`。
 - **CLI 回退 env 注入（#106）**：kit 走 CLI 回退前按 native 同源解析结果合并子进程 env——缺省注入归一化 `GRAPE_BASE_URL`（`getBaseUrl()`，不再落 CLI 默认 `localhost:8000`）、按身份注入 `GRAPE_API_TOKEN`（user 级）或 `GRAPE_SESSION_TOKEN`（session 级）并保留 `GRAPE_CLI_MODE=USER`，不把 `GRAPE_AUTH_FILE`（JSON）原样交给只认纯文本的 grape CLI；回退失败提示只报目标 baseUrl 与来源，不含 token。
@@ -81,14 +81,14 @@ grape-kit 凭据取值链（`src/api.mjs` 的 `resolveCredentials`），按优�
 grape-remote 的日常观察走 MCP 工具；当需要直接命令行（如 `grape issues confirm done`）时，先把下面三点对齐，否则会出现「服务地址未配置」「未找到 #N」「403」这类看似权限/网络的假故障。
 
 1. **token 注入落点不同**：宿主 MCP 配置的 `mcpServers.grape-kit.env.GRAPE_API_TOKEN` 只注入 MCP 连接器进程，`grape` CLI 进程读不到。CLI 会话需显式 `export GRAPE_API_TOKEN=<token>`，或先用 `npx -y @grape-dev/grape-kit auth init --token <token>` 落文件档（`~/.grape/config.json`）。
-2. **`base_url` 默认值陷阱**：未设 `GRAPE_BASE_URL` 时，CLI 默认连 `http://localhost:8000`；连本地没服务会报「服务地址未配置 / 连接失败」，这不是网络故障。显式 `export GRAPE_BASE_URL=https://www.grapedev.cn`（或目标环境地址）。
+2. **`base_url` 默认值陷阱**：未设 `GRAPE_BASE_URL` 时，kit 的 CLI 回退通道已注入默认地址 `https://www.grapedev.cn/`（历史上曾默认连 `http://localhost:8000` 并报「服务地址未配置 / 连接失败」）；连不上时先核对目标实例地址，不是网络故障。自部署或目标环境务必显式 `export GRAPE_BASE_URL=https://www.grapedev.cn/`（或目标环境地址）。
 3. **`--issue_id` 取服务端内部 id，不是 issue number**：`--issue_id` 传 `grape issues detail` 返回体里的 `issue_id`（内部数字 id），不是页面/URL 上的 issue number。混淆二者是「未找到 #N」与 404 的常见根因。
 
 命令模板（可直接复制）：
 
 ```bash
 export GRAPE_API_TOKEN=<token>                  # 宿主 MCP env 不保证传到 CLI 进程
-export GRAPE_BASE_URL=https://www.grapedev.cn   # CLI 默认 localhost:8000，别省略
+export GRAPE_BASE_URL=https://www.grapedev.cn/   # 默认已注入；自部署/目标实例务必显式设置（旧版曾默认 localhost:8000）
 grape issues detail --owner <o> --repo <r> --number <N> --json-out   # 从返回体读 issue_id
 grape issues confirm done --issue_id <issue_id> \
   --json '{"confirmation":"<完成确认说明>"}'          # body 必填；issue_id 传内部 id，不是 number

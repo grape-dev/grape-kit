@@ -80,7 +80,7 @@ agent (MCP stdio: opencode / CodeArts / WorkBuddy / dsh…; other MCP-capable ag
 Prerequisites: **Node >= 20** (no Python needed — native HTTP since v0.3.0). Credentials go through environment variables:
 
 ```bash
-export GRAPE_BASE_URL=https://www.grapedev.cn
+export GRAPE_BASE_URL=https://www.grapedev.cn/
 export GRAPE_API_TOKEN=grape_xxx      # API Key: https://www.grapedev.cn/app/#account/profile
 # Agents that sanitize env vars: file channel ~/.grape/config.json {"token":"grape_xxx","base_url":"..."}
 ```
@@ -95,13 +95,15 @@ One entry point writes credentials; the resolution order is fixed and shared by 
 
 ```bash
 # write the file channel (mode 600, BOM stripped) and print the matching env commands
-npx -y @grape-dev/grape-kit auth init --token grape_xxx --base-url https://www.grapedev.cn
+npx -y @grape-dev/grape-kit auth init --token grape_xxx --base-url https://www.grapedev.cn/
 npx -y @grape-dev/grape-kit doctor     # shows the full runtime > env > file chain (never echoes the token)
 ```
 
 `auth init` writes to `GRAPE_AUTH_FILE` when it is set, otherwise `GRAPE_HOME/config.json` — the write target is always identical to the resolution target, and the file is read back and verified after writing. In `doctor` output the effective tier shows `[ok]`; missed/overridden tiers show `[--]` (informational, no action needed).
 
 The file channel accepts **two formats** for `GRAPE_AUTH_FILE`: a `{token, base_url}` JSON object (written by `auth init`) or a **single-line plain-text token** (the dsh / grape-cli form; BOM stripped and trimmed, the whole line is the token). Empty files, multi-line non-JSON text and malformed JSON fail closed without echoing the content. JSON stays the richer form because it also carries `base_url`; `auth init` rewrites the file as JSON and keeps an existing `base_url` when `--base-url` is omitted. Every CLI fallback spawn (`runGrape`) merges the same address/identity into the child env: `GRAPE_BASE_URL` is the normalized `getBaseUrl()` (never the CLI default `localhost:8000`), user-level `GRAPE_API_TOKEN` and/or session-level `GRAPE_SESSION_TOKEN` are injected by identity, `GRAPE_CLI_MODE=USER` is preserved, and the JSON `GRAPE_AUTH_FILE` path is not passed through to the plain-text-only CLI. Fallback failure messages report the target baseUrl and its source but never the token.
+
+`base_url` follows the same fixed precedence: `GRAPE_BASE_URL` > the file's `base_url`/`baseUrl` > the default `https://www.grapedev.cn/`. Values are trimmed and extra trailing slashes or a trailing `/app` are normalized away before requests (so request URLs never contain `//api`); `auth init` without `--base-url` writes the default `https://www.grapedev.cn/`, and an existing config without `base_url` resolves to that default at runtime without rewriting the user file.
 
 Every `doctor` run also reports one `CHANGELOG version section` line comparing the kit's own `CHANGELOG.md` latest version section with `package.json` `version`: equal versions show `[ok]`; a missing or behind-CHANGELOG section shows `[--]` with a "file the changelog before release" note (the package is allowed to run ahead of the released changelog); `package.json` behind the CHANGELOG shows `[!!]` — the changelog entry must be written first, the package version never lags behind it.
 
@@ -368,7 +370,7 @@ npm run smoke   # real stdio JSON-RPC round-trip: initialize → tools/list → 
 Read-only smoke against a real server:
 
 ```bash
-export GRAPE_BASE_URL=https://www.grapedev.cn GRAPE_API_TOKEN=grape_xxx
+export GRAPE_BASE_URL=https://www.grapedev.cn/ GRAPE_API_TOKEN=grape_xxx
 node scripts/live-smoke.mjs
 ```
 

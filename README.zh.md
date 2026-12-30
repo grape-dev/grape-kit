@@ -80,7 +80,7 @@ agent 宿主（MCP stdio：opencode / CodeArts / WorkBuddy / dsh…；其他 MCP
 前提：**Node ≥ 20**（无需 Python——v0.3.0 起原生 HTTP 直连）。凭据走环境变量：
 
 ```bash
-export GRAPE_BASE_URL=https://www.grapedev.cn
+export GRAPE_BASE_URL=https://www.grapedev.cn/
 export GRAPE_API_TOKEN=grape_xxx      # API Key：https://www.grapedev.cn/app/#account/profile
 # 环境变量被清洗的宿主：写文件通道 ~/.grape/config.json {"token":"grape_xxx","base_url":"..."}
 ```
@@ -95,13 +95,15 @@ export GRAPE_API_TOKEN=grape_xxx      # API Key：https://www.grapedev.cn/app/#a
 
 ```bash
 # 写文件通道（权限 600、剥 BOM），并打印对应的 env 设置命令
-npx -y @grape-dev/grape-kit auth init --token grape_xxx --base-url https://www.grapedev.cn
+npx -y @grape-dev/grape-kit auth init --token grape_xxx --base-url https://www.grapedev.cn/
 npx -y @grape-dev/grape-kit doctor     # 展示完整 runtime > env > file 优先级链（不回显 token）
 ```
 
 `auth init` 在 `GRAPE_AUTH_FILE` 已设置时写它，否则写 `GRAPE_HOME/config.json`——写入目标始终与解析目标一致，写盘后回读校验。`doctor` 输出中命中档显示 `[ok]`；未命中/被覆盖档显示 `[--]`（信息行，无需处理）。
 
 文件通道对 `GRAPE_AUTH_FILE` **兼容两种形态**：`{token, base_url}` JSON（`auth init` 写入）或**单行纯 token 文本**（dsh / grape-cli 形态；去 BOM、trim 后整行即 token）。空文件、多行非 JSON、坏 JSON 一律 fail-closed 且不回显文件内容；JSON 仍是更完整的形态（还能带 `base_url`）。`auth init` 以 JSON 重写文件，未传 `--base-url` 时保留既有 `base_url`。每次 CLI 回退 spawn（`runGrape`）都会把同源地址/身份合并进子进程 env：`GRAPE_BASE_URL` 注入归一化后的 `getBaseUrl()`（不再落到 CLI 默认 `localhost:8000`），按身份注入用户级 `GRAPE_API_TOKEN` / 会话级 `GRAPE_SESSION_TOKEN`，保留 `GRAPE_CLI_MODE=USER`，且不把 JSON 形态的 `GRAPE_AUTH_FILE` 路径交给只认纯文本的 CLI；回退失败提示只报目标 baseUrl 与来源，不含 token。
+
+`base_url` 同样遵循固定优先级：`GRAPE_BASE_URL` > 文件里的 `base_url/baseUrl` > 默认 `https://www.grapedev.cn/`。解析值会 trim 并去掉多余尾斜杠与结尾 `/app`（请求 URL 不出现 `//api`）；`auth init` 未传 `--base-url` 时落盘默认 `https://www.grapedev.cn/`，已有配置缺 `base_url` 时运行时按默认解析且不主动改写用户文件。
 
 每次 `doctor` 还会输出一行 `CHANGELOG 版本节`：比对 kit 自身 `CHANGELOG.md` 最新版本节与 `package.json` 的 `version`——两者一致显示 `[ok]`；CHANGELOG 缺版本节或落后于包版本显示 `[--]` 并提示「发版前需补账」（允许包先行于已发布账目）；`package.json` 落后于 CHANGELOG 显示 `[!!]`——账必须先记，包版本不得落后于账。
 
@@ -368,7 +370,7 @@ npm run smoke   # 真实 stdio JSON-RPC 往返：initialize → tools/list → t
 对真实服务端只读冒烟：
 
 ```bash
-export GRAPE_BASE_URL=https://www.grapedev.cn GRAPE_API_TOKEN=grape_xxx
+export GRAPE_BASE_URL=https://www.grapedev.cn/ GRAPE_API_TOKEN=grape_xxx
 node scripts/live-smoke.mjs
 ```
 

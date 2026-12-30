@@ -8,7 +8,7 @@ import { readFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { dirname, join } from 'node:path'
 import { homedir } from 'node:os'
-import { GRAPE_APP_ID, APP_VERSION_MAX_LEN, normalizeAppVersion, appRequestHeaders, getBaseUrl, grapeHome, GrapeApiError, resolveCredentials } from './api.mjs'
+import { GRAPE_APP_ID, APP_VERSION_MAX_LEN, normalizeAppVersion, appRequestHeaders, getBaseUrl, normalizeBaseUrl, grapeHome, GrapeApiError, resolveCredentials } from './api.mjs'
 import { GrapeCliError } from './cli.mjs'
 
 const PKG = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
@@ -608,7 +608,7 @@ export function createTelemetry(options = {}) {
     if (typeof sendTimer.unref === 'function') sendTimer.unref()
     try {
       if (!fetchImpl) return false
-      const url = getBaseUrl(env).replace(/\/$/, '') + '/api/track/collect'
+      const url = normalizeBaseUrl(getBaseUrl(env)) + '/api/track/collect'
       const res = await fetchImpl(url, {
         method: 'POST',
         headers: {

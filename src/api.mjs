@@ -20,6 +20,25 @@ export const APP_VERSION_MAX_LEN = 16
 export const GRAPE_APP_VERSION = normalizeAppVersion(PKG.version)
 export const CONTRACT_VERSION_MAX_LEN = 64
 export const CONTRACT_VERSION_HEADER = 'X-Grape-Contract-Version'
+export const DEFAULT_BASE_URL = 'https://www.grapedev.cn/'
+
+/**
+ * 平台地址归一化单源：trim、去多余尾斜杠、去结尾 /app；返回可直接拼接 /api 路径的形式。
+ * 默认值 DEFAULT_BASE_URL 保留尾斜杠（配置落盘/展示口径），拼接请求前统一经本函数去尾。
+ */
+export function normalizeBaseUrl(url) {
+  let s = String(url ?? '').trim()
+  if (!s) return ''
+  const m = /^([a-z][a-z0-9+.-]*:\/\/)(.*)$/i.exec(s)
+  if (m) {
+    let rest = m[2].replace(/\/+$/g, '')
+    rest = rest.replace(/\/app$/i, '').replace(/\/+$/g, '')
+    return m[1] + rest
+  }
+  s = s.replace(/\/+$/g, '')
+  s = s.replace(/\/app$/i, '')
+  return s.replace(/\/+$/g, '')
+}
 
 /** 版本归一：trim、≤APP_VERSION_MAX_LEN 截断（API 与遥测同口径单源） */
 export function normalizeAppVersion(value) {
@@ -196,14 +215,17 @@ function readFileConfig(env = process.env) {
 
 /**
  * 平台地址单一事实源：env > ~/.grape/config.json（base_url/baseUrl）> 默认生产实例。
+ * env/文件值经 normalizeBaseUrl 归一化；无 env/文件时返回精确 DEFAULT_BASE_URL（带尾斜杠）。
  * 运行时 API、doctor 显示层、worker_onboard、takeover 脚本必须同源，否则「显示层裁掉文件
  * 通道」会把已可用实例误报成 FAIL（Issue #17 假阳性根因）。
  */
 export function getBaseUrl(env = process.env) {
-  if (env.GRAPE_BASE_URL) return String(env.GRAPE_BASE_URL)
+  const envBase = normalizeBaseUrl(env.GRAPE_BASE_URL)
+  if (envBase) return envBase
   const { cfg } = readFileConfig(env)
-  if (cfg && (cfg.base_url || cfg.baseUrl)) return String(cfg.base_url || cfg.baseUrl)
-  return 'https://www.grapedev.cn'
+  const fileBase = normalizeBaseUrl(cfg && (cfg.base_url || cfg.baseUrl))
+  if (fileBase) return fileBase
+  return DEFAULT_BASE_URL
 }
 
 export function resolveCredentials(env = process.env) {
@@ -344,7 +366,7 @@ function tokenExpiredHint(auth, path, baseUrl) {
  *   不含 code 字样，只按 detail 匹配会漏（真实响应里 detail = "该任务属于 vod 节点，不是 coding"）。
  */
 export function hintFor(status, ctx = {}) {
-  const base = String(ctx.baseUrl || 'https://www.grapedev.cn').replace(/\/$/, '')
+  const base = normalizeBaseUrl(ctx.baseUrl || DEFAULT_BASE_URL) || normalizeBaseUrl(DEFAULT_BASE_URL)
   if (status === 401) {
     return `token 无效或过期：打开 ${base}/app/#account/profile 生成/重置 API Key（自部署实例即本地址），再更新 GRAPE_API_TOKEN 环境变量或 ~/.grape/config.json 的 token。`
       + '凭据优先级：GRAPE_API_TOKEN_ONCE > GRAPE_API_TOKEN > GRAPE_AUTH_FILE > ~/.grape/config.json；'
@@ -403,7 +425,7 @@ export async function apiRequest(method, path, opts = {}) {
     if (opts.auth) throw missingAuthError(opts.auth, path)
     throw new GrapeApiError('Missing token: 请设置 GRAPE_API_TOKEN，或写入 ~/.grape/config.json {"token":"grape_xxx","base_url":"..."}', { status: 401 })
   }
-  const url = new URL(baseUrl.replace(/\/$/, '') + path)
+  const url = new URL(normalizeBaseUrl(baseUrl) + path)
   for (const [k, v] of Object.entries(opts.query || {})) {
     if (v !== undefined && v !== null && v !== '') url.searchParams.set(k, String(v))
   }
@@ -484,7 +506,7 @@ export async function apiUpload(path, formData, opts = {}) {
   const t = setTimeout(() => ctrl.abort(), opts.timeoutMs ?? 120_000)
   let resp
   try {
-    resp = await fetch(new URL(baseUrl.replace(/\/$/, '') + path), {
+    resp = await fetch(new URL(normalizeBaseUrl(baseUrl) + path), {
       method: 'POST',
       headers: {
         Authorization: 'Bea' + 'rer ' + token,

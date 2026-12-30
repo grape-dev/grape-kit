@@ -23,7 +23,7 @@ import {
 import { basename, join, resolve, dirname, isAbsolute, resolve as resolvePath } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { zipDirectory } from './zip.mjs'
-import { api, apiRequest, getBaseUrl, AGENT_TYPES, normalizeTriggerAgent, GrapeApiError, AUTH_SESSION, AUTH_ANY, verifyCreatedIssue, credentialScopePayload } from './api.mjs'
+import { api, apiRequest, getBaseUrl, normalizeBaseUrl, AGENT_TYPES, normalizeTriggerAgent, GrapeApiError, AUTH_SESSION, AUTH_ANY, verifyCreatedIssue, credentialScopePayload } from './api.mjs'
 import { materializeSkillAssets, materializeTakeoverScripts, materializeTakeoverToken, SKILL_ROOT_DIRNAME, SCRIPTS_DIRNAME, TAKEOVER_TOKEN_FILENAME } from './skill-materialize.mjs'
 import { runTakeoverDoctor } from './takeover-doctor.mjs'
 import { ensureIgnored, GitIgnoreError } from './git-ignore.mjs'
@@ -4398,7 +4398,7 @@ export const TOOLS = [
     },
     async run(a = {}, _deps = {}) {
       // 地址与运行时 API 同源：env > ~/.grape/config.json > 默认（否则文件通道用户会连错实例）
-      const base = getBaseUrl().replace(/\/$/, '')
+      const base = normalizeBaseUrl(getBaseUrl())
       const device = a.device_name || `grape-kit-${hostname()}`
       const scope = a.scope || 'user'
       const repoKey = String(a.repo_key ?? '').trim()

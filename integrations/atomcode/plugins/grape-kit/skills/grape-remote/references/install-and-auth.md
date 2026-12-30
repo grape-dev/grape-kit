@@ -20,7 +20,7 @@ npx -y -p @grape-dev/grape-kit grape-kit install --target atomcode
       "args": ["-y", "-p", "@grape-dev/grape-kit", "grape-kit-mcp"],
       "env": {
         "GRAPE_API_TOKEN": "<你的 token>",
-        "GRAPE_BASE_URL": "https://www.grapedev.cn"
+        "GRAPE_BASE_URL": "https://www.grapedev.cn/"
       }
     }
   }
