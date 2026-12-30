@@ -283,6 +283,43 @@ test('Issue #20 auth init 写入 GRAPE_HOME/config.json（权限 600）并打印
   assert.match(r.stdout, /GRAPE_API_TOKEN_ONCE[\s\S]*GRAPE_API_TOKEN[\s\S]*(GRAPE_AUTH_FILE|config\.json)/, '应说明优先级链')
 })
 
+test('#104 auth init 缺省落盘默认 base_url https://www.grapedev.cn/ 并回读通过', () => {
+  const h = home()
+  const grapeHome = join(h, 'grapehome')
+  const r = run(['auth', 'init', '--token', 'grape_fake_default'], h, { ...cleanCredEnv, GRAPE_HOME: grapeHome })
+  assert.equal(r.status, 0, r.stderr)
+  const cfgPath = join(grapeHome, 'config.json')
+  const cfg = JSON.parse(readFileSync(cfgPath, 'utf8'))
+  assert.equal(cfg.token, 'grape_fake_default')
+  assert.equal(cfg.base_url, 'https://www.grapedev.cn/', '缺省 --base-url 必须写入带尾斜杠默认地址')
+  const d = run(['doctor'], h, { ...cleanCredEnv, GRAPE_HOME: grapeHome, GRAPE_KIT_SKIP_UPDATE_CHECK: '1' })
+  assert.equal(d.status, 0, d.stderr)
+  assert.match(d.stdout, /https:\/\/www\.grapedev\.cn\/\uFF1B\u6765\u6e90=\u6587\u4ef6\u901a\u9053/, 'doctor 展示与落盘同一默认地址')
+})
+
+test('#104 旧配置缺 base_url：运行时按默认解析、doctor 显示默认来源且不改写用户文件', () => {
+  const h = home()
+  mkdirSync(join(h, '.grape'), { recursive: true })
+  const cfgPath = join(h, '.grape', 'config.json')
+  const original = JSON.stringify({ token: 'grape_old_no_base' })
+  writeFileSync(cfgPath, original)
+  const r = run(['doctor'], h, {
+    ...cleanCredEnv, GRAPE_KIT_SKIP_UPDATE_CHECK: '1',
+  })
+  assert.equal(r.status, 0, r.stderr)
+  assert.match(r.stdout, /\[ok\] GRAPE_BASE_URL:.*https:\/\/www\.grapedev\.cn\/\uFF1B\u6765\u6e90=\u9ed8\u8ba4/, '缺 base_url 的旧配置应显示默认来源')
+  assert.equal(readFileSync(cfgPath, 'utf8'), original, '不得主动改写用户已有配置文件')
+})
+
+test('#104 auth init 拒绝非 http(s) 平台地址且不落盘', () => {
+  const h = home()
+  const grapeHome = join(h, 'grapehome')
+  const r = run(['auth', 'init', '--token', 'grape_fake_bad_base', '--base-url', 'ftp://self.example'], h,
+    { ...cleanCredEnv, GRAPE_HOME: grapeHome })
+  assert.notEqual(r.status, 0, '非 http(s) 前缀应被拒绝')
+  assert.ok(!existsSync(join(grapeHome, 'config.json')), '拒绝时不得写入文件通道')
+})
+
 test('Issue #20 auth init 拒绝非 grape_ 前缀 token 且不落盘', () => {
   const h = home()
   const grapeHome = join(h, 'grapehome')

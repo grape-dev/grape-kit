@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { runGrape, waitTask, GrapeCliError, TERMINAL_STATUSES } from '../src/cli.mjs'
+import { runGrape, cliConfigFromEnv, waitTask, GrapeCliError, TERMINAL_STATUSES } from '../src/cli.mjs'
 import { mkdtempSync, rmSync, writeFileSync, chmodSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -84,4 +84,24 @@ test('waitTask 超时标记 timedOut', async () => {
 
 test('终态集合覆盖cancelled 变体', () => {
   assert.ok(TERMINAL_STATUSES.has('cancelled') && TERMINAL_STATUSES.has('canceled'))
+})
+
+test('#104 CLI 回退无 GRAPE_BASE_URL 注入归一化默认地址（不回落 localhost:8000）', async () => {
+  const { DEFAULT_BASE_URL, normalizeBaseUrl } = await import('../src/api.mjs')
+  const clean = { ...env(), GRAPE_BASE_URL: '', GRAPE_AUTH_FILE: '/nonexistent/gk-test-auth.json' }
+  assert.equal(cliConfigFromEnv(clean).baseUrl, normalizeBaseUrl(DEFAULT_BASE_URL))
+  assert.ok(!cliConfigFromEnv(clean).baseUrl.includes('localhost:8000'))
+  assert.equal(cliConfigFromEnv({ ...clean, GRAPE_BASE_URL: '  https://self.example/app/ ' }).baseUrl, 'https://self.example')
+
+  const dir = mkdtempSync(join(tmpdir(), 'grape-kit-cli-'))
+  try {
+    const probe = join(dir, 'probe-env')
+    writeFileSync(probe, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} -e 'process.stdout.write(JSON.stringify({base: process.env.GRAPE_BASE_URL || ""})+"\\n")' "$@"\n`)
+    chmodSync(probe, 0o755)
+    const { json } = await runGrape(['anything'], { bin: probe, env: clean })
+    assert.equal(json.base, normalizeBaseUrl(DEFAULT_BASE_URL), 'spawn 的 CLI 必须收到默认地址')
+    assert.doesNotMatch(json.base, /localhost:8000/)
+    const { json: self } = await runGrape(['anything'], { bin: probe, env: { ...clean, GRAPE_BASE_URL: 'https://self.example/' } })
+    assert.equal(self.base, 'https://self.example', '已有 env 透传并归一化，不被默认覆盖')
+  } finally { rmSync(dir, { recursive: true, force: true }) }
 })

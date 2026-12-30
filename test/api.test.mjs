@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
-import { resolveCredentials, apiRequest, apiUpload, GrapeApiError, waitTaskNative, api, getBaseUrl, grapeHome, readAuthChannel, npxCacheRoot, AGENT_TYPES, health, CLIENT_CAPABILITIES, CAP_SKILLS_MULTI, CAP_REVIEW_DECIDE, GRAPE_APP_ID, GRAPE_APP_VERSION } from '../src/api.mjs'
+import { resolveCredentials, apiRequest, apiUpload, GrapeApiError, waitTaskNative, api, getBaseUrl, normalizeBaseUrl, DEFAULT_BASE_URL, grapeHome, readAuthChannel, npxCacheRoot, AGENT_TYPES, health, CLIENT_CAPABILITIES, CAP_SKILLS_MULTI, CAP_REVIEW_DECIDE, GRAPE_APP_ID, GRAPE_APP_VERSION } from '../src/api.mjs'
 import { mkdtempSync, writeFileSync, rmSync, mkdirSync } from 'node:fs'
 import { tmpdir, homedir } from 'node:os'
 import { join } from 'node:path'
@@ -193,8 +193,20 @@ test('getBaseUrl 优先级：env > ~/.grape/config.json > 默认', () => {
     writeFileSync(cfg, JSON.stringify({ token: 't', base_url: 'https://file.example' }))
     assert.equal(getBaseUrl({ GRAPE_AUTH_FILE: cfg, GRAPE_BASE_URL: 'https://env.example' }), 'https://env.example')
     assert.equal(getBaseUrl({ GRAPE_AUTH_FILE: cfg }), 'https://file.example')
-    assert.equal(getBaseUrl({ GRAPE_AUTH_FILE: join(dir, 'missing.json') }), 'https://www.grapedev.cn')
+    assert.equal(getBaseUrl({ GRAPE_AUTH_FILE: join(dir, 'missing.json') }), 'https://www.grapedev.cn/')
+    assert.equal(getBaseUrl({ GRAPE_AUTH_FILE: join(dir, 'missing.json') }), DEFAULT_BASE_URL, '无 env/文件时返回精确默认值')
   } finally { rmSync(dir, { recursive: true, force: true }) }
+})
+
+test('#104 DEFAULT_BASE_URL / normalizeBaseUrl：trim、多余尾斜杠、/app 与边界', () => {
+  assert.equal(DEFAULT_BASE_URL, 'https://www.grapedev.cn/')
+  assert.equal(normalizeBaseUrl('  https://example.com///  '), 'https://example.com', 'trim + 去多余尾斜杠')
+  assert.equal(normalizeBaseUrl('https://example.com/'), 'https://example.com', '单尾斜杠归一化')
+  assert.equal(normalizeBaseUrl('https://example.com/app'), 'https://example.com', '去结尾 /app')
+  assert.equal(normalizeBaseUrl('https://example.com/app/'), 'https://example.com', '去 /app 与尾斜杠')
+  assert.equal(normalizeBaseUrl('https://example.com/prefix/app///'), 'https://example.com/prefix', '只去结尾 /app，保留其余路径')
+  assert.equal(normalizeBaseUrl('   '), '', '空白归一为空串')
+  assert.equal(normalizeBaseUrl('http://127.0.0.1:8000/'), 'http://127.0.0.1:8000', '本地实例地址同样归一化')
 })
 
 test('Issue #20 GRAPE_HOME 覆盖文件通道路径（测试隔离 + 自部署）', () => {
@@ -272,9 +284,41 @@ test('getBaseUrl 支持 baseUrl 驼峰别名与 BOM 文件通道', () => {
   const dir = mkdtempSync(join(tmpdir(), 'gk-base-'))
   try {
     const cfg = join(dir, 'config.json')
-    writeFileSync(cfg, '\uFEFF' + JSON.stringify({ token: 't', baseUrl: 'https://camel.example' }))
+    writeFileSync(cfg, '\uFEFF' + JSON.stringify({ token: 't', baseUrl: 'https://camel.example/app/' }))
     assert.equal(getBaseUrl({ GRAPE_AUTH_FILE: cfg }), 'https://camel.example')
   } finally { rmSync(dir, { recursive: true, force: true }) }
+})
+
+test('#104 getBaseUrl 对 env/文件值归一化：尾斜杠、空白与 /app 去尾', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'gk-base-norm-'))
+  try {
+    const cfg = join(dir, 'config.json')
+    writeFileSync(cfg, JSON.stringify({ token: 't', base_url: '  https://file.example/app/  ' }))
+    assert.equal(getBaseUrl({ GRAPE_AUTH_FILE: cfg }), 'https://file.example')
+    assert.equal(getBaseUrl({ GRAPE_AUTH_FILE: cfg, GRAPE_BASE_URL: '  https://env.example/// ' }), 'https://env.example')
+    assert.equal(getBaseUrl({ GRAPE_AUTH_FILE: cfg, GRAPE_BASE_URL: '   ' }), 'https://file.example', '空白 env 回落文件通道')
+  } finally { rmSync(dir, { recursive: true, force: true }) }
+})
+
+test('#104 apiRequest / apiUpload 请求 URL 不出现 //api（尾斜杠/空白/app 走归一化）', async () => {
+  const origFetch = globalThis.fetch
+  const seen = []
+  globalThis.fetch = async (url) => {
+    seen.push(String(url))
+    return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'content-type': 'application/json' } })
+  }
+  const env = { GRAPE_AUTH_FILE: '/nonexistent/gk-test-auth.json', GRAPE_API_TOKEN: 'grape_fake', GRAPE_BASE_URL: '  https://unit.example/app/// ' }
+  try {
+    await apiRequest('GET', '/api/issues/mine', { env })
+    const fd = new FormData()
+    fd.append('file', new Blob(['x'], { type: 'text/plain' }), 'x.txt')
+    await apiUpload('/api/skills/upload', fd, { env })
+    assert.equal(seen.length, 2)
+    for (const u of seen) {
+      assert.ok(!u.includes('//api'), `请求 URL 不得出现 //api: ${u}`)
+      assert.match(u, /^https:\/\/unit\.example\/api\//)
+    }
+  } finally { globalThis.fetch = origFetch }
 })
 
 test('triggerPipeline agent：默认 vod / 指定 qa 透传 / 非法值可读错误', async () => {

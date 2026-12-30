@@ -161,6 +161,9 @@ test('M5 401 提示按实际 GRAPE_BASE_URL 生成', async () => {
   const hint = hintFor(401, { baseUrl: 'https://grape.internal.example/' })
   assert.match(hint, /https:\/\/grape\.internal\.example\/app\/#account\/profile/, '应指向实际实例地址')
   assert.ok(!hint.includes('www.grapedev.cn'), '自部署实例不应被指向生产域名')
+  const normalized = hintFor(401, { baseUrl: '  https://grape.internal.example/app/// ' })
+  assert.ok(!normalized.includes('//app'), '归一化后不得出现 //app')
+  assert.match(normalized, /https:\/\/grape\.internal\.example\/app\/#account\/profile/)
 })
 
 test('M5 doctor 输出当前生效凭据来源（env / 文件 / 未配置）', () => {
@@ -236,6 +239,46 @@ test('Issue #17 takeover _lib.resolveCreds 地址优先级与 getBaseUrl() 一�
   } finally {
     if (saved.base === undefined) delete process.env.GRAPE_BASE_URL; else process.env.GRAPE_BASE_URL = saved.base
     if (saved.auth === undefined) delete process.env.GRAPE_AUTH_FILE; else process.env.GRAPE_AUTH_FILE = saved.auth
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('#104 takeover _lib 默认地址与 getBaseUrl() 一致，归一化且请求 URL 不出现 //api', async () => {
+  const { resolveCreds, post } = await import('../skills/grape-remote/scripts/takeover/_lib.mjs')
+  const { getBaseUrl, DEFAULT_BASE_URL } = await import('../src/api.mjs')
+  const dir = mkdtempSync(join(tmpdir(), 'gk-tk-norm-'))
+  const saved = { base: process.env.GRAPE_BASE_URL, auth: process.env.GRAPE_AUTH_FILE, home: process.env.GRAPE_HOME }
+  try {
+    process.env.GRAPE_AUTH_FILE = join(dir, 'missing.json')
+    delete process.env.GRAPE_BASE_URL
+    delete process.env.GRAPE_HOME
+    assert.equal(resolveCreds().base, DEFAULT_BASE_URL, '无 env/文件时接管脚本默认地址统一')
+    assert.equal(resolveCreds().base, getBaseUrl(), '与 getBaseUrl() 同地址')
+
+    process.env.GRAPE_BASE_URL = '  https://self.example/app/// '
+    assert.equal(resolveCreds().base, 'https://self.example', 'env 值去空白/尾斜杠/app')
+
+    const cfg = join(dir, 'config.json')
+    writeFileSync(cfg, JSON.stringify({ token: 'tko_fake', base_url: 'https://file.example/app/' }))
+    process.env.GRAPE_AUTH_FILE = cfg
+    delete process.env.GRAPE_BASE_URL
+    assert.equal(resolveCreds().base, 'https://file.example', '文件通道值同样归一化')
+    assert.equal(resolveCreds().base, getBaseUrl())
+
+    const origFetch = globalThis.fetch
+    let seen = ''
+    globalThis.fetch = async (url) => {
+      seen = String(url)
+      return new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } })
+    }
+    try {
+      await post('/api/takeover/sessions/x/progress', {}, { base: DEFAULT_BASE_URL, token: 'tko_fake' }, 'progress')
+      assert.equal(seen, 'https://www.grapedev.cn/api/takeover/sessions/x/progress', 'post 拼接不得出现 //api')
+    } finally { globalThis.fetch = origFetch }
+  } finally {
+    if (saved.base === undefined) delete process.env.GRAPE_BASE_URL; else process.env.GRAPE_BASE_URL = saved.base
+    if (saved.auth === undefined) delete process.env.GRAPE_AUTH_FILE; else process.env.GRAPE_AUTH_FILE = saved.auth
+    if (saved.home === undefined) delete process.env.GRAPE_HOME; else process.env.GRAPE_HOME = saved.home
     rmSync(dir, { recursive: true, force: true })
   }
 })
