@@ -1,3 +1,6 @@
+import { HARNESSES, detectHarness } from './telemetry.mjs'
+import { GRAPE_APP_VERSION, normalizeAppVersion } from './api.mjs'
+
 export const VOICE_KINDS = ['complaint', 'wish', 'error_report']
 export const VOICE_APP_ID = 'grape-kit'
 export const VOICE_ORIGIN = 'conversation'
@@ -5,6 +8,63 @@ export const DEFAULT_REPO_KEY = 'gitcode:grape-dev/grape-kit'
 export const MAX_TITLE_CODEPOINTS = 200
 export const MAX_DESCRIPTION_CODEPOINTS = 2000
 export const REDACTION_MARKER = '[REDACTED]'
+export const CLIENT_CHANNELS = [...HARNESSES]
+export const CLIENT_OS_VALUES = ['macos', 'windows', 'linux', 'unknown']
+
+const CLIENT_CHANNEL_ALIASES = {
+  'opencode': 'opencode',
+  'open-code': 'opencode',
+  'open_code': 'opencode',
+  'workbuddy': 'workbuddy',
+  'work-buddy': 'workbuddy',
+  'work_buddy': 'workbuddy',
+  'codearts': 'codearts',
+  'code-arts': 'codearts',
+  'code_arts': 'codearts',
+  'codeartsdoer': 'codearts',
+  'code-arts-doer': 'codearts',
+  'officeace': 'officeace',
+  'office-ace': 'officeace',
+  'office_ace': 'officeace',
+  'dsh': 'dsh',
+  'codex': 'codex',
+  'openai-codex': 'codex',
+  'openclaw': 'openclaw',
+  'open-claw': 'openclaw',
+  'open_claw': 'openclaw',
+  'hermes': 'hermes',
+  'atomcode': 'atomcode',
+  'atom-code': 'atomcode',
+  'atom_code': 'atomcode',
+  'unknown': 'unknown',
+}
+
+const CLIENT_OS_ALIASES = {
+  darwin: 'macos',
+  mac: 'macos',
+  macos: 'macos',
+  osx: 'macos',
+  win32: 'windows',
+  win: 'windows',
+  windows: 'windows',
+  win64: 'windows',
+  linux: 'linux',
+}
+
+export function normalizeClientChannel(value) {
+  const raw = String(value ?? '').trim().toLowerCase()
+  return CLIENT_CHANNEL_ALIASES[raw] || 'unknown'
+}
+
+export function normalizeClientOs(value = process.platform) {
+  const raw = String(value ?? '').trim().toLowerCase()
+  return CLIENT_OS_ALIASES[raw] || 'unknown'
+}
+
+export function normalizePluginVersion(value) {
+  const normalized = normalizeAppVersion(value ?? GRAPE_APP_VERSION)
+  return normalized || normalizeAppVersion(GRAPE_APP_VERSION)
+}
 
 export const VOICE_CATEGORY_BY_KIND = {
   complaint: 'other',
@@ -128,8 +188,10 @@ export function validateVoiceInput(raw) {
   }
 }
 
-export function buildVoicePayload(value) {
+export function buildVoicePayload(value, ctx = {}) {
   const v = value || {}
+  const c = ctx && typeof ctx === 'object' ? ctx : {}
+  const detected = c.harness ?? c.client_channel ?? detectHarness(c.env || process.env)
   return {
     title: v.title,
     description: v.description,
@@ -139,13 +201,16 @@ export function buildVoicePayload(value) {
     app_id: VOICE_APP_ID,
     origin: VOICE_ORIGIN,
     repo_key: v.repo_key,
+    client_channel: normalizeClientChannel(detected),
+    client_os: normalizeClientOs(c.os ?? c.client_os ?? process.platform),
+    plugin_version: normalizePluginVersion(c.appVersion ?? c.plugin_version),
   }
 }
 
-export function prepareVoice(raw) {
+export function prepareVoice(raw, ctx = {}) {
   const validated = validateVoiceInput(raw)
   if (!validated.ok) return validated
-  const payload = buildVoicePayload(validated.value)
+  const payload = buildVoicePayload(validated.value, ctx)
   return {
     ok: true,
     value: validated.value,
