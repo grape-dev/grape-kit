@@ -27,6 +27,7 @@ import { TAKEOVER_TOKEN_FILENAME } from './skill-materialize.mjs'
 // Issue #84 QA P1：凭据/路径口径单源——分类与文件通道解析一律复用 src/api.mjs 运行时原语，
 // 预检不得自写一套判据（分叉即制造「运行时可用、预检判缺失」的假 FAIL）。
 import { credentialClass, resolveSessionCredentials } from './api.mjs'
+import { maskSecret } from './render.mjs'
 
 export const TAKEOVER_CHECK_IDS = [
   'git-on-path',
@@ -40,12 +41,6 @@ export const TAKEOVER_CHECK_IDS = [
 /** 会话级凭据分类走 api.mjs 的 credentialClass 单源；这里只留本检查自用的路径/helper 形态。 */
 const WIN_ABS_RE = /^[A-Za-z]:[\\/]/
 const GCM_HELPER_RE = /manager|gcm|manager-core|store/i
-
-const maskToken = (token) => {
-  const s = String(token ?? '')
-  if (!s) return ''
-  return s.length <= 6 ? '****' : `${s.slice(0, 2)}****${s.slice(-2)}`
-}
 
 const isSessionToken = (token) => credentialClass(token) === 'session'
 
@@ -235,19 +230,19 @@ export function runTakeoverDoctor(options = {}) {
   if (resolved.token) {
     const viaEnv = resolved.source === 'env:GRAPE_SESSION_TOKEN'
     checks.push(check('session-credential', 'ok', viaEnv
-      ? `命中（env:GRAPE_SESSION_TOKEN ${maskToken(resolved.token)}；会话级 tko_/tk_）`
-      : `命中（文件通道 ${resolved.source}；${maskToken(resolved.token)}）`))
+      ? `命中（env:GRAPE_SESSION_TOKEN ${maskSecret(resolved.token)}；会话级 tko_/tk_）`
+      : `命中（文件通道 ${resolved.source}；${maskSecret(resolved.token)}）`))
   } else if (direct) {
     checks.push(check('session-credential', 'fail',
-      `env.GRAPE_SESSION_TOKEN 不是会话级凭据（${maskToken(direct)}），且文件通道未给出会话级 token，接管端点（progress/request-finish）会返回 required_auth`,
+      `env.GRAPE_SESSION_TOKEN 不是会话级凭据（${maskSecret(direct)}），且文件通道未给出会话级 token，接管端点（progress/request-finish）会返回 required_auth`,
       '用 grape_takeover_start 取得 tko_ 并 export GRAPE_SESSION_TOKEN=<tko_…>（或让 GRAPE_AUTH_FILE 指向落盘的 .grape-takeover-token）'))
   } else if (fileToken && isSessionToken(fileToken)) {
     checks.push(check('session-credential', 'warn',
-      `接管凭据已落盘但当前进程未指向（${tokenPath.path}；${maskToken(fileToken)}），本进程直接调用会话端点仍会 required_auth`,
+      `接管凭据已落盘但当前进程未指向（${tokenPath.path}；${maskSecret(fileToken)}），本进程直接调用会话端点仍会 required_auth`,
       `export GRAPE_AUTH_FILE=${tokenPath.path}（或 export GRAPE_SESSION_TOKEN=<tko_…>）后重启宿主；脚本/预检按同一文件解析`))
   } else if (fileToken) {
     checks.push(check('session-credential', 'fail',
-      `文件通道 GRAPE_AUTH_FILE=${tokenPath.path} 里是用户级凭据（${maskToken(fileToken)}），接管端点会返回 required_auth`,
+      `文件通道 GRAPE_AUTH_FILE=${tokenPath.path} 里是用户级凭据（${maskSecret(fileToken)}），接管端点会返回 required_auth`,
       '会话级端点要 tko_：用 grape_takeover_start 取得接管凭据后重写 GRAPE_AUTH_FILE（用户级 grape_ 只用于 finish/abort）'))
   } else if (fileParseError) {
     checks.push(check('session-credential', 'fail',

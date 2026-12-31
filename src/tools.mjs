@@ -3325,7 +3325,7 @@ export const TOOLS = [
     render(json) {
       if (!json || typeof json !== 'object') return R.fallbackJson(json)
       if (json.refused && json.code === 'E_CAP_UNSUPPORTED_MULTI_SKILL') return renderCapabilityRefusal(json)
-      if (json.detail) return `接管发起失败：${typeof json.detail === 'string' ? json.detail : JSON.stringify(json.detail)}`
+      if (json.detail) return R.redactSecrets(`接管发起失败：${typeof json.detail === 'string' ? json.detail : JSON.stringify(json.detail)}`)
       const sid = json.takeover_id ?? json.session_id ?? json.id ?? ''
       const b = json.bundle || {}
       const env = b.env || {}
@@ -3335,7 +3335,7 @@ export const TOOLS = [
         lines.push(`- capabilities: ${cc.version || '未知版本'} [${(cc.capabilities || []).join(', ') || '—'}]（来源 ${cc.source || 'unknown'}）| 判据：通过（required=${cc.required_count ?? 1}）`)
       }
       lines.push(`- 会话: \`${sid}\`${json.reused ? '（复用已有会话）' : ''}`)
-      if (env.GRAPE_SESSION_TOKEN) lines.push(`- 接管凭据: \`${String(env.GRAPE_SESSION_TOKEN).slice(0, 8)}…\`（完整值在 env.GRAPE_SESSION_TOKEN，12h TTL）`)
+      if (env.GRAPE_SESSION_TOKEN) lines.push(`- 接管凭据: \`${R.maskSecret(env.GRAPE_SESSION_TOKEN)}\`（完整值在 env.GRAPE_SESSION_TOKEN，12h TTL）`)
       if (b.task && b.task.id) lines.push(`- 让渡的云端任务: ${b.task.id}（已停止）`)
       if (json.token_expires_at) lines.push(`- 凭据到期 epoch: ${json.token_expires_at}`)
       const ws = b.workspace || {}
@@ -3698,7 +3698,7 @@ export const TOOLS = [
     render(json) {
       if (!json || typeof json !== 'object') return R.fallbackJson(json)
       if (json.required_auth) return R.renderRequiredAuth(json)
-      if (json.detail) return `交回失败：${typeof json.detail === 'string' ? json.detail : JSON.stringify(json.detail)}`
+      if (json.detail) return R.redactSecrets(`交回失败：${typeof json.detail === 'string' ? json.detail : JSON.stringify(json.detail)}`)
       const lines = []
       const isRequestOnly = json.changed === undefined && !json.event_status && !json.next_agent
         && (json.awaiting_confirmation || json.requested || json.session?.finish_requested_at)
@@ -3816,7 +3816,7 @@ export const TOOLS = [
     render(json) {
       if (!json || typeof json !== 'object') return R.fallbackJson(json)
       if (json.required_auth) return R.renderRequiredAuth(json)
-      if (json.detail) return `让渡失败：${typeof json.detail === 'string' ? json.detail : JSON.stringify(json.detail)}`
+      if (json.detail) return R.redactSecrets(`让渡失败：${typeof json.detail === 'string' ? json.detail : JSON.stringify(json.detail)}`)
       const lines = ['### 接管已让渡回流水线', '']
       // 尾注拆「公共句 + 分支句」：公共句（用户确认 / 终止与吊销不可逆）三支都成立；
       // 分支句只写该分支的实际结果——重派成功才可声称云端将重跑，否则与上文/#2517 告警互相抵消
@@ -4010,7 +4010,7 @@ export const TOOLS = [
       }
       const lines = ['### git 凭据已换（一次性，短时）', '']
       lines.push(`- 仓库: ${json.owner}/${json.repo}${json.provider ? `（${json.provider}）` : ''}`)
-      lines.push(`- 用户名: ${json.username} · 口令: ${json.masked_password}（掩码；明文只在 askpass 文件内）`)
+      lines.push(`- 用户名: ${json.username} · 口令: ${R.maskSecret(json.masked_password)}（掩码；明文只在 askpass 文件内）`)
       lines.push(`- 到期: ${R.formatEpoch(json.expires_at)}（epoch ${json.expires_at}，TTL ${json.ttl_seconds}s）`)
       lines.push(`- askpass: \`${json.askpass_path}\`（权限 ${json.mode}）`)
       if (json.session_root_note) lines.push(`- ⚠️ 会话根: ${json.session_root_note}`)
@@ -4073,7 +4073,7 @@ export const TOOLS = [
     render(json) {
       if (!json || typeof json !== 'object') return R.fallbackJson(json)
       const err = json.detail ?? json.error
-      if (err !== undefined) return `PR 创建失败：${typeof err === 'string' ? err : JSON.stringify(err)}`
+      if (err !== undefined) return R.redactSecrets(`PR 创建失败：${typeof err === 'string' ? err : JSON.stringify(err)}`)
       const num = json.number ?? json.pr_number ?? json.iid ?? json.id ?? ''
       const url = json.html_url || json.web_url || json.url || ''
       const head = typeof json.head === 'string' ? json.head : (json.head?.ref ?? '')
@@ -5023,6 +5023,9 @@ export const TOOLS = [
 ]
 
 export const TOOL_NAMES = new Set(TOOLS.map((t) => t.name))
+
+// Issue #105（QA 打回 Spec-2）：把工具名注入渲染层白名单，脱敏不误伤 grape_* 工具名。
+R.registerNonSecretTerms(TOOL_NAMES)
 
 export function findTool(name) {
   return TOOLS.find((t) => t.name === name) || null
