@@ -663,7 +663,6 @@ test('Issue #101 README 双语遥测传输契约：统一 app/版本/条件契�
   }
 })
 
-
 /* ── Issue #103：Grape 会话工具组（6 工具，59→65）文档/引导面同步 ── */
 
 test('Issue #103 README 双语 / 引导面 / CHANGELOG 同步 Grape 会话 6 工具与确认门', () => {
@@ -776,4 +775,26 @@ test('#105 README 双语 / SKILL / CHANGELOG Unreleased 记录固定 ******* 展
     assert.match(body, re, `CHANGELOG Unreleased 应记录 ${what}`)
   }
   assert.doesNotMatch(body, /setx GRAPE_API_TOKEN=/, 'CHANGELOG 不得保留 setx = 写法')
+})
+
+/* ── Issue #107：issue 正文/事件时间线取消静默截断，双语 README + CHANGELOG Unreleased 同步 ── */
+
+test('Issue #107 CHANGELOG Unreleased 登记静默截断修复 + README 双语披露输出上限与全文出口', () => {
+  const cl = read('CHANGELOG.md')
+  const at = cl.search(/^## Unreleased$/m)
+  assert.ok(at >= 0, 'CHANGELOG.md 必须保留 ## Unreleased 段')
+  const firstVersion = cl.search(/^## \d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)? \(/m)
+  const body = cl.slice(at, firstVersion)
+  assert.match(body, /#107/, 'Unreleased 段须登记 #107')
+  assert.match(body, /20000/, 'Unreleased 段须写明 20000 字上限')
+  assert.match(body, /grape_get_issue_events|事件时间线/, 'Unreleased 段须覆盖事件时间线截断')
+  for (const name of ['README.md', 'README.zh.md']) {
+    const md = read(name)
+    assert.match(md, /20000/, `${name} 须披露 issue 正文 20000 字上限`)
+    assert.match(md, /grape_get_issue_events/, `${name} 须披露事件时间线工具`)
+    assert.match(md, name === 'README.md' ? /20 events|latest 20|most recent 20/i : /最近 20 条/, `${name} 须披露事件时间线只显示最近 20 条`)
+    assert.match(md, /grape issues events/, `${name} 须披露全量事件出口命令`)
+    assert.match(md, /grape-kit-issue-|全文|落盘/, `${name} 须披露正文全文出口`)
+  }
+
 })
