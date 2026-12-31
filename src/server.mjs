@@ -128,7 +128,7 @@ export function createServer(deps = {}) {
         }
         let text
         try {
-          text = tool.render(json)
+          text = tool.render(json, args)
         } catch {
           text = undefined
         }

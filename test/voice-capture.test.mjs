@@ -803,7 +803,7 @@ test('Issue #108 文档同步：README 双语 67 工具 + kit.voice.capture/clie
   assert.match(toolsSrc, /import \{[^}]*FEEDBACK_MINE_DEFAULT_PAGE_SIZE[^}]*FEEDBACK_MINE_MAX_PAGE_SIZE[^}]*\} from '\.\/api\.mjs'/, 'tools.mjs 应复用 api.mjs 导出的分页常量')
   assert.doesNotMatch(toolsSrc, /const FEEDBACK_MINE_(?:DEFAULT|MAX)_SIZE\b/, 'tools.mjs 不得重复定义 feedbackMine 分页常量')
   const pkg = JSON.parse(read('package.json'))
-  assert.equal(pkg.version, '0.6.1-next.1', '本单不 bump 版本')
+  assert.equal(pkg.version, '0.6.1-next.2', '版本由 dev 基线 #109 推进为 0.6.1-next.2；本单不额外 bump')
   for (const rel of [
     'skills/grape-remote/SKILL.md',
     'integrations/atomcode/plugins/grape-kit/skills/grape-remote/SKILL.md',
@@ -839,5 +839,5 @@ test(`README 双语（当前 ${TOOL_NAMES.size} 工具）与 CHANGELOG 0.6.1-nex
   assert.match(body, /不自动提交/)
   assert.match(body, /kit\.voice\.submit|track\/voice/)
   const pkg = JSON.parse(read('package.json'))
-  assert.equal(pkg.version, '0.6.1-next.1', '本版 bump 为 0.6.1-next.1 next 通道候选版')
+  assert.equal(pkg.version, '0.6.1-next.2', '当前版本为 dev 基线 #109 推进的 0.6.1-next.2 next 通道候选版')
 })

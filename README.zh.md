@@ -33,6 +33,7 @@ agent 宿主（MCP stdio：opencode / CodeArts / WorkBuddy / dsh…；其他 MCP
 
 - **流水线遥控**：触发（唯一 A2A 入口）· 等待任务 · 任务状态 · 取消/恢复（带决策门）
 - **需求与事件**：列表/详情/事件流/我的需求 · 建单 · 结构化交回模板
+  - `grape_get_issue_detail` 正文按远端数据围栏渲染（标题单行化）：20000 字内全文直出；超限时在围栏外显式告警（原文/显示字数）并把完整原文逐字节落盘到 0700 临时目录（`grape-kit-issue-…`），给出路径与字节数。`grape_get_issue_events` 仅显示最近 20 条事件；服务端 `total` 超过 20 时显式标注省略的早先事件数，并给出全量事件出口 `grape issues events --owner <owner> --repo <repo> --number <number> --json-out`（或 WebUI）。
 - **端云协同**（v0.3.2+ 核心）：**接管会话**把云端节点（如 coding）原子让渡到你的 Agent——签发 `tko_` 凭据（12h）并返回完整上下文（prompt/env/workspace/skill/history）；Agent 在本地干活、上报进度，按两阶段交回：`request-finish` 只报告完成，**在对话中经你确认**后再 `finish` 正式交回（结构化产物，链路保持完整）。
   - **凭据语义**：`tko_` 仅 repo_session 能力（继续节点工作 / 回报进度，**不含 git 凭据注入**）——`request-finish` 用 tko_ 即可，但**最终 `finish` 必须用用户级凭据（`grape_`）**，tko_ 调 finish 会 403 属预期边界。平台不提供 UI 确认按钮，确认只发生在你与 Agent 的对话里。
   - **技能物化**：接管建立时把平台下发的 `assets.skill` 落到本地工作区 `<cwd>/.grape-takeover-skills/<skill>/`（`SKILL.md` + `references/*`），渲染直接给出落盘路径（`技能已物化：<path>` + 文件数 + 是否含 references）——接管 prompt 里「技能已物化，直接读 SKILL.md」由指引变成事实。内联 `files` 与 `zip_url` 两种下发都支持（zip 走 Node 原生 `zlib` 零依赖解压，仅 store/deflate）；OBS 引用形态（`files` 条目只带 `__obs_key__`）先经资产内短签 URL 或 `GET /api/skills/by-id/{id}/download` 端点拉 zip 后同样解压物化——该端点**需用户级凭据（`grape_`）**，`tko_`/`tk_` 会话凭据调用必 403 属预期（失败行会按类别给出下一步）；两路都解析不出即显式 `failed`（reason：需服务端转 inline/zip_url 下发）且盘上零副作用，显式空串正文也按缺正文处理，不再静默落 0 字节空文件；旧平台未下发技能包时显式提示「本次未物化技能」，物化失败只告警、不作废已建立的会话。技能名过白名单、条目拒路径穿越/绝对路径/盘符/符号链接，恒不写 `.skills/`（worker 会清理该目录）。
@@ -306,6 +307,7 @@ npx -y @grape-dev/grape-kit intro     # 随时重看能力地图
 
 | 版本 | 日期 | 要点 |
 |---|---|---|
+| 0.6.1-next.2 | 2026-12-31 | npm next 通道候选版（以 `--tag next` 发布，latest 仍指 0.6.0，`npm i -g @grape-dev/grape-kit` 默认不落本版）：载荷为已合入 dev 的 #103 Grape 会话 6 工具（工具面 59 → 65）、#104 默认地址统一 `https://www.grapedev.cn/` 并单源归一化、#105 token 展示固定 `*******` 与递归脱敏、#106 `GRAPE_AUTH_FILE` 纯文本/JSON 双形态与 CLI 回退注入、#107 取消静默截断并给全文/全量出口（另含已合入 dev 的 #101 客户端契约对齐）；无 API / 工具 / schema 级破坏 |
 | 0.6.1-next.1 | 2026-12-28 | npm next 通道候选版（以 `--tag next` 发布，latest 仍指 0.6.0，`npm i -g @grape-dev/grape-kit` 默认不落本版）：新增用户声音对话提取工具 `grape_voice_capture`（工具面 58 → 59：预览确认、显式 `repo_key`、本地脱敏，仅 `confirm=true` 后提交 `POST /api/feedback`，不存整段对话）并下线 `kit.voice.submit` 遥测与 `/api/track/voice`；保留 0.6.1-next.0 的 `grape_list_runtime_credentials` 表格渲染修复；既有工具无 API / 工具 / schema 破坏 |
 | 0.6.1-next.0 | 2026-12-25 | npm next 通道候选版（以 `--tag next` 发布，latest 仍指 0.6.0，`npm i -g @grape-dev/grape-kit` 默认不落本版）：修复 `grape_list_runtime_credentials` 非空表格渲染（#96）——`mdTable` 列定义误传字符串数组导致表头/单元格全空，改用 `{h,v}` 取值函数恢复 6 列（id / name / scope / owner / status / repo_keys）真实值渲染，补非空回归 R18b；无 API / 工具 / schema 变更 |
 | 0.6.0 | 2026-12-25 | npm stable 转正版（latest）：0.5.5-rc next 候选（#85 客户端遥测实装）与 dev 载荷（#78/#80/#82/#83/#84）合并转正，并修复 0.5.5-rc 埋点盲区（#94）——track token 缺省回落文件凭据（与 API 客户端同源同优先级：`GRAPE_API_TOKEN_ONCE` > `GRAPE_API_TOKEN` > `GRAPE_AUTH_FILE` / `~/.grape/config.json`，容忍 UTF-8 BOM；仍只认 `grape_` Key；401/403 自禁用与不重试/不缓存/不补发不变；凭据只在内存、零落盘）；`kit.voice.submit` 补发射位（`complaint`/`wish`/`error_report` + 布尔 `ok`，不携带 voice 正文；当前无客户端提交入口，仅导出 API + 注释留位，不伪造收集端点）；安装器 / 卸载 / `doctor` 本版不发射遥测事件（留位注记；`doctor` 保持零网络）；双语 README 遥测披露按 D2=a 代价句 + D8=a 开关族 + D9=b repo 信封披露更新。无 API/工具/schema 级破坏，不新增运行时依赖 |
@@ -332,7 +334,7 @@ npx -y @grape-dev/grape-kit intro     # 随时重看能力地图
 | 0.3.0 | 2026-11-11 | 传输层原生化：原生 HTTP 直连，grape CLI/Python 变可选（401 回退通道） |
 | 0.2.x | 2026-11-09 前 | 13→31 工具扩展 · worker_onboard · B1 接管闭环 |
 
-逐版本完整记录（发布日期、工具面变化、行为修复，覆盖 npm 全部 33 条发布记录——含 `0.0.0-stage` 占位包、`0.5.5-rc` next 通道候选版（`--tag next`，latest 仍指 0.5.4）、`0.6.0` stable 转正版、`0.6.1-next.0` next 通道候选版与 `0.6.1-next.1` next 通道候选版，0.2.3 从未发布）：[CHANGELOG.md](CHANGELOG.md)
+逐版本完整记录（发布日期、工具面变化、行为修复，覆盖 npm 全部 34 条发布记录——含 `0.0.0-stage` 占位包、`0.5.5-rc` next 通道候选版（`--tag next`，latest 仍指 0.5.4）、`0.6.0` stable 转正版、`0.6.1-next.0` next 通道候选版、`0.6.1-next.1` next 通道候选版与 `0.6.1-next.2` next 通道候选版，0.2.3 从未发布）：[CHANGELOG.md](CHANGELOG.md)
 
 ## 设计原则
 
