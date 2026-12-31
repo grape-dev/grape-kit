@@ -297,3 +297,91 @@ test('INSTRUCTIONS 路由：事件重试（vs resume）与设备凭据 scope 入
   assert.match(INSTRUCTIONS, /grape_list_runtime_credentials/, '应点名设备凭据列表入口')
   assert.match(INSTRUCTIONS, /grape_switch_credential_scope/, '应点名设备凭据 scope 切换工具')
 })
+
+/* ── Issue #103（QA 第 1 轮打回项）：INSTRUCTIONS「Grape 会话」段与跨载体确认门一致 ── */
+
+test('INSTRUCTIONS Grape 会话段：用户级凭据边界与 ensure/send/recall 确认门', () => {
+  assert.match(INSTRUCTIONS, /Grape 会话/, 'INSTRUCTIONS 应有 Grape 会话段')
+  assert.match(INSTRUCTIONS, /用户级\s*grape_|tk_\/tko_/, '应说明用户级凭据边界')
+  assert.match(INSTRUCTIONS, /最近 20 条/, '应披露会话列表 20 条上限')
+  const confirmLine = INSTRUCTIONS.split('\n').find((l) => /grape_ensure_issue_chat/.test(l) && /grape_recall_chat_message/.test(l)) || ''
+  assert.ok(confirmLine, 'INSTRUCTIONS 应以同一句覆盖 ensure/send/recall 确认门')
+  for (const name of ['grape_ensure_issue_chat', 'grape_send_chat_message', 'grape_recall_chat_message']) {
+    assert.ok(confirmLine.includes(name), `确认门句应覆盖 ${name}`)
+  }
+  assert.match(confirmLine, /必须先向用户确认/, '确认门须首句标明必须先向用户确认')
+})
+
+/* ── Issue #105：兜底 JSON 与错误出口共用递归脱敏器 ── */
+
+test('#105 server 渲染异常兜底走 fallbackJson：含 token 载荷不回显本体/前缀', async () => {
+  const tok = 'tko_server_fallback_secret_1'
+  let thrown = false
+  const payload = {
+    GRAPE_SESSION_TOKEN: tok,
+    get session() {
+      if (!thrown) { thrown = true; throw new Error('render boom') }
+      return { id: 'tkos_fallback', status: 'active' }
+    },
+  }
+  await withNative('takeoverGet', async () => payload, async () => {
+    const client = await pair({})
+    const res = await client.callTool({ name: 'grape_takeover_status', arguments: { session_id: 'tkos_fallback' } })
+    assert.equal(res.isError, undefined, res.content?.[0]?.text)
+    const text = res.content[0].text
+    assert.ok(text.includes('*******'), text)
+    assert.ok(!text.includes(tok), text)
+    assert.ok(!text.includes(tok.slice(0, 8)), text)
+    await client.close()
+  })
+})
+
+test('#105 server 错误消息（message/detailErrors/hint）脱敏：tk_/grape_/Bearer 片段零残留', async () => {
+  const secrets = ['tk_err_secret_123456', 'grape_err_key_654321', 'Bearer errJwt.secret.value']
+  await withNative('taskStatus', async () => {
+    const e = new GrapeApiError(`grape API 500: 回显 ${secrets[0]} / ${secrets[1]}`, {
+      status: 500,
+      hint: `debug ${secrets[2]} / ${secrets[0]}`,
+    })
+    e.detailErrors = [`invalid ${secrets[1]}`, `${secrets[2]}`]
+    throw e
+  }, async () => {
+    const client = await pair({})
+    const res = await client.callTool({ name: 'grape_get_task_status', arguments: { seq: 1 } })
+    assert.equal(res.isError, true)
+    const text = res.content[0].text
+    assert.ok(text.includes('*******'), text)
+    for (const s of secrets) assert.ok(!text.includes(s), `不得含 ${s}：${text}`)
+    assert.ok(!text.includes('errJwt.secret'), text)
+    await client.close()
+  })
+})
+
+test('#105 server 错误出口保留工具名恢复指引，仅抹除敏感值', async () => {
+  const tok = 'tko_err_secret_9876'
+  const hint = '用 grape_takeover_start 重开接管；换券用 grape_git_credential；审核决策用 grape_review_pass'
+  await withNative('taskStatus', async () => {
+    throw new GrapeApiError(`grape API 500: 回显 ${tok}`, { status: 500, hint })
+  }, async () => {
+    const client = await pair({})
+    const res = await client.callTool({ name: 'grape_get_task_status', arguments: { seq: 1 } })
+    assert.equal(res.isError, true)
+    const text = res.content[0].text
+    assert.ok(text.includes(hint), `错误提示的工具名指引必须保留：${text}`)
+    assert.ok(!text.includes(tok), text)
+    await client.close()
+  })
+})
+
+test('#105 server 常规成功渲染出口统一脱敏：工具渲染文本中的 token 片段不回显', async () => {
+  const tok = 'tk_render_visible_12345'
+  const client = await pair({
+    runGrape: async () => ({ json: [{ number: 7, title: `回调 ${tok}`, state: 'open' }] }),
+  })
+  const res = await client.callTool({ name: 'grape_list_issues', arguments: { owner: 'a', repo: 'b' } })
+  assert.equal(res.isError, undefined, res.content?.[0]?.text)
+  const text = res.content[0].text
+  assert.ok(!text.includes(tok), `常规 render 不得回显 token：${text}`)
+  assert.ok(text.includes('*******'), text)
+  await client.close()
+})

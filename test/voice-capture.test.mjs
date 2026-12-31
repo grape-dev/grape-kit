@@ -174,7 +174,7 @@ test('本地脱敏：token/邮箱/电话/路径/IP/私钥脱敏，普通吐槽�
 
 test('grape_voice_capture：工具注册 / schema 必填 / 决策门写进描述', () => {
   assert.ok(TOOL_NAMES.has('grape_voice_capture'))
-  assert.equal(TOOL_NAMES.size, 61)
+  assert.equal(TOOL_NAMES.size, 67)
   const tool = findTool('grape_voice_capture')
   assert.ok(tool)
   assert.deepEqual([...tool.schema.required].sort(), ['description', 'kind', 'repo_key', 'title'])
@@ -776,10 +776,10 @@ test('api.feedbackMine / feedbackDelete：GET /api/feedback/mine 与 DELETE /api
   }
 })
 
-test('Issue #108 文档同步：README 双语 61 工具 + kit.voice.capture/client 上下文披露 + CHANGELOG Unreleased + skill 同步', () => {
+test('Issue #108 文档同步：README 双语 67 工具 + kit.voice.capture/client 上下文披露 + CHANGELOG Unreleased + skill 同步', () => {
   for (const name of ['README.md', 'README.zh.md']) {
     const md = read(name)
-    assert.ok(md.includes('61 tools') || md.includes('61 工具'), `${name} 工具数应同步为 61`)
+    assert.ok(md.includes('67 tools') || md.includes('67 工具'), `${name} 工具数应同步为 67`)
     assert.match(md, /grape_voice_mine/, `${name} 应说明 grape_voice_mine`)
     assert.match(md, /grape_voice_retract/, `${name} 应说明 grape_voice_retract`)
     assert.match(md, /client_channel/, `${name} 应说明 feedback client_channel`)
@@ -794,7 +794,7 @@ test('Issue #108 文档同步：README 双语 61 工具 + kit.voice.capture/clie
   assert.ok(at >= 0)
   const firstVersion = changelog.search(/^## \d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)? \(/m)
   const body = changelog.slice(at, firstVersion)
-  for (const re of [/### (Added|Changed)/, /#108/, /kit\.voice\.capture/, /grape_voice_mine/, /grape_voice_retract/, /client_channel/, /plugin_version/, /client_os/, /category/, /write/, /handoff/, /59\s*→\s*61|61 工具/]) {
+  for (const re of [/### (Added|Changed)/, /#108/, /kit\.voice\.capture/, /grape_voice_mine/, /grape_voice_retract/, /client_channel/, /plugin_version/, /client_os/, /category/, /write/, /handoff/, /65\s*→\s*67|67 工具/]) {
     assert.match(body, re, `CHANGELOG Unreleased 应记录 #108：${re}`)
   }
   assert.match(body, /`kit` 客户端/, 'CHANGELOG Unreleased 产品名应为 `kit` 客户端')
@@ -815,10 +815,10 @@ test('Issue #108 文档同步：README 双语 61 工具 + kit.voice.capture/clie
   }
 })
 
-test('README 双语与 CHANGELOG 0.6.1-next.1：61 工具、声音方案披露', () => {
+test(`README 双语（当前 ${TOOL_NAMES.size} 工具）与 CHANGELOG 0.6.1-next.1（58→59）声音方案披露`, () => {
   for (const name of ['README.md', 'README.zh.md']) {
     const md = read(name)
-    assert.ok(md.includes('61 tools') || md.includes('61 工具'), `${name} 工具数应同步为 61`)
+    assert.ok(md.includes(`${TOOL_NAMES.size} tools`) || md.includes(`${TOOL_NAMES.size} 工具`), `${name} 工具数应同步为当前注册数 ${TOOL_NAMES.size}`)
     assert.match(md, /grape_voice_capture/, `${name} 应说明 grape_voice_capture`)
     assert.match(md, /\/api\/feedback/, `${name} 应说明走 /api/feedback`)
     assert.match(md, /app_id=grape-kit/, `${name} 应说明 app_id=grape-kit`)

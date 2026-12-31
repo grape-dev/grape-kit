@@ -8,7 +8,7 @@ import { readFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { dirname, join } from 'node:path'
 import { homedir } from 'node:os'
-import { GRAPE_APP_ID, APP_VERSION_MAX_LEN, normalizeAppVersion, appRequestHeaders, getBaseUrl, grapeHome, GrapeApiError, resolveCredentials } from './api.mjs'
+import { GRAPE_APP_ID, APP_VERSION_MAX_LEN, normalizeAppVersion, appRequestHeaders, getBaseUrl, normalizeBaseUrl, grapeHome, GrapeApiError, resolveCredentials } from './api.mjs'
 import { GrapeCliError } from './cli.mjs'
 
 const PKG = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
@@ -50,7 +50,7 @@ export const VOICE_CAPTURE_KINDS = ['complaint', 'wish', 'error_report']
 export const VOICE_CAPTURE_OUTCOMES = ['submitted', 'failed', 'unverified']
 export const TOOL_CATEGORIES = ['pipeline', 'issue', 'event', 'scene', 'repo', 'skill', 'knowledge', 'dashboard', 'project', 'voice', 'other']
 
-/** 61 工具语义审阅表：category 枚举 + write/handoff 显式集合（未登记工具回落 other/false/false） */
+/** 67 工具语义审阅表：category 枚举 + write/handoff 显式集合（未登记工具回落 other/false/false） */
 export const TOOL_SEMANTICS = {
   grape_trigger_pipeline: { category: 'pipeline', write: true, handoff: true },
   grape_get_task_status: { category: 'pipeline', write: false, handoff: false },
@@ -104,6 +104,12 @@ export const TOOL_SEMANTICS = {
   grape_get_pull: { category: 'repo', write: false, handoff: false },
   grape_get_pull_files: { category: 'repo', write: false, handoff: false },
   grape_get_issue_review_result: { category: 'issue', write: false, handoff: false },
+  grape_list_chat_conversations: { category: 'issue', write: false, handoff: false },
+  grape_ensure_issue_chat: { category: 'issue', write: true, handoff: false },
+  grape_get_chat_messages: { category: 'issue', write: false, handoff: false },
+  grape_send_chat_message: { category: 'issue', write: true, handoff: false },
+  grape_wait_chat_reply: { category: 'issue', write: false, handoff: false },
+  grape_recall_chat_message: { category: 'issue', write: true, handoff: false },
   grape_voice_capture: { category: 'voice', write: true, handoff: false },
   grape_voice_mine: { category: 'voice', write: false, handoff: false },
   grape_voice_retract: { category: 'voice', write: true, handoff: false },
@@ -696,7 +702,7 @@ export function createTelemetry(options = {}) {
     if (typeof sendTimer.unref === 'function') sendTimer.unref()
     try {
       if (!fetchImpl) return false
-      const url = getBaseUrl(env).replace(/\/$/, '') + '/api/track/collect'
+      const url = normalizeBaseUrl(getBaseUrl(env)) + '/api/track/collect'
       const res = await fetchImpl(url, {
         method: 'POST',
         headers: {

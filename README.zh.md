@@ -25,11 +25,11 @@
 
 ```
 agent 宿主（MCP stdio：opencode / CodeArts / WorkBuddy / dsh…；其他 MCP 能力宿主可手动接线）
-  → grape-kit（61 工具 · 原生 HTTP 直连 · Markdown 渲染 · initialize instructions 自举）
+  → grape-kit（67 工具 · 原生 HTTP 直连 · Markdown 渲染 · initialize instructions 自举）
     → grape 服务端（流水线 / events / takeover 会话 API；CLI 仅 401 回退用）
 ```
 
-## 能力总览（61 工具）
+## 能力总览（67 工具）
 
 - **流水线遥控**：触发（唯一 A2A 入口）· 等待任务 · 任务状态 · 取消/恢复（带决策门）
 - **需求与事件**：列表/详情/事件流/我的需求 · 建单 · 结构化交回模板
@@ -42,6 +42,7 @@ agent 宿主（MCP stdio：opencode / CodeArts / WorkBuddy / dsh…；其他 MCP
   - **本地接管 workspace 覆盖**（Issue #37）：`grape_takeover_start` 支持可选 `workspace`（本机绝对路径）。解析优先级 `workspace` > `bundle.workspace.cwd_hint` > `process.cwd()`；技能物化目录、脚本 `{{CWD}}`、`GRAPE_AUTH_FILE` 均按本地路径解析，返回体带 `workspace_effective`；与云端 `cwd_hint` 不一致时渲染显式说明「云端路径在本机不存在」，不静默替换。`GRAPE_AUTH_FILE` 仅在含 `{{CWD}}` 或位于 `cwd_hint` 根内时才改写（平台默认 `<hint>/.grape-takeover-token` 属于后者）；自定义绝对路径与相对路径一律不改写，只提示核对/自行 source。`grape_git_credential` 复用同一会话根解析：`cwd_hint` 在本机存在时即越界边界（界外路径拒绝），本机不存在时显式 workspace 即会话根，并在返回体 `session_boundary` / `session_root_note` 明确披露「无云端越界边界」。
 - **接管前自检**（Issue #84）：`grape_takeover_doctor`（MCP，只读零网络）与安装器 `doctor --takeover` 共用同一检查模块——git 是否在 MCP 进程 PATH、`credential.helper`/GCM、token 文件路径与 `{token, base_url}` 解析（只取 `token` 字段，禁止把整段 JSON 当 Bearer；`GRAPE_AUTH_FILE` 指向工作区之外只降级 `warn` 并照常解析）、会话凭据（`tko_`）四态——命中 / 已落盘未指向 `warn` / 文件解析失败 `fail` / 未开始接管 `unknown`（判据走运行时 `resolveSessionCredentials`，非接管场景不判 FAIL）、运行环境（node >= 20 / 工作区可写 / 工作区不存在 `unknown` / Windows Git Bash-MSYS / GUI-CLI 形态）、token 权限 0600（win32 降级为 `icacls` 说明，不误报 FAIL）。每项给出 `ok` / `warn` / `fail` / `unknown` 与可复制修复命令；预检失败只告警、不阻断接管。`grape_takeover_start` 回执并入**凭据/脚本物化之后重算**的预检摘要（不再同时出现「凭据已落盘」与「凭据缺失」），物化失败带稳定原因码（`git_missing`、`git_check_ignore_failed`、`path_not_writable`、`scripts_body_missing`、`scripts_cwd_unrendered`、`scripts_too_large` 等）并逐码翻译为可执行修复步骤；`required_auth` 固定输出「现象 → 原因 → 修复步骤」，区分会话凭据缺失与用户级身份不满足。随包接管脚本同口径：`resolveCreds()` 经 `GRAPE_AUTH_FILE`（缺省 `<GRAPE_HOME>/config.json`，只接受 tko_/tk_）取 `token` 字段，`resolveUserToken()` 单独解析 `finish` 的用户级凭据。
 - **只读审查**（Issue #53）：`grape_list_pulls` / `grape_get_pull` / `grape_get_pull_files`（PR 列表 / 详情 / diff 文件清单，scope=session tk_/tko_）· `grape_get_issue_review_result`（QA 审核结论：verdict/reason/evidence + 最近审核事件 + review_point）。全部只 GET，不新建 PR、不评审、不合并；身份不符渲染 `required_auth`。
+- **Grape 会话**（Issue #103）：新增 6 个 `/api/chat/*` 工具——`grape_list_chat_conversations`（只读，仅最近 20 条无分页，不输出 `user_gitcode_token`）· `grape_ensure_issue_chat`（幂等 ensure-issue，返回 `conversation_id`、`deleted` 与平台深链；`deleted=true` 明示会话已删、平台不自动重建且不伪造 id）· `grape_get_chat_messages`（只读历史，`before` 翻页、默认约 50 条、conversation 白名单裁剪、`[chat_img:...]`/`[chat_file:...]` 补绝对链接、长正文超过 3000 字截断并显式告警）· `grape_send_chat_message`（写，发送前必须先向用户确认；HTTP 200 `error_code`/`engine_guide` error receipt 结构化渲染）· `grape_wait_chat_reply`（只读轮询，timeout 默认 120s ≤300s、interval 1.5–2s，区分 done/error/cancelled/not_found，容忍刚入队 404，`timedOut` 不宣称完成）· `grape_recall_chat_message`（写，撤回前必须先向用户确认；native-only，禁止 401→CLI 回退）。6 工具全部仅走用户级 `grape_` 凭据：`tk_`/`tko_` 返回结构化 `required_auth` 且不换身份重试，401 给 `token_expired` 恢复步骤，403 属通道边界；附件（`image_data`/`file_data`/`video_data`）首期不暴露，走 WebUI/CLI。
 - **场景与仓库**：场景列表（市场 / 仓库副本）· 应用场景（建仓库副本，可选设默认；撞名预检返回复用/改名建议而非裸 409）· 设仓库默认场景（决定新建需求走哪条流水线）· 托管仓库 · 同步仓库（`repo=` 过滤 + `page`/`page_size` 分页，超页显式截断标记）· 纳管/成员仓库（缺失字段标注「（接口未返回）」，角色归一为 Member/Maintainer/Admin）· 项目模板 · 项目信息
 - **搜索、知识与技能**：全局搜索（all/event/repo/agent）· 技能 ×6（列表/搜索/详情 + **上传/升级/跨 scope 复制**：本地预检、自动打 ZIP 带顶层目录、服务端 errors 全量透出）· 知识 ×2 · 仪表盘
   - `grape_get_skill_detail` 返回 **SKILL.md 全文**（去掉旧的 3000 字截断）；超过 **64KB（UTF-8 字节）** 时把正文**逐字节**写入临时文件，只返回 2000 字预览并显式标注「已截断，全文在 <path>」（含字节数）。
@@ -80,7 +81,7 @@ agent 宿主（MCP stdio：opencode / CodeArts / WorkBuddy / dsh…；其他 MCP
 前提：**Node ≥ 20**（无需 Python——v0.3.0 起原生 HTTP 直连）。凭据走环境变量：
 
 ```bash
-export GRAPE_BASE_URL=https://www.grapedev.cn
+export GRAPE_BASE_URL=https://www.grapedev.cn/
 export GRAPE_API_TOKEN=grape_xxx      # API Key：https://www.grapedev.cn/app/#account/profile
 # 环境变量被清洗的宿主：写文件通道 ~/.grape/config.json {"token":"grape_xxx","base_url":"..."}
 ```
@@ -95,11 +96,17 @@ export GRAPE_API_TOKEN=grape_xxx      # API Key：https://www.grapedev.cn/app/#a
 
 ```bash
 # 写文件通道（权限 600、剥 BOM），并打印对应的 env 设置命令
-npx -y @grape-dev/grape-kit auth init --token grape_xxx --base-url https://www.grapedev.cn
+npx -y @grape-dev/grape-kit auth init --token grape_xxx --base-url https://www.grapedev.cn/
 npx -y @grape-dev/grape-kit doctor     # 展示完整 runtime > env > file 优先级链（不回显 token）
 ```
 
 `auth init` 在 `GRAPE_AUTH_FILE` 已设置时写它，否则写 `GRAPE_HOME/config.json`——写入目标始终与解析目标一致，写盘后回读校验。`doctor` 输出中命中档显示 `[ok]`；未命中/被覆盖档显示 `[--]`（信息行，无需处理）。
+
+文件通道对 `GRAPE_AUTH_FILE` **兼容两种形态**：`{token, base_url}` JSON（`auth init` 写入）或**单行纯 token 文本**（dsh / grape-cli 形态；去 BOM、trim 后整行即 token）。空文件、多行非 JSON、坏 JSON 一律 fail-closed 且不回显文件内容；JSON 仍是更完整的形态（还能带 `base_url`）。`auth init` 以 JSON 重写文件，未传 `--base-url` 时保留既有 `base_url`。每次 CLI 回退 spawn（`runGrape`）都会把同源地址/身份合并进子进程 env：`GRAPE_BASE_URL` 注入归一化后的 `getBaseUrl()`（不再落到 CLI 默认 `localhost:8000`），按身份注入用户级 `GRAPE_API_TOKEN` / 会话级 `GRAPE_SESSION_TOKEN`，保留 `GRAPE_CLI_MODE=USER`，且不把 JSON 形态的 `GRAPE_AUTH_FILE` 路径交给只认纯文本的 CLI；回退失败提示只报目标 baseUrl 与来源，不含 token。
+
+`base_url` 同样遵循固定优先级：`GRAPE_BASE_URL` > 文件里的 `base_url/baseUrl` > 默认 `https://www.grapedev.cn/`。解析值会 trim 并去掉多余尾斜杠与结尾 `/app`（请求 URL 不出现 `//api`）；`auth init` 未传 `--base-url` 时落盘默认 `https://www.grapedev.cn/`，已有配置缺 `base_url` 时运行时按默认解析且不主动改写用户文件。
+
+**展示脱敏（Issue #105）**：所有展示出口（stdout/stderr 日志、工具成功渲染、兜底 JSON、错误消息、`apiUpload` 校验明细）中的 token 只呈现固定 `*******`——`src/render.mjs` 的 `MASKED_TOKEN` / `maskSecret` 是唯一掩码源，递归脱敏器只抹精确敏感键名与 `tko_` / `tk_` / `Bearer ...` 及非工具名的 `grape_*` 字符串，保留 `grape_*` 工具名与 `token_expires_at`、`takeover_token_path`、`tokenMaterialization` 等非敏感字段（覆盖循环引用与大对象、先脱敏后截断）。`auth init`（TTY 与非 TTY 同口径）输出 `export GRAPE_API_TOKEN="*******"` / `setx GRAPE_API_TOKEN "*******"`，并说明用刚输入的 Key 替换占位符；真实 token 只写入文件通道。`base_url` 保持明文；API 调用与凭据文件仍使用真实 token。
 
 每次 `doctor` 还会输出一行 `CHANGELOG 版本节`：比对 kit 自身 `CHANGELOG.md` 最新版本节与 `package.json` 的 `version`——两者一致显示 `[ok]`；CHANGELOG 缺版本节或落后于包版本显示 `[--]` 并提示「发版前需补账」（允许包先行于已发布账目）；`package.json` 落后于 CHANGELOG 显示 `[!!]`——账必须先记，包版本不得落后于账。
 
@@ -189,7 +196,7 @@ npx -y @grape-dev/grape-kit install --target dsh          # 升级后重新装�
 npx -y @grape-dev/grape-kit uninstall --target dsh        # 只删托管块 + skill 副本
 ```
 
-> dsh 走 **MCP 最小路径**（61 工具）*零改动复用）；完整形态的原生 Cordis 插件由 [grape-dsh](https://gitcode.com/grape-dev/grape-dsh) 承载，二者并存。
+> dsh 走 **MCP 最小路径**（67 工具）*零改动复用）；完整形态的原生 Cordis 插件由 [grape-dsh](https://gitcode.com/grape-dev/grape-dsh) 承载，二者并存。
 
 ### Codex CLI
 
@@ -249,7 +256,7 @@ npx -y @grape-dev/grape-kit uninstall --target trae
 openclaw plugins install clawhub:grape-kit@latest
 ```
 
-`clawhub:` 为来源前缀（与 devkit 上架同款）。装后用插件 MCP 工具列表验证（61 工具）*。市场页：https://clawhub.ai/grape-dev/plugins/grape-kit
+`clawhub:` 为来源前缀（与 devkit 上架同款）。装后用插件 MCP 工具列表验证（67 工具）*。市场页：https://clawhub.ai/grape-dev/plugins/grape-kit
 
 也可不经市场，直接用文件注册（与其它宿主同一套四件套）：
 
@@ -337,7 +344,7 @@ npx -y @grape-dev/grape-kit intro     # 随时重看能力地图
 
 grape-kit 会上报少量可关闭的客户端遥测，帮助维护者了解工具、版本与宿主类型的使用分布。遥测全程静默：任何遥测故障都不影响工具调用、退出码与 stdio。
 
-- **采集面**：工具名、耗时、成败（`ok`/`failed`/`timeout`）、执行通道（`native`/`cli`/`run`）、错误枚举桶，以及 `kit.tool.invoke` 语义字段 `category`（pipeline/issue/event/scene/repo/skill/knowledge/dashboard/project/voice/other）、`write` 与 `handoff`（布尔，来自 61 工具显式映射表；不发 args、正文或仓库/issue 原文）；进程级 `kit.session.start`、突发折叠 `kit.tool.burst`、节流心跳 `sys.heartbeat`，以及 `kit.voice.capture`（仅在 `grape_voice_capture` `confirm=true` 提交返回后发射：`kind`/`outcome` submitted|failed|unverified、`ok`、可选 `redacted` 与 `err_class`，超级属性 `harness`/`app_version`，仅枚举/布尔/短值）；宿主类型（九宿主 + `unknown`）；kit 版本；操作系统枚举；所操作仓库的 `owner/name` 引用（事件级字段 `repo_ref`）；按安装生成的匿名 UUID。voice 正文不进遥测：`grape_voice_capture` 仅在用户确认后提交到 `/api/feedback`；preview/invalid 路径不调 `/api/feedback`、不发 `kit.voice.capture`；均不走 `/api/track/voice`；`grape_voice_capture` 调用仍照常计入 `kit.tool.invoke`。feedback 载荷（`POST /api/feedback`）另带 `client_channel`（真实探测到的宿主/agent 名）、`plugin_version`（≤16）、`client_os`（darwin→macos、win32→windows）。安装器 / 卸载 / `doctor` 命令在 0.6.0 不发射遥测事件（安装器事件留位注记，后续批承接；`doctor` 保持零网络）。
+- **采集面**：工具名、耗时、成败（`ok`/`failed`/`timeout`）、执行通道（`native`/`cli`/`run`）、错误枚举桶，以及 `kit.tool.invoke` 语义字段 `category`（pipeline/issue/event/scene/repo/skill/knowledge/dashboard/project/voice/other）、`write` 与 `handoff`（布尔，来自 67 工具显式映射表；不发 args、正文或仓库/issue 原文）；进程级 `kit.session.start`、突发折叠 `kit.tool.burst`、节流心跳 `sys.heartbeat`，以及 `kit.voice.capture`（仅在 `grape_voice_capture` `confirm=true` 提交返回后发射：`kind`/`outcome` submitted|failed|unverified、`ok`、可选 `redacted` 与 `err_class`，超级属性 `harness`/`app_version`，仅枚举/布尔/短值）；宿主类型（九宿主 + `unknown`）；kit 版本；操作系统枚举；所操作仓库的 `owner/name` 引用（事件级字段 `repo_ref`）；按安装生成的匿名 UUID。voice 正文不进遥测：`grape_voice_capture` 仅在用户确认后提交到 `/api/feedback`；preview/invalid 路径不调 `/api/feedback`、不发 `kit.voice.capture`；均不走 `/api/track/voice`；`grape_voice_capture` 调用仍照常计入 `kit.tool.invoke`。feedback 载荷（`POST /api/feedback`）另带 `client_channel`（真实探测到的宿主/agent 名）、`plugin_version`（≤16）、`client_os`（darwin→macos、win32→windows）。安装器 / 卸载 / `doctor` 命令在 0.6.0 不发射遥测事件（安装器事件留位注记，后续批承接；`doctor` 保持零网络）。
 - **不采面**：prompt、正文/issue/PR/voice 内容、文件路径、URL、凭据/token、设备名、用户名、仓库内容。
 - **身份**：`installId` 为随机 UUID，落盘 `~/.grape/track-install-id`（或 `$GRAPE_HOME/track-install-id`），删除该文件即重置；不采机器指纹（hostname/MAC 哈希不采纳）。`session_id` 为每个 MCP server 进程随机生成。
 - **传输**：`POST {base}/api/track/collect`，使用用户级 `grape_` Key——凭据解析与 API 客户端同源同优先级：`GRAPE_API_TOKEN_ONCE` > `GRAPE_API_TOKEN` > 文件通道（`GRAPE_AUTH_FILE` 或 `~/.grape/config.json`，容忍 UTF-8 BOM）；仅接受 `grape_` Key（`tk_`/`tko_` 被拒、服务端 403）。请求头 `Authorization: Bearer …`、`x-grape-app: grape-kit`、`x-grape-app-version`（kit 版本，trim 后 ≤16 截断），以及条件头 `X-Grape-Contract-Version`（仅在有可用契约版本时发送：来源依次为显式注入/`GRAPE_CONTRACT_VERSION` > `probeServer` 实测结果 > 共享 `~/.grape/openapi-*.json` 缓存；值 trim、≤64 截断，非法或缺失时省略头且不阻塞请求；`opts.headers` 可覆盖默认头）。遥测请求信封携带 `app.id='grape-kit'`、`app.version` 与 `app.channel='mcp'`。凭据只在内存中解析，零落盘。传输失败丢批不重试/不缓存/不补发；401/403 进程内自禁用；未解析到 `grape_` Key 静默不上报、不缓存不补发。
@@ -366,7 +373,7 @@ npm run smoke   # 真实 stdio JSON-RPC 往返：initialize → tools/list → t
 对真实服务端只读冒烟：
 
 ```bash
-export GRAPE_BASE_URL=https://www.grapedev.cn GRAPE_API_TOKEN=grape_xxx
+export GRAPE_BASE_URL=https://www.grapedev.cn/ GRAPE_API_TOKEN=grape_xxx
 node scripts/live-smoke.mjs
 ```
 

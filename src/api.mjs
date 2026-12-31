@@ -12,6 +12,7 @@
 import { readFileSync, existsSync, readdirSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import { redactSecrets } from './render.mjs'
 
 const PKG = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
 
@@ -22,6 +23,25 @@ export const CONTRACT_VERSION_MAX_LEN = 64
 export const CONTRACT_VERSION_HEADER = 'X-Grape-Contract-Version'
 export const FEEDBACK_MINE_DEFAULT_PAGE_SIZE = 10
 export const FEEDBACK_MINE_MAX_PAGE_SIZE = 50
+export const DEFAULT_BASE_URL = 'https://www.grapedev.cn/'
+
+/**
+ * 平台地址归一化单源：trim、去多余尾斜杠、去结尾 /app；返回可直接拼接 /api 路径的形式。
+ * 默认值 DEFAULT_BASE_URL 保留尾斜杠（配置落盘/展示口径），拼接请求前统一经本函数去尾。
+ */
+export function normalizeBaseUrl(url) {
+  let s = String(url ?? '').trim()
+  if (!s) return ''
+  const m = /^([a-z][a-z0-9+.-]*:\/\/)(.*)$/i.exec(s)
+  if (m) {
+    let rest = m[2].replace(/\/+$/g, '')
+    rest = rest.replace(/\/app$/i, '').replace(/\/+$/g, '')
+    return m[1] + rest
+  }
+  s = s.replace(/\/+$/g, '')
+  s = s.replace(/\/app$/i, '')
+  return s.replace(/\/+$/g, '')
+}
 
 /** 版本归一：trim、≤APP_VERSION_MAX_LEN 截断（API 与遥测同口径单源） */
 export function normalizeAppVersion(value) {
@@ -164,17 +184,27 @@ export function npxCacheRoot(env = process.env, platform = process.platform) {
 }
 
 /**
- * 文件通道单源解析（QA P2：config.json 解析此前四处各写一份）：
- * 返回 { authFile, exists, parseError, cfg }，doctor 优先级视图与 auth init 共用。
- * 解析失败只置 parseError 标志、不携带 e.message——JSON.parse 的报错消息会带出
- * 文件原文片段，凭据文件会因此泄露 token（QA 安全回归）。
+ * 文件通道单源解析（Issue #106 双形态）：返回 { authFile, exists, parseError, cfg }，
+ * doctor 优先级视图与 auth init 共用。
+ * 文件内容去 BOM、trim 后：
+ *   - 以 `{` 开头 → 按 JSON 解析 {token, base_url}（kit / auth init 形态）；
+ *   - 否则要求单行（dsh / grape-cli 写入的纯 token 文本形态），整行即 token（{ token }）；
+ *   - 空文件 / 多行非 JSON / JSON 解析失败 → parseError:true, cfg:null（fail-closed，错误对象
+ *     不携带 e.message 或文件原文——JSON.parse 的报错消息会带出 token 片段）。
  */
 export function readAuthChannel(env = process.env) {
   const authFile = env.GRAPE_AUTH_FILE || join(grapeHome(env), 'config.json')
   if (!existsSync(authFile)) return { authFile, exists: false, parseError: false, cfg: null }
   try {
     // 剥 BOM：Windows 记事本保存会带 UTF-8 BOM，JSON.parse 直接抛错（P2 实修，不只写文档）
-    return { authFile, exists: true, parseError: false, cfg: JSON.parse(readFileSync(authFile, 'utf-8').replace(/^\uFEFF/, '')) }
+    const raw = readFileSync(authFile, 'utf-8').replace(/^\uFEFF/, '').trim()
+    if (!raw) return { authFile, exists: true, parseError: true, cfg: null }
+    if (raw.startsWith('{')) {
+      return { authFile, exists: true, parseError: false, cfg: JSON.parse(raw) }
+    }
+    // 单行纯 token（dsh / grape-cli）：多行非 JSON 判坏文件，不把整段文本当 token
+    if (/[\r\n]/.test(raw)) return { authFile, exists: true, parseError: true, cfg: null }
+    return { authFile, exists: true, parseError: false, cfg: { token: raw } }
   } catch {
     return { authFile, exists: true, parseError: true, cfg: null }
   }
@@ -188,14 +218,17 @@ function readFileConfig(env = process.env) {
 
 /**
  * 平台地址单一事实源：env > ~/.grape/config.json（base_url/baseUrl）> 默认生产实例。
+ * env/文件值经 normalizeBaseUrl 归一化；无 env/文件时返回精确 DEFAULT_BASE_URL（带尾斜杠）。
  * 运行时 API、doctor 显示层、worker_onboard、takeover 脚本必须同源，否则「显示层裁掉文件
  * 通道」会把已可用实例误报成 FAIL（Issue #17 假阳性根因）。
  */
 export function getBaseUrl(env = process.env) {
-  if (env.GRAPE_BASE_URL) return String(env.GRAPE_BASE_URL)
+  const envBase = normalizeBaseUrl(env.GRAPE_BASE_URL)
+  if (envBase) return envBase
   const { cfg } = readFileConfig(env)
-  if (cfg && (cfg.base_url || cfg.baseUrl)) return String(cfg.base_url || cfg.baseUrl)
-  return 'https://www.grapedev.cn'
+  const fileBase = normalizeBaseUrl(cfg && (cfg.base_url || cfg.baseUrl))
+  if (fileBase) return fileBase
+  return DEFAULT_BASE_URL
 }
 
 export function resolveCredentials(env = process.env) {
@@ -336,7 +369,7 @@ function tokenExpiredHint(auth, path, baseUrl) {
  *   不含 code 字样，只按 detail 匹配会漏（真实响应里 detail = "该任务属于 vod 节点，不是 coding"）。
  */
 export function hintFor(status, ctx = {}) {
-  const base = String(ctx.baseUrl || 'https://www.grapedev.cn').replace(/\/$/, '')
+  const base = normalizeBaseUrl(ctx.baseUrl || DEFAULT_BASE_URL) || normalizeBaseUrl(DEFAULT_BASE_URL)
   if (status === 401) {
     return `token 无效或过期：打开 ${base}/app/#account/profile 生成/重置 API Key（自部署实例即本地址），再更新 GRAPE_API_TOKEN 环境变量或 ~/.grape/config.json 的 token。`
       + '凭据优先级：GRAPE_API_TOKEN_ONCE > GRAPE_API_TOKEN > GRAPE_AUTH_FILE > ~/.grape/config.json；'
@@ -396,7 +429,7 @@ export async function apiRequest(method, path, opts = {}) {
     if (opts.auth) throw missingAuthError(opts.auth, path)
     throw new GrapeApiError('Missing token: 请设置 GRAPE_API_TOKEN，或写入 ~/.grape/config.json {"token":"grape_xxx","base_url":"..."}', { status: 401 })
   }
-  const url = new URL(baseUrl.replace(/\/$/, '') + path)
+  const url = new URL(normalizeBaseUrl(baseUrl) + path)
   for (const [k, v] of Object.entries(opts.query || {})) {
     if (v !== undefined && v !== null && v !== '') url.searchParams.set(k, String(v))
   }
@@ -432,7 +465,8 @@ export async function apiRequest(method, path, opts = {}) {
   if (!resp.ok) {
     // 平台 takeover 错误体：{ok:false, code, message}（route 层 _err），code 才是可判别的排障键
     const code = json && typeof json.code === 'string' ? json.code : ''
-    const detail = json && (json.detail?.message || json.detail || json.message || json.code) ? String(json.detail?.message ?? json.detail ?? json.message ?? json.code).slice(0, 300) : text.slice(0, 300)
+    const rawDetail = json && (json.detail?.message || json.detail || json.message || json.code) ? String(json.detail?.message ?? json.detail ?? json.message ?? json.code) : text
+    const detail = redactSecrets(rawDetail).slice(0, 300)
     if (opts.auth && resp.status === 403) {
       // 显式身份下的 403 = 身份/能力边界（不是可重试的临时故障），统一 required_auth 出口
       const extra = hintFor(403, { path, detail, baseUrl, code })
@@ -477,7 +511,7 @@ export async function apiUpload(path, formData, opts = {}) {
   const t = setTimeout(() => ctrl.abort(), opts.timeoutMs ?? 120_000)
   let resp
   try {
-    resp = await fetch(new URL(baseUrl.replace(/\/$/, '') + path), {
+    resp = await fetch(new URL(normalizeBaseUrl(baseUrl) + path), {
       method: 'POST',
       headers: {
         Authorization: 'Bea' + 'rer ' + token,
@@ -501,10 +535,11 @@ export async function apiUpload(path, formData, opts = {}) {
   if (!resp.ok) {
     const code = json && typeof json.code === 'string' ? json.code : ''
     const d = json && json.detail
-    const message = (d && typeof d === 'object')
+    const rawMessage = (d && typeof d === 'object')
       ? String(d.message ?? JSON.stringify(d))
-      : String(d ?? json?.message ?? text).slice(0, 400)
-    const errors = (d && typeof d === 'object' && Array.isArray(d.errors)) ? d.errors : []
+      : String(d ?? json?.message ?? text)
+    const message = redactSecrets(rawMessage).slice(0, 400)
+    const errors = (d && typeof d === 'object' && Array.isArray(d.errors)) ? d.errors.map((e) => redactSecrets(e)) : []
     const err = new GrapeApiError(`grape API ${resp.status}: ${message}`, {
       status: resp.status, code, hint: hintFor(resp.status, { path, detail: message, baseUrl, code }),
     })
@@ -930,6 +965,38 @@ export const api = {
     apiRequest('POST', `/api/takeover/sessions/${sessionId}/finish`, { body: payload || {}, auth: AUTH_USER, env: opts.env }),
   takeoverAbort: (sessionId, redispatch = true, reason = '', opts = {}) =>
     apiRequest('POST', `/api/takeover/sessions/${sessionId}/abort`, { body: { redispatch, ...(reason ? { reason } : {}) }, auth: AUTH_USER, env: opts.env }),
+
+  // Grape 会话（Issue #103）：6 端点全部显式用户级凭据（tk_/tko_ 返回 required_auth，不换身份重试）
+  listChatConversations: (opts = {}) =>
+    apiRequest('GET', '/api/chat/conversations', {
+      query: { ...(opts.repoKey ? { repo_key: opts.repoKey } : {}) },
+      auth: AUTH_USER,
+      env: opts.env,
+    }),
+  ensureIssueChat: (owner, repo, number, opts = {}) =>
+    apiRequest('POST', '/api/chat/conversations/ensure-issue', {
+      body: { repo_key: `gitcode:${owner}/${repo}`, issue_number: Number(number) },
+      auth: AUTH_USER,
+      env: opts.env,
+    }),
+  getChatMessages: (conversationId, before = '', opts = {}) =>
+    apiRequest('GET', `/api/chat/messages/${encodeURIComponent(String(conversationId ?? '').trim())}`, {
+      query: { ...(before ? { before: String(before) } : {}) },
+      auth: AUTH_USER,
+      env: opts.env,
+    }),
+  submitChatMessage: (payload, opts = {}) =>
+    apiRequest('POST', '/api/chat/submit', { body: payload, auth: AUTH_USER, env: opts.env }),
+  chatTaskStatus: (taskId, opts = {}) =>
+    apiRequest('GET', `/api/chat/task/${encodeURIComponent(String(taskId ?? '').trim())}/status`, {
+      auth: AUTH_USER,
+      env: opts.env,
+    }),
+  recallChatMessage: (messageId, opts = {}) =>
+    apiRequest('POST', `/api/chat/messages/${encodeURIComponent(String(messageId ?? '').trim())}/recall`, {
+      auth: AUTH_USER,
+      env: opts.env,
+    }),
 }
 
 /** 终态集合（与 cli.mjs 一致） */

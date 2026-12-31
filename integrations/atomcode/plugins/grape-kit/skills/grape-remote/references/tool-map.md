@@ -1,4 +1,4 @@
-# grape-kit 工具面速查（61 工具）
+# grape-kit 工具面速查（67 工具）
 
 ## 用户声音
 | 工具 | 用途 |
@@ -6,6 +6,16 @@
 | grape_voice_capture | 从对话提取一条 grape 相关 complaint/wish/error_report：先返回本地脱敏预览，用户明确确认后传 confirm=true 才提交 POST /api/feedback（app_id=grape-kit、origin=conversation、显式 repo_key） |
 | grape_voice_mine | 只读查询自己的反馈（GET /api/feedback/mine，page/size 有界）：仅渲染 id/kind/status/issue_number/created_at/title，不回显 description 正文；无记录如实说明并给下一步 |
 | grape_voice_retract | 撤回单条反馈（DELETE /api/feedback/{id}，id 必填正整数）：⚠️ 必须先向用户确认；缺省/confirm=false 只返回预览零 DELETE，confirm=true 才删；撤回不删已建 issue，不自动重试，401/403/404/429 映射下一步 |
+
+## Grape 会话（用户级 grape_ 专属；tk_/tko_ 返回 required_auth）
+| 工具 | 用途 |
+|---|---|
+| grape_list_chat_conversations | 列最近 20 条会话（只读，无分页，不输出 user_gitcode_token） |
+| grape_ensure_issue_chat | 幂等 ensure issue 会话（⚠️ 需用户确认；deleted=true 明示不自动重建并给深链/WebUI/CLI） |
+| grape_get_chat_messages | 读历史消息（只读；before 翻页、默认约 50 条、conversation 白名单、marker 绝对链接、长正文超 3000 字截断告警） |
+| grape_send_chat_message | 发送消息（⚠️ 需用户确认；error receipt 渲染 error_code/engine_guide） |
+| grape_wait_chat_reply | 轮询 task 状态（只读；timeout≤300s、interval 1.5–2s；done/error/cancelled/not_found、timedOut） |
+| grape_recall_chat_message | 撤回本人消息（⚠️ 需用户确认；软删同轮回复并终止执行；native-only） |
 
 ## 流水线触发与跟踪
 | 工具 | 用途 |

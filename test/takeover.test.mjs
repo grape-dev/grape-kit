@@ -54,6 +54,8 @@ test('takeover_start render：会话建立', () => {
   assert.match(out, /接管会话已建立/)
   assert.match(out, /tkos_abc123/)
   assert.ok(!out.includes('tko_secret'), '完整 token 不得出现在渲染结果')
+  assert.ok(!out.includes('tko_sec'), '不得回显 slice(0,8) 前缀')
+  assert.ok(out.includes('*******'), '接管凭据应呈现固定 *******')
   assert.match(out, /t_run1/, '应展示让渡的云端任务')
   assert.match(out, /\/root\/grape-workspaces\/x/, '应展示本地工作目录')
 })

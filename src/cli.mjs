@@ -9,6 +9,9 @@
  * - 退出码语义（CLI cli.py main() 收口）：0 成功；1 配置/网络；2 用法错误；≥400 HTTP 透传。
  */
 import { spawn } from 'node:child_process'
+import {
+  normalizeBaseUrl, getBaseUrl, readAuthChannel, resolveSessionCredentials, resolveUserCredentials,
+} from './api.mjs'
 
 export class GrapeCliError extends Error {
   constructor(message, { code = 1, stderr = '', args = [] } = {}) {
@@ -23,10 +26,55 @@ export class GrapeCliError extends Error {
 export function cliConfigFromEnv(env = process.env) {
   return {
     bin: env.GRAPE_CLI_BIN || 'grape',
-    baseUrl: env.GRAPE_BASE_URL || '',
+    // 与 kit 同源：env > 文件通道 base_url > 生产默认（不再回落 localhost:8000，也不覆盖自部署文件值）
+    baseUrl: normalizeBaseUrl(getBaseUrl(env)),
     tokenFile: env.GRAPE_AUTH_FILE || '',
     timeoutMs: Number(env.GRAPE_MCP_TIMEOUT || 60_000),
   }
+}
+
+/** baseUrl 归一化：去尾部斜杠（与 api.mjs 拼 path 的口径一致） */
+const normalizeBase = (value) => String(value ?? '').trim().replace(/\/+$/, '')
+
+/**
+ * 子进程 env 合并计划（Issue #106）：CLI 与 native 必须拿到同一 baseUrl / token / 身份。
+ * - 无 `GRAPE_BASE_URL` 时注入归一化后的 `getBaseUrl()`（不再落 CLI 默认 localhost:8000）；
+ * - 按身份注入 `GRAPE_API_TOKEN`（resolveUserCredentials，user 级）与 `GRAPE_SESSION_TOKEN`
+ *   （resolveSessionCredentials，session 级），错类 env 值不交给 CLI；
+ * - 已注入 env 后删除 `GRAPE_AUTH_FILE`：JSON 形态的文件路径不能原样交给只认纯文本的 CLI；
+ * - 保留 `GRAPE_CLI_MODE=USER`。token 只进 env，不进 argv / 日志 / 失败提示。
+ */
+export function buildCliEnv(baseEnv = process.env) {
+  const env = { ...baseEnv }
+  const channel = readAuthChannel(baseEnv)
+  const rawBase = String(baseEnv.GRAPE_BASE_URL ?? '').trim()
+  const fileBase = channel.cfg && (channel.cfg.base_url || channel.cfg.baseUrl)
+  const baseUrl = normalizeBase(rawBase || getBaseUrl(baseEnv))
+  const baseSource = rawBase
+    ? 'env:GRAPE_BASE_URL'
+    : fileBase ? `file:${channel.authFile}` : 'default'
+
+  const user = resolveUserCredentials(baseEnv)
+  const session = resolveSessionCredentials(baseEnv)
+  let credSource = ''
+  if (user.token) {
+    env.GRAPE_API_TOKEN = user.token
+    credSource = user.source
+  } else {
+    // 未解析到用户级凭据（缺省/空值/身份错配）：不把旧值留给 CLI，避免会话级 token 走用户级变量
+    delete env.GRAPE_API_TOKEN
+  }
+  if (session.token) {
+    env.GRAPE_SESSION_TOKEN = session.token
+    credSource = credSource ? `${credSource}、${session.source}` : session.source
+  } else {
+    delete env.GRAPE_SESSION_TOKEN
+  }
+  if (baseUrl) env.GRAPE_BASE_URL = baseUrl
+  // 已用 env 同源注入（或文件本身不可解析）：不把 GRAPE_AUTH_FILE 路径交给 CLI
+  delete env.GRAPE_AUTH_FILE
+  env.GRAPE_CLI_MODE = env.GRAPE_CLI_MODE || 'USER'
+  return { env, baseUrl, baseSource, credSource }
 }
 
 /**
@@ -39,8 +87,9 @@ export function runGrape(args, opts = {}) {
   const cfg = cliConfigFromEnv(opts.env)
   const bin = opts.bin || cfg.bin
   const timeoutMs = opts.timeoutMs ?? cfg.timeoutMs
-  const env = { ...(opts.env || process.env) }
-  env.GRAPE_CLI_MODE = env.GRAPE_CLI_MODE || 'USER'
+  const plan = buildCliEnv(opts.env || process.env)
+  const env = plan.env
+  const targetNote = `CLI 目标 ${plan.baseUrl}（来源 ${plan.baseSource}${plan.credSource ? `；凭据来源 ${plan.credSource}` : ''}）`
   const fullArgs = [...args, '--json-out']
 
   return new Promise((resolve, reject) => {
@@ -48,7 +97,7 @@ export function runGrape(args, opts = {}) {
     try {
       proc = spawn(bin, fullArgs, { env })
     } catch (err) {
-      return reject(new GrapeCliError(`grape CLI 启动失败: ${err.message}（bin=${bin}）`, { code: 127, args: fullArgs }))
+      return reject(new GrapeCliError(`grape CLI 启动失败: ${err.message}（bin=${bin}；${targetNote}）`, { code: 127, args: fullArgs }))
     }
     let stdout = ''
     let stderr = ''
@@ -57,7 +106,7 @@ export function runGrape(args, opts = {}) {
       if (settled) return
       settled = true
       proc.kill('SIGTERM')
-      reject(new GrapeCliError(`grape CLI 超时（>${Math.round(timeoutMs / 1000)}s；可用 GRAPE_MCP_TIMEOUT 调大或 --timeout 传给 CLI）`, { code: 124, stderr, args: fullArgs }))
+      reject(new GrapeCliError(`grape CLI 超时（>${Math.round(timeoutMs / 1000)}s；可用 GRAPE_MCP_TIMEOUT 调大或 --timeout 传给 CLI；${targetNote}）`, { code: 124, stderr, args: fullArgs }))
     }, timeoutMs)
 
     proc.stdout.on('data', (d) => { stdout += d })
@@ -67,8 +116,8 @@ export function runGrape(args, opts = {}) {
       settled = true
       clearTimeout(timer)
       const msg = err.code === 'ENOENT'
-        ? `找不到 grape CLI（bin=${bin}）。请先安装：pip install git+https://gitcode.com/grape-dev/grape-cli.git ，或用 GRAPE_CLI_BIN 指定路径`
-        : `grape CLI 启动失败: ${err.message}`
+        ? `找不到 grape CLI（bin=${bin}）。请先安装：pip install git+https://gitcode.com/grape-dev/grape-cli.git ，或用 GRAPE_CLI_BIN 指定路径（${targetNote}）`
+        : `grape CLI 启动失败: ${err.message}（${targetNote}）`
       reject(new GrapeCliError(msg, { code: err.code === 'ENOENT' ? 127 : 1, stderr, args: fullArgs }))
     })
     proc.on('close', (code) => {
@@ -82,7 +131,7 @@ export function runGrape(args, opts = {}) {
       }
       if (code !== 0) {
         const tail = (stderr || raw || '').trim().split('\n').filter(Boolean).slice(-3).join(' | ')
-        reject(new GrapeCliError(tail || `grape CLI 退出码 ${code}`, { code: code ?? 1, stderr, args: fullArgs }))
+        reject(new GrapeCliError(`${tail || `grape CLI 退出码 ${code}`}（${targetNote}）`, { code: code ?? 1, stderr, args: fullArgs }))
         return
       }
       resolve({ json, raw, code: 0 })

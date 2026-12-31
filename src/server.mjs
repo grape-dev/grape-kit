@@ -11,6 +11,7 @@ import {
   CallToolRequestSchema,
 } from '@modelcontextprotocol/sdk/types.js'
 import { runGrape, GrapeCliError } from './cli.mjs'
+import { fallbackJson, redactSecrets, redactError } from './render.mjs'
 import { waitTaskNative, GrapeApiError, api } from './api.mjs'
 import { toolDefs, findTool } from './tools.mjs'
 import * as lifecycleModule from './lifecycle.mjs'
@@ -52,6 +53,7 @@ export const INSTRUCTIONS = `Grape DevOps 流水线遥控（多 agent：vod→is
   仓库未纳管导致的 403（无权对该仓库发起 A2A）先用 \`grape_host_repo\` 纳管（需用户确认）。
 - 事件是事实源：QA 打回与评论从 \`grape_get_issue_events\` 读；下一节点是否已派发看 \`handoff.seq\` 与 issue 事件（\`next_seq\` 恒 0 不作判据），别重复派发。
 - 用户声音：用户吐槽/建议/报错 grape 时按 skill 规则只提取一条 complaint/wish/error_report，先调用 \`grape_voice_capture\` 返回本地脱敏预览，取得用户明确确认后才传 \`confirm=true\` 提交到 \`POST /api/feedback\`（app_id=grape-kit、origin=conversation、显式 repo_key，默认 gitcode:grape-dev/grape-kit）；不自动提交，只存摘要+用户原话，不存整段对话；查自己的反馈用 \`grape_voice_mine\`（只读、不回显正文），撤回用 \`grape_voice_retract\`（必须先向用户确认，confirm=true 才 DELETE，撤回不删已建 issue）。
+Grape 会话（/api/chat/*）：用户级 grape_ 凭据专属，tk_/tko_ 调用返回结构化 required_auth，不换身份重试（401 按 token_expired 恢复步骤重置 API Key 并重启宿主会话，403 属通道/权限边界不要重试）。会话列表固定只回最近 20 条、平台无分页；已删 issue 会话平台不自动重建（deleted=true 时不得伪造 conversation_id，走 WebUI 深链或 \`grape chat\` CLI）。创建/确保 issue 会话 \`grape_ensure_issue_chat\`、发送消息 \`grape_send_chat_message\` 与撤回消息 \`grape_recall_chat_message\` 前必须先向用户确认（ensure 幂等写会留下/返回会话记录；发送时 Chat Agent 会实际执行/消耗引擎；撤回会软删同轮回复并终止执行）；发送返回 HTTP 200 error receipt（error_code/engine_guide）时按回执说明引擎绑定/修复，不等于成功。发完用 \`grape_wait_chat_reply(task_id)\` 轮询（timeout 默认 120s、上限 300s；超时只返回 timedOut，不宣称完成），终态后用 \`grape_get_chat_messages\` 读实际回复；附件 image_data/file_data/video_data 首期不支持，走 WebUI/CLI。无 GUI 宿主的完整交互流（ensure → messages → 用户确认 → send → wait → messages → recall）见 grape-remote SKILL。
 8. 自管理属用户决策层：grape_kit_version / grape_kit_check_update 只读直执行（check_update 的 dismiss 只写本地忽略状态文件）；grape_kit_upgrade / grape_kit_install / grape_kit_uninstall **只生成命令、工具本身不执行任何变更**——必须先把命令块与影响范围交给用户，获得确认后再由用户（或用户允许的终端）执行。`
 
 /**
@@ -105,7 +107,7 @@ export function createServer(deps = {}) {
             meta.channel = 'native'
             json = await tool.native(args)
           } catch (e) {
-            if (e instanceof GrapeApiError && e.status === 401) {
+            if (e instanceof GrapeApiError && e.status === 401 && !tool.nativeOnly) {
               try {
                 meta.channel = 'cli'
                 const r = await _runGrape(tool.buildArgs(args))
@@ -130,7 +132,9 @@ export function createServer(deps = {}) {
         } catch {
           text = undefined
         }
-        if (!text) text = '```json\n' + JSON.stringify(json, null, 2).slice(0, 8000) + '\n```'
+        if (!text) text = fallbackJson(json)
+        // Issue #105（QA 打回 Spec-3）：常规成功渲染出口也统一脱敏（不误伤工具名/非敏感字段）。
+        text = redactSecrets(text)
         return { content: [{ type: 'text', text }] }
       } catch (err) {
         const c = classifyTelemetryError(err)
@@ -143,7 +147,8 @@ export function createServer(deps = {}) {
           const errs = Array.isArray(err.detailErrors) && err.detailErrors.length
             ? `\n\n校验未通过（${err.detailErrors.length} 条，逐条改）：\n- ${err.detailErrors.join('\n- ')}`
             : ''
-          return { content: [{ type: 'text', text: `grape API 失败（${err.status}）：${err.message}${errs}${hint}` }], isError: true }
+          const text = redactSecrets(`grape API 失败（${err.status}）：${err.message}${errs}${hint}`)
+          return { content: [{ type: 'text', text }], isError: true }
         }
         const code = err instanceof GrapeCliError ? err.code : 1
         const hint =
@@ -154,13 +159,14 @@ export function createServer(deps = {}) {
               : code === 127
                 ? ''
                 : ''
-        return { content: [{ type: 'text', text: `grape CLI 失败（exit=${code}）：${err.message}${hint}` }], isError: true }
+        const text = redactSecrets(`grape CLI 失败（exit=${code}）：${err.message}${hint}`)
+        return { content: [{ type: 'text', text }], isError: true }
       }
     } catch (err) {
       const c = classifyTelemetryError(err)
       meta.outcome = c.outcome
       meta.errClass = c.errClass
-      throw err
+      throw redactError(err)
     } finally {
       try {
         telemetry.trackToolInvoke({

@@ -23,7 +23,7 @@ author: grape-dev
 - **触发**：`grape_trigger_pipeline(owner, repo, issue_number)` → 记下返回的 `seq`。
 - **等待**：`grape_wait_task(seq)`（默认 300s 上限）。超时**不要**无限重等——改用 `grape_get_task_status(seq)` 让用户稍后复查。
 - **看进度**：`grape_get_pipeline_info` 看节点链（vod→issue→coding→qa→sre）；`grape_get_issue_events` 看事件明细。
-- **工具面速查**：61 个工具的分组与用途见 [references/tool-map.md](references/tool-map.md)。
+- **工具面速查**：67 个工具的分组与用途见 [references/tool-map.md](references/tool-map.md)。
 
 ## 用户声音（吐槽/建议/报错 grape）触发规则
 
@@ -32,6 +32,7 @@ author: grape-dev
 - **显式 repo_key**：调用时必须显式传 `repo_key`；grape-kit 默认目标仓 `gitcode:grape-dev/grape-kit`（只有用户明确指定其它仓库时才换）；缺省/为空会直接拒绝，平台不按 app_id 猜仓库。
 - **预览与确认**：先调用 `grape_voice_capture(title, description, kind, repo_key)`（不要传 confirm）→ 工具返回本地脱敏预览（app_id=grape-kit、origin=conversation、kind、repo_key、摘要、原话）。把预览交给用户确认；**只有用户明确同意后**再用相同参数加 `confirm=true` 调用，才提交 `POST /api/feedback`。不自动提交；用户未确认或拒绝时不得传 confirm=true，也不得自行提交。
 - **隐私**：工具在本地把 token/邮箱/手机号/路径/IP/私钥等脱敏为 `[REDACTED]`；不要把凭据放进 title/description，不要回显敏感内容；voice 内容只走 `/api/feedback`，不走遥测。
+- **展示只呈现固定 `*******`（#105）**：`auth init` 的 env 命令以 `GRAPE_API_TOKEN="*******"` 占位（Windows `setx GRAPE_API_TOKEN "*******"` 为空格分隔语法；用刚输入的 Key 替换占位符，真实 token 只落文件通道）；工具渲染（含成功渲染）、兜底 JSON、错误消息与 `apiUpload` 校验明细中的 token 统一脱敏为 `*******`（`grape_*` 工具名与 `token_expires_at`/`takeover_token_path`/`tokenMaterialization` 等非敏感字段保留），不回显本体或前缀片段。
 - **回执与下一步**：提交成功后把反馈编号/状态告诉用户；平台 converter 异步建 issue（最长约 5 分钟），到 Grape WebUI「我的反馈」或 `GET /api/feedback/mine` 查看；5 分钟后仍未建单再检查，不要重复提交。提交 400/422 按提示修正（尤其 repo_key/title/description/kind）后重新预览并请用户确认；401 重置 API Key；429 稍后再试且不自动重试。
 - **查询我的反馈（grape_voice_mine）**：用户问「我提交过的反馈/建单进度」或需要回读核对时用 `grape_voice_mine`（只读 `GET /api/feedback/mine`，app_id=grape-kit、origin=conversation，page/size 有界）；只渲染 `id / kind / status / issue_number / created_at / title`（截断清洗），**不回显 description 正文**；没有记录时如实说明并给提交入口，不要编造记录。
 - **撤回反馈（grape_voice_retract）**：⚠️ 决策门——调用前先把反馈编号与影响交给用户，**用户明确确认后**才传 `confirm=true`；缺省/`confirm=false` 只返回预览、不调用 `DELETE /api/feedback/{id}`，`id` 必填正整数；撤回只撤回反馈本身、**不会删除已创建的 issue**（已建单保留），不自动重试，401/403/404/429 按错误映射给下一步，响应未明确 `withdrawn` 时标 unverified 不伪造成功。
@@ -60,6 +61,21 @@ author: grape-dev
 - **本地成果交回**：cancel 后云端不认识你的本地分支。交回时用 `grape_trigger_pipeline` 重新触发，context 必须结构化写明：产出分支名 + commit + 测试证据 + 「代码已在远端分支，请识别后直接进 QA，勿重复实现」。
 - **QA 打回**：PR 评论会出现在 `grape_get_issue_events`；发现打回后向用户展示缺陷清单，本地修复后重推，云端 QA 会自动复审。
 - **提交产物**：本地开发用 PAT/`grape git`（凭据注入）或自有 git 工作流；PR 建立后云端 QA/SRE 自动接手。
+
+
+## Grape 会话（无 GUI 交互流，Issue #103）
+
+6 个 `/api/chat/*` 工具走用户级 `grape_` 凭据（`tk_`/`tko_` 返回 `required_auth`，不换身份重试；401 重置 API Key 后重启宿主；403 属通道边界）。
+
+推荐无 GUI 交互流：
+
+1. `grape_list_chat_conversations(owner, repo)`（或 `repo_key`）→ 看最近 20 条会话（平台无分页；不输出 `user_gitcode_token`）。
+2. `grape_ensure_issue_chat(owner, repo, number)` → **先向用户确认**后调用（幂等写会留下/返回会话记录），拿 `conversation_id` 与深链；若 `deleted=true`，明确告诉用户「会话已删，平台不自动重建」并给 WebUI 深链/`grape chat` CLI，不伪造 id、不继续发送。
+3. `grape_get_chat_messages(conversation_id[, before])` → 读历史（默认约 50 条）；翻更早用返回的首条有效 id 作 `before`；`[chat_img:...]`/`[chat_file:...]` 已补绝对链接；长正文超过 3000 字截断会告警（完整内容到 WebUI）。
+4. `grape_send_chat_message(message, conversation_id|repo_key)` → **先复述消息内容并取得用户明确确认**（Chat Agent 会实际执行/消耗引擎）；返回 `task_id`；若 HTTP 200 `error_code`+`engine_guide`，按引擎绑定/修复指引告诉用户，不当成功。
+5. `grape_wait_chat_reply(task_id, timeout≤300s, interval 1.5–2s)` → 区分 done/error/cancelled/not_found；超时只报 `timedOut` 续查，不宣称完成。
+6. 终态后用 `grape_get_chat_messages` 读实际回复；`grape_recall_chat_message(message_id)` **须先向用户确认**（软删同轮回复并终止执行，仅本人 user 消息；native-only 不降级 CLI）。
+7. 附件（`image_data`/`file_data`/`video_data`）、删除会话、取消任务、改 Chat 配置不在工具面，引导用户到 WebUI/CLI。
 
 ## 输出约定
 

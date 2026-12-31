@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { TOOL_NAMES } from '../src/tools.mjs'
+import { DEFAULT_BASE_URL } from '../src/api.mjs'
 
 /* ── Issue #17 / CONTRIBUTING §7：用户可见变更必须双语 README + CHANGELOG Unreleased 同 PR 同步 ── */
 
@@ -682,7 +683,7 @@ test('Issue #108 CHANGELOG Unreleased 与双语 README / skill 同步（不 bump
     /category/,
     /write/,
     /handoff/,
-    /59\s*→\s*61|61 工具/,
+    /65\s*→\s*67|67 工具/,
   ]) {
     assert.match(body, re, `CHANGELOG Unreleased 应记录 #108（${re}）`)
   }
@@ -709,4 +710,118 @@ test('Issue #108 CHANGELOG Unreleased 与双语 README / skill 同步（不 bump
     assert.match(skill, /grape_voice_mine/, `${rel} 应同步 grape_voice_mine`)
     assert.match(skill, /grape_voice_retract/, `${rel} 应同步 grape_voice_retract`)
   }
+})
+
+/* ── Issue #103：Grape 会话工具组（6 工具，59→65）文档/引导面同步 ── */
+
+test('Issue #103 README 双语 / 引导面 / CHANGELOG 同步 Grape 会话 6 工具与确认门', () => {
+  const chatTools = [
+    'grape_list_chat_conversations', 'grape_ensure_issue_chat', 'grape_get_chat_messages',
+    'grape_send_chat_message', 'grape_wait_chat_reply', 'grape_recall_chat_message',
+  ]
+  for (const name of ['README.md', 'README.zh.md']) {
+    const md = read(name)
+    const n = String(TOOL_NAMES.size)
+    assert.ok(md.includes(`${n} tools`) || md.includes(`${n} 工具`), `${name} 能力总览应为 ${n} 工具`)
+    for (const tool of chatTools) assert.ok(md.includes(tool), `${name} 应点名 ${tool}`)
+    assert.match(md, /Grape 会话|Grape chat|会话工具/, `${name} 应说明 Grape 会话能力`)
+    const chatLine = md.split('\n').find((l) => l.includes('grape_get_chat_messages')) || ''
+    assert.match(chatLine, /3000/, `${name} Grape 会话条目应写明长正文 3000 字截断上限`)
+    assert.match(chatLine, /\b50\b/, `${name} Grape 会话条目应写明默认约 50 条`)
+  }
+  for (const f of [
+    'skills/grape-remote/SKILL.md',
+    'integrations/atomcode/plugins/grape-kit/skills/grape-remote/SKILL.md',
+  ]) {
+    const md = read(f)
+    assert.match(md, /Grape 会话/, `${f} 应新增 Grape 会话无 GUI 交互流`)
+    for (const tool of chatTools) assert.ok(md.includes(tool), `${f} 应点名 ${tool}`)
+    assert.match(md, /20/, `${f} 应披露会话列表最近 20 条`)
+    assert.match(md, /grape_ensure_issue_chat[^\n]*确认/, `${f} 交互流第 2 步应标 ensure 确认门`)
+  }
+  const map = read('integrations/atomcode/plugins/grape-kit/skills/grape-remote/references/tool-map.md')
+  assert.match(map, new RegExp(`${TOOL_NAMES.size} 工具`), `tool-map 工具面应为 ${TOOL_NAMES.size}`)
+  for (const tool of chatTools) assert.ok(map.includes(tool), `tool-map 应列 ${tool}`)
+  assert.match(map, /grape_send_chat_message[^\n]*需用户确认/, 'tool-map 的发送行必须标注需用户确认')
+  assert.match(map, /grape_recall_chat_message[^\n]*需用户确认/, 'tool-map 的撤回行必须标注需用户确认')
+
+  const changelog = read('CHANGELOG.md')
+  const at = changelog.search(/^## Unreleased$/m)
+  assert.ok(at >= 0)
+  const next = changelog.slice(at + 1).search(/^## /m)
+  const body = next === -1 ? changelog.slice(at) : changelog.slice(at, at + 1 + next)
+  assert.match(body, /### Added/)
+  assert.match(body, /#103/)
+  assert.match(body, /grape_list_chat_conversations/)
+  assert.match(body, /59\s*→\s*65|59→65|65 工具/)
+  assert.match(body, /error receipt|error_code/)
+  assert.match(body, /3000/, 'CHANGELOG #103 应同步长正文 3000 字截断上限')
+  assert.match(body, /\b50\b/, 'CHANGELOG #103 应同步默认约 50 条')
+})
+
+test('#104 README 双语 / SKILL / mcp.json / CHANGELOG Unreleased 同步默认地址与归一化', () => {
+  for (const name of ['README.md', 'README.zh.md']) {
+    const md = read(name)
+    assert.match(md, /export GRAPE_BASE_URL=https:\/\/www\.grapedev\.cn\//, `${name} 环境变量示例默认地址应带尾斜杠`)
+    assert.match(md, /auth init --token grape_xxx --base-url https:\/\/www\.grapedev\.cn\//, `${name} auth init 示例应带尾斜杠`)
+    assert.match(md, /GRAPE_BASE_URL[\s\S]{0,160}(?:默认|default)[\s\S]{0,40}https:\/\/www\.grapedev\.cn\//i, `${name} 应写明 base_url 优先级链与带尾斜杠默认值`)
+    assert.match(md, /normalize|归一化|trim/i, `${name} 应说明地址归一化口径`)
+  }
+  const skill = read('skills/grape-remote/SKILL.md')
+  assert.match(skill, /默认 `https:\/\/www\.grapedev\.cn\/`/, 'SKILL 默认地址应带尾斜杠')
+  assert.match(skill, /localhost:8000/, 'SKILL 应保留旧默认陷阱提示（已注入默认，不再回落）')
+  assert.match(skill, /export GRAPE_BASE_URL=https:\/\/www\.grapedev\.cn\//, 'SKILL 命令模板默认地址应带尾斜杠')
+  const mcp = JSON.parse(read('integrations/atomcode/plugins/grape-kit/mcp.json'))
+  assert.equal(mcp.mcpServers['grape-kit'].env.GRAPE_BASE_URL, DEFAULT_BASE_URL, 'atomcode 插件默认 env 与 DEFAULT_BASE_URL 一致')
+  const ref = read('integrations/atomcode/plugins/grape-kit/skills/grape-remote/references/install-and-auth.md')
+  assert.match(ref, /"GRAPE_BASE_URL": "https:\/\/www\.grapedev\.cn\/"/, 'atomcode 安装参考默认地址一致')
+
+  const md = read('CHANGELOG.md')
+  const at = md.search(/^## Unreleased$/m)
+  const firstVersion = md.search(/^## \d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)? \(/m)
+  const unreleased = md.slice(at, firstVersion)
+  assert.match(unreleased, /#104/, 'CHANGELOG Unreleased 应登记 #104')
+  assert.match(unreleased, /DEFAULT_BASE_URL|normalizeBaseUrl/, 'CHANGELOG 应披露单源常量/归一化')
+  assert.match(unreleased, /https:\/\/www\.grapedev\.cn\//, 'CHANGELOG 应写明带尾斜杠默认地址')
+  assert.match(unreleased, /test\/api\.test\.mjs|test\/setup\.test\.mjs|test\/cli\.test\.mjs/, 'CHANGELOG 应锚定新增/更新测试')
+})
+
+/* ── Issue #105：token 展示统一 *******（单源掩码 + 递归脱敏器 + auth init 占位） ── */
+
+test('#105 README 双语 / SKILL / CHANGELOG Unreleased 记录固定 ******* 展示口径与 auth init 占位说明', () => {
+  for (const name of ['README.md', 'README.zh.md']) {
+    const md = read(name)
+    assert.ok(md.includes('*******'), `${name} 应写固定掩码 *******`)
+    assert.match(md, /maskSecret/, `${name} 应披露单源 maskSecret`)
+    assert.match(md, /placeholder|占位/, `${name} 应说明用刚输入的 Key 替换占位符`)
+    assert.match(md, /setx GRAPE_API_TOKEN "/, `${name} 的 Windows setx 模板应为空格分隔语法（setx VAR "value"）`)
+    assert.doesNotMatch(md, /setx GRAPE_API_TOKEN=/, `${name} 不得把 POSIX export 的 = 误套到 setx`)
+    assert.match(md, /工具名|tool names?/i, `${name} 应说明脱敏不误伤 grape_* 工具名`)
+    assert.match(md, /token_expires_at/, `${name} 应说明非敏感字段（token_expires_at 等）保留`)
+  }
+  for (const skillPath of ['skills/grape-remote/SKILL.md', 'integrations/atomcode/plugins/grape-kit/skills/grape-remote/SKILL.md']) {
+    const skill = read(skillPath)
+    assert.ok(skill.includes('*******'), `${skillPath} 应披露固定 ******* 展示口径`)
+    assert.match(skill, /maskSecret|脱敏/, `${skillPath} 应说明展示脱敏口径`)
+  }
+  const md = read('CHANGELOG.md')
+  const at = md.search(/^## Unreleased$/m)
+  assert.ok(at >= 0, 'CHANGELOG 应保留 Unreleased 段')
+  const next = md.slice(at + 1).search(/^## /m)
+  const body = next === -1 ? md.slice(at) : md.slice(at, at + 1 + next)
+  for (const [re, what] of [
+    [/#105/, '#105 条目'],
+    [/\*{7}/, '固定 ******* 掩码'],
+    [/maskSecret/, 'maskSecret 单源'],
+    [/fallbackJson|兜底/, '兜底递归脱敏'],
+    [/auth init/, 'auth init 占位'],
+    [/setx GRAPE_API_TOKEN "/, 'setx 空格分隔语法'],
+    [/工具名|tool names?/i, '脱敏不误伤工具名'],
+    [/token_expires_at/, '非敏感字段豁免'],
+    [/apiUpload|常规渲染/, '常规展示出口统一脱敏'],
+    [/secret-display\.test\.mjs|setup\.test\.mjs/, '测试锚定'],
+  ]) {
+    assert.match(body, re, `CHANGELOG Unreleased 应记录 ${what}`)
+  }
+  assert.doesNotMatch(body, /setx GRAPE_API_TOKEN=/, 'CHANGELOG 不得保留 setx = 写法')
 })

@@ -59,7 +59,10 @@ grape-kit 凭据取值链（`src/api.mjs` 的 `resolveCredentials`），按优�
 2. `GRAPE_API_TOKEN` —— 环境变量（env 档）
 3. `GRAPE_AUTH_FILE || ~/.grape/config.json` —— 文件通道（file 档）
 
-注意：**`GRAPE_AUTH_FILE` 只是替换默认 config 路径，与 `~/.grape/config.json` 同属 file 档，是同一档的两种路径，不是两层覆盖**。kit 错误提示里把它写成 `GRAPE_API_TOKEN > GRAPE_AUTH_FILE > ~/.grape/config.json` 属表述歧义，排查时按上面的三段式为准。`base_url` 另走一条链：`GRAPE_BASE_URL` > 文件里的 `base_url/baseUrl` > 默认 `https://www.grapedev.cn`。
+注意：**`GRAPE_AUTH_FILE` 只是替换默认 config 路径，与 `~/.grape/config.json` 同属 file 档，是同一档的两种路径，不是两层覆盖**。kit 错误提示里把它写成 `GRAPE_API_TOKEN > GRAPE_AUTH_FILE > ~/.grape/config.json` 属表述歧义，排查时按上面的三段式为准。`base_url` 另走一条链：`GRAPE_BASE_URL` > 文件里的 `base_url/baseUrl` > 默认 `https://www.grapedev.cn/`（值会 trim、去多余尾斜杠与结尾 `/app`，请求 URL 不出现 `//api`）。
+
+- **`GRAPE_AUTH_FILE` 双形态（#106）**：kit 文件通道同时读 `{token, base_url}` JSON（`auth init` 与接管落盘写的形态）与**单行纯 token 文本**（去 BOM/trim 后整行即 token，即 dsh 写入、grape-cli 读取的形态）；多行非 JSON / 坏文件 fail-closed，错误文案不回显内容。同一份文件两种写法 kit / doctor / 随包接管脚本都能读，纯文本只是新增兼容形态、不改凭据优先级。`auth init` 写 JSON 时保留既有 `base_url`。
+- **CLI 回退 env 注入（#106）**：kit 走 CLI 回退前按 native 同源解析结果合并子进程 env——缺省注入归一化 `GRAPE_BASE_URL`（`getBaseUrl()`，不再落 CLI 默认 `localhost:8000`）、按身份注入 `GRAPE_API_TOKEN`（user 级）或 `GRAPE_SESSION_TOKEN`（session 级）并保留 `GRAPE_CLI_MODE=USER`，不把 `GRAPE_AUTH_FILE`（JSON）原样交给只认纯文本的 grape CLI；回退失败提示只报目标 baseUrl 与来源，不含 token。
 
 排障要点：
 
@@ -70,6 +73,7 @@ grape-kit 凭据取值链（`src/api.mjs` 的 `resolveCredentials`），按优�
 - **宿主 MCP env 命中而 shell 侧三档未命中属预期**：此时 doctor 的 shell 侧凭据行按 note 降级、`workbuddy MCP 进程实际生效凭据` 行为 [ok]，MCP 工具可正常调用，**不必执行 `auth init`**；只有 MCP 工具也调用失败时才按三档排查。
 - **stdio 型 MCP 与宿主连接卡片**：部分宿主的 Token 连接卡片面向 HTTP 型远程 MCP 设计（回填到请求 headers 的 `${VAR}` 占位）；grape-kit 是 stdio 型（`command: npx`），没有 HTTP 请求，卡片 token 不保证经 env 送达。凭据主路径是文件通道 `auth init`；卡片填了但调用仍 401 时，如实说明这是送达机制不匹配，不是用户填错，不要让用户反复重试。
 - **不要在对话正文索要或复述 token**：真实 token 一旦贴进对话即视为泄露，应提示用户到平台轮换。
+- **输出只呈现固定 `*******`（#105）**：`auth init` 的 env 命令以 `GRAPE_API_TOKEN="*******"` 占位（Windows `setx GRAPE_API_TOKEN "*******"` 为空格分隔语法；用刚输入的 Key 替换占位符，真实 token 只落文件通道）；工具渲染（含成功渲染）、兜底 JSON、错误消息与 `apiUpload` 校验明细统一经 `src/render.mjs` 的 `maskSecret` 与递归脱敏器脱敏（`grape_*` 工具名与 `token_expires_at`/`takeover_token_path`/`tokenMaterialization` 等非敏感字段保留，`tko_`/`tk_`/`Bearer` 及非工具名 `grape_*` 凭据不回显，`base_url` 保持明文）。
 
 **凭据分层**：本地连接只需要 `grape_` API Token（grape-kit 客户端消费）；华为云 AK/SK 属 Grape 平台服务端配置（账户页，供 SRE 节点部署与 OBS 使用），不进 grape-kit 进程 env，也不要在对话中索要云厂商密钥。
 
@@ -78,14 +82,14 @@ grape-kit 凭据取值链（`src/api.mjs` 的 `resolveCredentials`），按优�
 grape-remote 的日常观察走 MCP 工具；当需要直接命令行（如 `grape issues confirm done`）时，先把下面三点对齐，否则会出现「服务地址未配置」「未找到 #N」「403」这类看似权限/网络的假故障。
 
 1. **token 注入落点不同**：宿主 MCP 配置的 `mcpServers.grape-kit.env.GRAPE_API_TOKEN` 只注入 MCP 连接器进程，`grape` CLI 进程读不到。CLI 会话需显式 `export GRAPE_API_TOKEN=<token>`，或先用 `npx -y @grape-dev/grape-kit auth init --token <token>` 落文件档（`~/.grape/config.json`）。
-2. **`base_url` 默认值陷阱**：未设 `GRAPE_BASE_URL` 时，CLI 默认连 `http://localhost:8000`；连本地没服务会报「服务地址未配置 / 连接失败」，这不是网络故障。显式 `export GRAPE_BASE_URL=https://www.grapedev.cn`（或目标环境地址）。
+2. **`base_url` 默认值陷阱**：未设 `GRAPE_BASE_URL` 时，kit 的 CLI 回退通道已注入默认地址 `https://www.grapedev.cn/`（历史上曾默认连 `http://localhost:8000` 并报「服务地址未配置 / 连接失败」）；连不上时先核对目标实例地址，不是网络故障。自部署或目标环境务必显式 `export GRAPE_BASE_URL=https://www.grapedev.cn/`（或目标环境地址）。
 3. **`--issue_id` 取服务端内部 id，不是 issue number**：`--issue_id` 传 `grape issues detail` 返回体里的 `issue_id`（内部数字 id），不是页面/URL 上的 issue number。混淆二者是「未找到 #N」与 404 的常见根因。
 
 命令模板（可直接复制）：
 
 ```bash
 export GRAPE_API_TOKEN=<token>                  # 宿主 MCP env 不保证传到 CLI 进程
-export GRAPE_BASE_URL=https://www.grapedev.cn   # CLI 默认 localhost:8000，别省略
+export GRAPE_BASE_URL=https://www.grapedev.cn/   # 默认已注入；自部署/目标实例务必显式设置（旧版曾默认 localhost:8000）
 grape issues detail --owner <o> --repo <r> --number <N> --json-out   # 从返回体读 issue_id
 grape issues confirm done --issue_id <issue_id> \
   --json '{"confirmation":"<完成确认说明>"}'          # body 必填；issue_id 传内部 id，不是 number
@@ -171,6 +175,21 @@ grape issues confirm done --issue_id <issue_id> \
 - **凭据分层**：本地遥控只需 `grape_` Token；华为云 AK/SK 属平台服务端配置（SRE 部署与 OBS），不经本地连接传入。
 - **409 agent_mismatch 裁决**：只能接管当前活跃节点，先 `grape_get_pipeline_info` 确认再 start，未活跃按 60-120s 轮询。
 - **vod 单节点 completed 合法性**：vod 判定为「测试验证类、无功能需求」时不转 spec、不发起 A2A，issue 维持 open 待手动关闭。此时节点链 `completed(1/1)` + issue 仍 open 属**正常终态**，不是停滞、无需重跑。
+
+
+## Grape 会话（无 GUI 交互流，Issue #103）
+
+6 个 `/api/chat/*` 工具走用户级 `grape_` 凭据（`tk_`/`tko_` 返回 `required_auth`，不换身份重试；401 重置 API Key 后重启宿主；403 属通道边界）。
+
+推荐无 GUI 交互流：
+
+1. `grape_list_chat_conversations(owner, repo)`（或 `repo_key`）→ 看最近 20 条会话（平台无分页；不输出 `user_gitcode_token`）。
+2. `grape_ensure_issue_chat(owner, repo, number)` → **先向用户确认**后调用（幂等写会留下/返回会话记录），拿 `conversation_id` 与深链；若 `deleted=true`，明确告诉用户「会话已删，平台不自动重建」并给 WebUI 深链/`grape chat` CLI，不伪造 id、不继续发送。
+3. `grape_get_chat_messages(conversation_id[, before])` → 读历史（默认约 50 条）；翻更早用返回的首条有效 id 作 `before`；`[chat_img:...]`/`[chat_file:...]` 已补绝对链接；长正文超过 3000 字截断会告警（完整内容到 WebUI）。
+4. `grape_send_chat_message(message, conversation_id|repo_key)` → **先复述消息内容并取得用户明确确认**（Chat Agent 会实际执行/消耗引擎）；返回 `task_id`；若 HTTP 200 `error_code`+`engine_guide`，按引擎绑定/修复指引告诉用户，不当成功。
+5. `grape_wait_chat_reply(task_id, timeout≤300s, interval 1.5–2s)` → 区分 done/error/cancelled/not_found；超时只报 `timedOut` 续查，不宣称完成。
+6. 终态后用 `grape_get_chat_messages` 读实际回复；`grape_recall_chat_message(message_id)` **须先向用户确认**（软删同轮回复并终止执行，仅本人 user 消息；native-only 不降级 CLI）。
+7. 附件（`image_data`/`file_data`/`video_data`）、删除会话、取消任务、改 Chat 配置不在工具面，引导用户到 WebUI/CLI。
 
 ## 输出约定
 

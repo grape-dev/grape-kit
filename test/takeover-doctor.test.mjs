@@ -135,15 +135,14 @@ test('T4b token-file：GRAPE_AUTH_FILE 越界 → warn 但仍解析，session-cr
   } finally { drop(cwd); drop(outside) }
 })
 
-test('T5 token-file：纯 token 文本运行时不支持 → fail（给 JSON 改写指引）；无 token 文件 → warn（不误报 FAIL）', () => {
+test('T5 token-file：单行纯 token 文本与运行时同口径可用（ok）；无 token 文件 → warn（不误报 FAIL）', () => {
   const cwd = tmp()
   const empty = tmp()
   try {
     const p = writeAuth(cwd, 'tko_plainTextToken999\n')
     const text = checkOf(runTakeoverDoctor({ cwd, env: { GRAPE_AUTH_FILE: p }, platform: 'linux', runGit: gitOk }), 'token-file')
-    assert.equal(text.status, 'fail', '运行时文件通道只读 JSON，纯文本不得判 ok（假可用）')
-    assert.match(text.repair, /JSON|token/)
-    assert.doesNotMatch(text.detail, /运行时仍读取/, '不得宣称运行时会读取纯文本')
+    assert.equal(text.status, 'ok', '运行时文件通道自 #106 支持纯文本，预检同口径不得判 fail')
+    assert.doesNotMatch(text.detail, /tko_plainTextToken999/, '不得回显明文 token')
 
     const absent = checkOf(runTakeoverDoctor({ cwd: empty, env: {}, platform: 'linux', runGit: gitOk }), 'token-file')
     assert.equal(absent.status, 'warn')
@@ -158,6 +157,10 @@ test('T6 session-credential：env tko_ 命中（掩码）/ 文件通道命中 / 
     const envHit = checkOf(runTakeoverDoctor({ cwd, env: { GRAPE_SESSION_TOKEN: 'tko_sessionToken123' }, platform: 'linux', runGit: gitOk }), 'session-credential')
     assert.equal(envHit.status, 'ok')
     assert.ok(!envHit.detail.includes('tko_sessionToken123'), '必须掩码')
+    assert.ok(envHit.detail.includes('*******'), '掩码应统一为固定 *******')
+    assert.ok(!envHit.detail.includes('tko_se'), '不得回显 slice(0,6) 前缀')
+    assert.ok(!envHit.detail.includes('tko_sessionToken123'.slice(0, 8)), '不得回显 slice(0,8) 前缀')
+    assert.ok(!envHit.detail.includes('tk****'), '不得再出现首尾 2 位+星')
 
     const p = writeAuth(cwd, JSON.stringify({ token: 'tko_fromFile123456' }))
     const fileHit = checkOf(runTakeoverDoctor({ cwd, env: { GRAPE_AUTH_FILE: p }, platform: 'linux', runGit: gitOk }), 'session-credential')
@@ -283,8 +286,12 @@ test('T11 parseAuthFileText：BOM 剥离 / JSON 取 token+base_url / JSON 缺 to
 
   const text = parseAuthFileText('tko_textToken\n')
   assert.equal(text.form, 'text')
-  assert.equal(text.token, '', '纯 token 文本运行时不支持，不得给出可用 token')
-  assert.match(text.error, /JSON/)
+  assert.equal(text.token, 'tko_textToken', '单行纯 token 文本可读（#106 双形态）')
+  assert.equal(text.error, '')
+
+  const multi = parseAuthFileText('tko_textToken\nsecond-line\n')
+  assert.equal(multi.token, '', '多行非 JSON 无法解析，fail-closed')
+  assert.ok(multi.error)
 
   assert.equal(parseAuthFileText('').token, '')
   assert.ok(parseAuthFileText('').error)
@@ -415,11 +422,18 @@ test('T17 接管脚本 _lib 从 GRAPE_AUTH_FILE 解析 token（会话/用户级�
     assert.equal(resolveCreds().token, 'tko_envWins123456')
     assert.equal(resolveCreds().source, 'env:GRAPE_SESSION_TOKEN')
 
-    // R4 一致性：纯 token 文本文件脚本侧同样读不到（不把整行文本当 Bearer）
+    // #106 双形态：纯 token 文本文件脚本侧同样可读（分身份：tko_ 会话级 / grape_ 用户级）
     delete process.env.GRAPE_SESSION_TOKEN
     writeFileSync(auth, 'tko_plainScriptToken99\n')
-    assert.equal(resolveCreds().token, '', '纯 token 文本脚本侧不支持，不得当会话凭据')
-    assert.equal(resolveUserToken().token, '', '纯 token 文本不得当用户级凭据')
+    assert.equal(resolveCreds().token, 'tko_plainScriptToken99', '纯 token 文本脚本侧可读（会话级）')
+    assert.equal(resolveUserToken().token, '', 'tko_ 纯文本不得当用户级凭据')
+    writeFileSync(auth, 'grape_plainScriptKey99\n')
+    assert.equal(resolveCreds().token, '', 'grape_ 纯文本不得当会话级凭据')
+    assert.equal(resolveUserToken().token, 'grape_plainScriptKey99', '纯 token 文本脚本侧可读（用户级）')
+    // 多行非 JSON fail-closed
+    writeFileSync(auth, 'tko_plainScriptToken99\nsecond-line\n')
+    assert.equal(resolveCreds().token, '', '多行非 JSON 不得当会话凭据')
+    assert.equal(resolveUserToken().token, '', '多行非 JSON 不得当用户级凭据')
   } finally {
     for (const [k, v] of Object.entries({ GRAPE_SESSION_TOKEN: saved.session, GRAPE_API_TOKEN: saved.api, GRAPE_AUTH_FILE: saved.auth, GRAPE_HOME: saved.home, GRAPE_BASE_URL: saved.base })) {
       if (v === undefined) delete process.env[k]; else process.env[k] = v
@@ -490,9 +504,9 @@ test('T20 已跟踪 .grape-takeover-token 物化：真实调用链产出 git_che
   } finally { drop(cwd) }
 })
 
-/* QA 第 2 轮 R4（Required·Spec）：兼容口径必须两侧一致——运行时不支持纯 token 文本，
- * 预检不得单独宣称「运行时仍读取」并给空操作修复。 */
-test('T21 纯 token 文本两侧一致：运行时/脚本读不到 → 预检 token-file 与 session-credential 均 fail', () => {
+/* #106：纯 token 文本已升级为受支持的双形态之一——运行时/脚本/预检必须两侧一致地命中；
+ * 多行非 JSON 才是 fail-closed（预检 fail 且运行时拿不到 token）。 */
+test('T21 纯 token 文本两侧一致：运行时/脚本命中 → 预检 token-file 与 session-credential 均 ok', () => {
   const cwd = tmp()
   const outside = tmp()
   try {
@@ -501,15 +515,22 @@ test('T21 纯 token 文本两侧一致：运行时/脚本读不到 → 预检 to
     try { chmodSync(p, 0o600) } catch { /* win32 */ }
     const env = { GRAPE_AUTH_FILE: p }
 
-    // 运行时参考口径：文件通道拿不到 token
-    assert.equal(resolveSessionCredentials(env).token, '', '运行时文件通道只读 JSON')
+    // 运行时参考口径：文件通道拿到纯文本 token（#106 双形态）
+    assert.equal(resolveSessionCredentials(env).token, 'tko_plainTextToken999', '运行时文件通道支持单行纯文本')
 
-    const res = runTakeoverDoctor({ cwd, env, platform: 'linux', runGit: gitOk })
+    const inside = join(cwd, '.grape-takeover-token')
+    writeFileSync(inside, 'tko_plainTextToken999\n', { mode: 0o600 })
+    const res = runTakeoverDoctor({ cwd, env: { GRAPE_AUTH_FILE: inside }, platform: 'linux', runGit: gitOk })
     const tf = checkOf(res, 'token-file')
-    assert.equal(tf.status, 'fail', '运行时不支持的形态预检必须 fail，不得给假可用结论')
-    assert.doesNotMatch(tf.detail, /运行时仍读取/, '不得单独宣称运行时会读取纯文本')
-    assert.match(tf.repair, /JSON|token/)
-    assert.equal(checkOf(res, 'session-credential').status, 'fail')
-    assert.equal(res.verdict, 'fail')
+    assert.equal(tf.status, 'ok', '运行时支持的形态预检同口径判 ok')
+    assert.doesNotMatch(tf.detail, /tko_plainTextToken999/, '不得回显明文')
+    assert.equal(checkOf(res, 'session-credential').status, 'ok')
+
+    const bad = join(outside, 'bad.txt')
+    writeFileSync(bad, 'line_one\nline_two\n', { mode: 0o600 })
+    const resBad = runTakeoverDoctor({ cwd, env: { GRAPE_AUTH_FILE: bad }, platform: 'linux', runGit: gitOk })
+    assert.equal(checkOf(resBad, 'token-file').status, 'fail', '多行非 JSON fail-closed')
+    assert.equal(checkOf(resBad, 'session-credential').status, 'fail')
+    assert.equal(resBad.verdict, 'fail')
   } finally { drop(cwd); drop(outside) }
 })

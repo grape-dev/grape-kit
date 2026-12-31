@@ -5,6 +5,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync
 import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
 import { aggregateVersion, checkForUpdate, credentialSummary, detectHostStatus, detectInstallForm, readDismissState, recordDismiss, updateDecision, HOST_NAMES, REGISTRY_TIMEOUT_MS, REGISTRY_URL, SYNC_POINTERS, UPDATE_STATE, fetchLatestVersion } from '../src/lifecycle.mjs'
+import { DEFAULT_BASE_URL } from '../src/api.mjs'
 
 /* Issue #27 · 自管理 5 工具的公开 seam：
  * S1  detectHostStatus —— 五宿主只读检出（纯函数 + 显式 home/env 注入，不读进程真实 HOME）
@@ -407,7 +408,7 @@ test('S4 全景：kit 版本 / npm latest / 更新可用 / CLI / 服务端连通
   const seen = []
   const r = await aggregateVersion({
     pkgVersion: '0.4.0',
-    env: { GRAPE_BASE_URL: 'https://grape.test', GRAPE_API_TOKEN: 'grape_fake', GRAPE_AUTH_FILE: '/nonexistent/x.json' },
+    env: { GRAPE_BASE_URL: '  https://grape.test/app/ ', GRAPE_API_TOKEN: 'grape_fake', GRAPE_AUTH_FILE: '/nonexistent/x.json' },
     fetchImpl: stubFetch({ latest: '0.5.0', seen }),
     spawnImpl: okSpawn,
     apiModule: okApi(),
@@ -425,6 +426,23 @@ test('S4 全景：kit 版本 / npm latest / 更新可用 / CLI / 服务端连通
   assert.ok(!JSON.stringify(r).includes('grape_fake'), '工具结果绝不能回显凭据明文')
   assert.ok(seen.some((s) => s.url.startsWith('https://grape.test/static/openapi.json')), 'base_url 来自 env 单源')
   assert.ok(seen.every((s) => s.signal), '每个请求都要带超时 signal（5s 上限，不能挂死）')
+})
+
+test('#104 S4 无 GRAPE_BASE_URL/文件时 server.baseUrl 为精确默认地址且 openapi URL 不出现 //', async () => {
+  const seen = []
+  const r = await aggregateVersion({
+    pkgVersion: '0.4.0',
+    env: { GRAPE_AUTH_FILE: '/nonexistent/x.json' },
+    fetchImpl: stubFetch({ seen }),
+    spawnImpl: okSpawn,
+    apiModule: okApi(),
+  })
+  assert.equal(r.server.baseUrl, DEFAULT_BASE_URL)
+  assert.equal(r.server.baseUrl, 'https://www.grapedev.cn/')
+  assert.equal(r.server.contractVersion, '2.1.0')
+  const openapi = seen.find((s) => s.url.includes('/static/openapi.json'))
+  assert.equal(openapi.url, 'https://www.grapedev.cn/static/openapi.json')
+  assert.ok(!openapi.url.includes('//static'), '请求 URL 不得出现 //static')
 })
 
 test('S4 npm registry 不可达：标记 unavailable，且不阻塞 CLI / 服务端字段', async () => {
