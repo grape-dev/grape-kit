@@ -121,6 +121,83 @@ export function requireSession(opts, usage) {
   return session
 }
 
+// Issue #105：随包脚本独立分发、不 import src；展示出口按同一口径脱敏为固定 *******。
+// 与 src/render.mjs 同规则（QA 打回 Spec-2）：精确敏感键名 + 非敏感后缀豁免；`grape_*` 工具名按形态保留。
+const MASKED_TOKEN = '*******'
+const SECRET_KEY_EXACT = new Set([
+  'token',
+  'api_key',
+  'apikey',
+  'api_secret',
+  'secret',
+  'client_secret',
+  'password',
+  'passwd',
+  'pwd',
+  'authorization',
+  'proxy_authorization',
+  'cookie',
+  'set_cookie',
+  'grape_api_token',
+  'grape_session_token',
+  'grape_api_token_once',
+])
+const SECRET_KEY_SUFFIX_RE = /(?:_token|_password|_passwd|_secret|_api_key|_apikey|_authorization|_cookie)$/
+const NON_SECRET_KEY_RE = /(?:_expires_at|_expires|_expiry|_ttl|_path|_url|_status|_count|_type|_name|_source|_materialization|materialization)$/
+const TOOL_NAME_SHAPE_RE = /^grape_[a-z]+(?:_[a-z]+)*$/
+const BEARER_VALUE_RE = /\bBearer\s+[A-Za-z0-9._~+/=-]+/gi
+const PREFIXED_TOKEN_RE = /(?:grape_|tko_|tk_)[A-Za-z0-9._~+/=-]+/g
+
+function isSecretKey(key) {
+  const n = String(key ?? '').trim().toLowerCase().replace(/-/g, '_')
+  if (!n) return false
+  if (NON_SECRET_KEY_RE.test(n)) return false
+  if (SECRET_KEY_EXACT.has(n)) return true
+  return SECRET_KEY_SUFFIX_RE.test(n)
+}
+
+function isNonSecretPrefixed(match) {
+  const m = String(match ?? '')
+  return m.startsWith('grape_') && TOOL_NAME_SHAPE_RE.test(m)
+}
+
+function redactText(value, exactToken = '') {
+  let out = String(value ?? '')
+  if (exactToken) out = out.split(exactToken).join(MASKED_TOKEN)
+  return out
+    .replace(BEARER_VALUE_RE, MASKED_TOKEN)
+    .replace(PREFIXED_TOKEN_RE, (m) => (isNonSecretPrefixed(m) ? m : MASKED_TOKEN))
+}
+
+function redactValue(value, exactToken, ancestors = new WeakSet(), depth = 0) {
+  if (value === null || value === undefined) return value
+  if (typeof value === 'string') return redactText(value, exactToken)
+  if (typeof value !== 'object') return value
+  if (depth > 64) return '[MaxDepth]'
+  if (ancestors.has(value)) return '[Circular]'
+  ancestors.add(value)
+  try {
+    if (Array.isArray(value)) return value.map((item) => redactValue(item, exactToken, ancestors, depth + 1))
+    const out = {}
+    for (const [k, v] of Object.entries(value)) {
+      if (isSecretKey(k)) out[k] = v === null || v === undefined || v === '' ? v : MASKED_TOKEN
+      else out[k] = redactValue(v, exactToken, ancestors, depth + 1)
+    }
+    return out
+  } finally {
+    ancestors.delete(value)
+  }
+}
+
+function redactResponseText(text, token) {
+  if (!text) return ''
+  try {
+    const parsed = JSON.parse(text)
+    if (parsed && typeof parsed === 'object') return JSON.stringify(redactValue(parsed, token))
+  } catch { /* 非 JSON：按纯文本脱敏 */ }
+  return redactText(text, token)
+}
+
 export async function post(path, body, { token, base }, label) {
   const r = await fetch(`${normalizeBaseUrlLocal(base) || normalizeBaseUrlLocal(DEFAULT_BASE_URL)}${path}`, {
     method: 'POST',
@@ -128,11 +205,12 @@ export async function post(path, body, { token, base }, label) {
     body: JSON.stringify(body),
   })
   const text = await r.text()
-  console.log(`${label} ${r.status}${text ? ` ${text.slice(0, 2000)}` : ''}`)
+  const safe = redactResponseText(text, token)
+  console.log(`${label} ${r.status}${safe ? ` ${safe.slice(0, 2000)}` : ''}`)
   return r
 }
 
 export function fail(message) {
-  console.error(message)
+  console.error(redactText(message))
   process.exit(1)
 }

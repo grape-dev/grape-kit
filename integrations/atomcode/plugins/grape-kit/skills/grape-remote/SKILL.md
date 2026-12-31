@@ -32,6 +32,7 @@ author: grape-dev
 - **显式 repo_key**：调用时必须显式传 `repo_key`；grape-kit 默认目标仓 `gitcode:grape-dev/grape-kit`（只有用户明确指定其它仓库时才换）；缺省/为空会直接拒绝，平台不按 app_id 猜仓库。
 - **预览与确认**：先调用 `grape_voice_capture(title, description, kind, repo_key)`（不要传 confirm）→ 工具返回本地脱敏预览（app_id=grape-kit、origin=conversation、kind、repo_key、摘要、原话）。把预览交给用户确认；**只有用户明确同意后**再用相同参数加 `confirm=true` 调用，才提交 `POST /api/feedback`。不自动提交；用户未确认或拒绝时不得传 confirm=true，也不得自行提交。
 - **隐私**：工具在本地把 token/邮箱/手机号/路径/IP/私钥等脱敏为 `[REDACTED]`；不要把凭据放进 title/description，不要回显敏感内容；voice 内容只走 `/api/feedback`，不走遥测。
+- **展示只呈现固定 `*******`（#105）**：`auth init` 的 env 命令以 `GRAPE_API_TOKEN="*******"` 占位（Windows `setx GRAPE_API_TOKEN "*******"` 为空格分隔语法；用刚输入的 Key 替换占位符，真实 token 只落文件通道）；工具渲染（含成功渲染）、兜底 JSON、错误消息与 `apiUpload` 校验明细中的 token 统一脱敏为 `*******`（`grape_*` 工具名与 `token_expires_at`/`takeover_token_path`/`tokenMaterialization` 等非敏感字段保留），不回显本体或前缀片段。
 - **回执与下一步**：提交成功后把反馈编号/状态告诉用户；平台 converter 异步建 issue（最长约 5 分钟），到 Grape WebUI「我的反馈」或 `GET /api/feedback/mine` 查看；5 分钟后仍未建单再检查，不要重复提交。提交 400/422 按提示修正（尤其 repo_key/title/description/kind）后重新预览并请用户确认；401 重置 API Key；429 稍后再试且不自动重试。
 
 ## 端云协同（⚠️ 语义边界必读）

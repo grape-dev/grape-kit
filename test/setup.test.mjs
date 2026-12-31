@@ -4,6 +4,7 @@ import { spawnSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, writeFileSync, existsSync, rmSync, mkdirSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const SETUP = new URL('../grape-kit.mjs', import.meta.url).pathname
 
@@ -24,6 +25,21 @@ function run(args, h, extraEnv = {}) {
     // AC4（QA 复审）：显式清 GRAPE_HOME/GRAPE_AUTH_FILE——不隔离时外部继承值会让
     // doctor/update-check 的 grapeHome() 指向外部目录（QA 实测 GRAPE_HOME=x npm test 13 红）
     // DSH_HOME/GRAPE_DSH_PATCH 同属路径逃生口：宿主环境导出时会把 dsh 检出成已装配
+    env: { ...process.env, HOME: h, GRAPE_HOME: '', GRAPE_AUTH_FILE: '', DSH_HOME: '', GRAPE_DSH_PATCH: '', ...extraEnv },
+    timeout: 30_000,
+  })
+}
+
+function runTTY(args, h, extraEnv = {}) {
+  const setupPath = fileURLToPath(new URL('../grape-kit.mjs', import.meta.url))
+  const script = `
+Object.defineProperty(process.stdout, 'isTTY', { value: true, configurable: true })
+Object.defineProperty(process.stdin, 'isTTY', { value: true, configurable: true })
+process.argv = [process.execPath, ${JSON.stringify(setupPath)}, ...process.argv.slice(1)]
+await import(${JSON.stringify(pathToFileURL(setupPath).href)})
+`
+  return spawnSync(process.execPath, ['--input-type=module', '-e', script, ...args], {
+    encoding: 'utf8',
     env: { ...process.env, HOME: h, GRAPE_HOME: '', GRAPE_AUTH_FILE: '', DSH_HOME: '', GRAPE_DSH_PATCH: '', ...extraEnv },
     timeout: 30_000,
   })
@@ -274,7 +290,8 @@ test('Issue #20 auth init 写入 GRAPE_HOME/config.json（权限 600）并打印
   }
   // env 通道指引按平台分流：POSIX 打印 export，Windows 打印 setx（并提示需重启宿主）
   if (process.platform === 'win32') {
-    assert.match(r.stdout, /setx GRAPE_API_TOKEN=/, 'Windows 应打印 setx 设置命令')
+    assert.match(r.stdout, /setx GRAPE_API_TOKEN "/, 'Windows 应打印 setx VAR "value" 空格分隔语法')
+    assert.doesNotMatch(r.stdout, /setx GRAPE_API_TOKEN=/, 'Windows setx 不得套用 POSIX 的 = 语法')
     assert.match(r.stdout, /重启/, 'setx 只对新进程生效，应提示重启')
   } else {
     assert.match(r.stdout, /export GRAPE_API_TOKEN=/, 'POSIX 应打印 export 设置命令')
@@ -325,7 +342,11 @@ test('Issue #20 auth init 拒绝非 grape_ 前缀 token 且不落盘', () => {
   const grapeHome = join(h, 'grapehome')
   const r = run(['auth', 'init', '--token', 'tko_nope'], h, { ...cleanCredEnv, GRAPE_HOME: grapeHome })
   assert.notEqual(r.status, 0, '非 grape_ 前缀用户凭据应被拒绝')
-  assert.match(`${r.stderr}${r.stdout}`, /grape_/)
+  const out = `${r.stderr}${r.stdout}`
+  assert.match(out, /grape_/)
+  assert.ok(!out.includes('tko_nope'), '错误消息不得回显 token 本体')
+  assert.ok(!out.includes('tko_no'), '错误消息不得回显 slice(0,6) 前缀')
+  assert.ok(out.includes('*******'), '错误消息应只呈现固定 *******')
   assert.ok(!existsSync(join(grapeHome, 'config.json')), '拒绝时不得写入文件通道')
 })
 
@@ -360,9 +381,40 @@ test('QA#可疑3 auth init 非 TTY 输出掩码 token：明文不落 CI 日志�
     { ...cleanCredEnv, GRAPE_HOME: grapeHome })
   assert.equal(r.status, 0, r.stderr)
   assert.doesNotMatch(r.stdout, /grape_fake_init/, '非 TTY 不得把 token 明文打进 stdout')
-  assert.match(r.stdout, /export GRAPE_API_TOKEN=|setx GRAPE_API_TOKEN /, '仍给出 env 通道指引（掩码占位）')
+  assert.doesNotMatch(r.stdout, /grape_\*{2,}/, '不得回显前缀加星的旧掩码形态')
+  assert.match(r.stdout, /export GRAPE_API_TOKEN="\*{7}"|setx GRAPE_API_TOKEN "\*{7}"/, 'env 通道应输出固定 ******* 占位命令')
+  assert.match(r.stdout, /用刚输入的 Key 替换/, '应说明用刚输入的 Key 替换占位符')
+  assert.match(r.stdout, /文件通道/, '应说明 token 已写入文件通道')
   // 文件通道照常写入（掩码只影响回显，不影响落盘目标）
   assert.equal(JSON.parse(readFileSync(join(grapeHome, 'config.json'), 'utf8')).token, 'grape_fake_init')
+})
+
+test('#105 auth init TTY/非 TTY 同口径：均只输出 ******* 占位与替换说明（文件通道仍写真实 token）', () => {
+  const tokens = ['grape_fake_len_3', 'grape_fake_long_token_value_1234567890']
+  for (const [label, runner] of [['non-TTY', run], ['TTY', runTTY]]) {
+    for (const tok of tokens) {
+      const h = home()
+      const grapeHome = join(h, 'grapehome')
+      const r = runner(['auth', 'init', '--token', tok, '--base-url', 'https://self.example'], h, { ...cleanCredEnv, GRAPE_HOME: grapeHome })
+      assert.equal(r.status, 0, `${label}: ${r.stderr}`)
+      const out = `${r.stdout}${r.stderr}`
+      assert.ok(!out.includes(tok), `${label} 不得回显 token 本体`)
+      assert.ok(!out.includes(tok.slice('grape_'.length, 'grape_'.length + 4)), `${label} 不得回显 token 前缀`)
+      assert.doesNotMatch(out, /grape_\*{2,}/, `${label} 不得回显旧掩码形态`)
+      assert.ok(out.includes('*******'), `${label} 应输出固定占位符`)
+      assert.match(out, /export GRAPE_API_TOKEN="\*{7}"|setx GRAPE_API_TOKEN "\*{7}"/, `${label} 应输出占位 env 命令`)
+      assert.match(out, /用刚输入的 Key 替换/, `${label} 应说明替换占位符`)
+      assert.match(out, /文件通道/, `${label} 应说明 token 已写入文件通道`)
+      const written = JSON.parse(readFileSync(join(grapeHome, 'config.json'), 'utf8'))
+      assert.equal(written.token, tok, '文件通道仍写真实 token')
+    }
+  }
+})
+
+test('#105 Windows setx 语法为空格分隔（setx VAR "value"），源码/文档不得出现 = 写法', () => {
+  const src = readFileSync(SETUP, 'utf8')
+  assert.match(src, /setx GRAPE_API_TOKEN "\$\{MASKED_TOKEN\}"/, 'Windows setx 应为 setx GRAPE_API_TOKEN "*******"（空格分隔）')
+  assert.doesNotMatch(src, /setx GRAPE_API_TOKEN=/, '不得把 POSIX export 的 = 误套到 setx')
 })
 
 /* ── QA 复审（PR #11）P1：auth init 写入目标必须与 resolveCredentials 解析目标一致 ── */

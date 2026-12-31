@@ -11,6 +11,7 @@ import {
   CallToolRequestSchema,
 } from '@modelcontextprotocol/sdk/types.js'
 import { runGrape, GrapeCliError } from './cli.mjs'
+import { fallbackJson, redactSecrets, redactError } from './render.mjs'
 import { waitTaskNative, GrapeApiError, api } from './api.mjs'
 import { toolDefs, findTool } from './tools.mjs'
 import * as lifecycleModule from './lifecycle.mjs'
@@ -131,7 +132,9 @@ export function createServer(deps = {}) {
         } catch {
           text = undefined
         }
-        if (!text) text = '```json\n' + JSON.stringify(json, null, 2).slice(0, 8000) + '\n```'
+        if (!text) text = fallbackJson(json)
+        // Issue #105（QA 打回 Spec-3）：常规成功渲染出口也统一脱敏（不误伤工具名/非敏感字段）。
+        text = redactSecrets(text)
         return { content: [{ type: 'text', text }] }
       } catch (err) {
         const c = classifyTelemetryError(err)
@@ -144,7 +147,8 @@ export function createServer(deps = {}) {
           const errs = Array.isArray(err.detailErrors) && err.detailErrors.length
             ? `\n\n校验未通过（${err.detailErrors.length} 条，逐条改）：\n- ${err.detailErrors.join('\n- ')}`
             : ''
-          return { content: [{ type: 'text', text: `grape API 失败（${err.status}）：${err.message}${errs}${hint}` }], isError: true }
+          const text = redactSecrets(`grape API 失败（${err.status}）：${err.message}${errs}${hint}`)
+          return { content: [{ type: 'text', text }], isError: true }
         }
         const code = err instanceof GrapeCliError ? err.code : 1
         const hint =
@@ -155,13 +159,14 @@ export function createServer(deps = {}) {
               : code === 127
                 ? ''
                 : ''
-        return { content: [{ type: 'text', text: `grape CLI 失败（exit=${code}）：${err.message}${hint}` }], isError: true }
+        const text = redactSecrets(`grape CLI 失败（exit=${code}）：${err.message}${hint}`)
+        return { content: [{ type: 'text', text }], isError: true }
       }
     } catch (err) {
       const c = classifyTelemetryError(err)
       meta.outcome = c.outcome
       meta.errClass = c.errClass
-      throw err
+      throw redactError(err)
     } finally {
       try {
         telemetry.trackToolInvoke({

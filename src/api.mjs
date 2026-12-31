@@ -12,6 +12,7 @@
 import { readFileSync, existsSync, readdirSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import { redactSecrets } from './render.mjs'
 
 const PKG = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
 
@@ -461,7 +462,8 @@ export async function apiRequest(method, path, opts = {}) {
   if (!resp.ok) {
     // 平台 takeover 错误体：{ok:false, code, message}（route 层 _err），code 才是可判别的排障键
     const code = json && typeof json.code === 'string' ? json.code : ''
-    const detail = json && (json.detail?.message || json.detail || json.message || json.code) ? String(json.detail?.message ?? json.detail ?? json.message ?? json.code).slice(0, 300) : text.slice(0, 300)
+    const rawDetail = json && (json.detail?.message || json.detail || json.message || json.code) ? String(json.detail?.message ?? json.detail ?? json.message ?? json.code) : text
+    const detail = redactSecrets(rawDetail).slice(0, 300)
     if (opts.auth && resp.status === 403) {
       // 显式身份下的 403 = 身份/能力边界（不是可重试的临时故障），统一 required_auth 出口
       const extra = hintFor(403, { path, detail, baseUrl, code })
@@ -530,10 +532,11 @@ export async function apiUpload(path, formData, opts = {}) {
   if (!resp.ok) {
     const code = json && typeof json.code === 'string' ? json.code : ''
     const d = json && json.detail
-    const message = (d && typeof d === 'object')
+    const rawMessage = (d && typeof d === 'object')
       ? String(d.message ?? JSON.stringify(d))
-      : String(d ?? json?.message ?? text).slice(0, 400)
-    const errors = (d && typeof d === 'object' && Array.isArray(d.errors)) ? d.errors : []
+      : String(d ?? json?.message ?? text)
+    const message = redactSecrets(rawMessage).slice(0, 400)
+    const errors = (d && typeof d === 'object' && Array.isArray(d.errors)) ? d.errors.map((e) => redactSecrets(e)) : []
     const err = new GrapeApiError(`grape API ${resp.status}: ${message}`, {
       status: resp.status, code, hint: hintFor(resp.status, { path, detail: message, baseUrl, code }),
     })
