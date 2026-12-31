@@ -6,6 +6,10 @@
 
 ## Unreleased
 
+## 0.6.1-next.2 (2026-12-31)
+
+> **npm next 通道候选版（next，以 `--tag next` 发布；latest 仍指 0.6.0，`npm i -g @grape-dev/grape-kit` 默认不落本版）**：载荷为已合入 dev 的 #103 Grape 会话 6 工具（工具面 59→65）、#104 默认地址单源归一化、#105 token 展示固定 `*******` 脱敏、#106 `GRAPE_AUTH_FILE` 双形态与 CLI 回退注入、#107 取消 issue 详情/事件时间线静默截断；另含已合入 dev 的 #101 客户端契约对齐（代码准备，首次随本候选版发布）；无 API / 工具 / schema 级破坏。
+
 ### Added
 
 - **Grape 会话工具组（#103，工具面 59→65）**：新增 6 个 `/api/chat/*` MCP 工具（`src/api.mjs` 全部端点显式 `AUTH_USER`）——`grape_list_chat_conversations`（只读，仅最近 20 条无分页，不输出 `user_gitcode_token`）· `grape_ensure_issue_chat`（幂等 ensure-issue，返回 `conversation_id`/`deleted`/深链 `{base}/app/{owner}/{repo}/#chat/issue:{number}:{repo_key}`，`deleted=true` 明示会话已删、平台不自动重建并给 WebUI/CLI 下一步，不伪造 id）· `grape_get_chat_messages`（只读，默认约 50 条、conversation 白名单裁剪、`[chat_img:...]`/`[chat_file:...]` marker 补 baseUrl 绝对链接、`before` 翻页提示、长正文超过 3000 字截断并显式告警）· `grape_send_chat_message`（写，描述首句要求先向用户确认；HTTP 200 error receipt 渲染 `error_code`+`engine_guide`，不抛 schema 错）· `grape_wait_chat_reply`（只读轮询 waitBased，timeout 默认 120s ≤300s、interval 1.5–2s，区分 done/error/cancelled/not_found，容忍刚入队 404，超时返回 `timedOut`+`task_id`+下一步不宣称完成）· `grape_recall_chat_message`（写，前置用户确认；native-only，禁止 401→CLI 回退）。凭据边界：仅用户级 `grape_`，`tk_`/`tko_` 返回结构化 `required_auth` 不换身份重试，401 给 `token_expired` 恢复步骤；附件 `image_data`/`file_data`/`video_data` 首期不暴露（描述明示走 WebUI/CLI）。`src/server.mjs` INSTRUCTIONS 增「Grape 会话」段；`skills/grape-remote/SKILL.md`（含 AtomCode 副本）与 tool-map 增无 GUI 交互流；README 双语/plugin.json/integrations/atomcode/CONTRIBUTING/docs/模板/smoke/sweep 工具数同步 65；新增 `test/chat-tools.test.mjs`，更新 `tools`/`docs-sync`/`voice-capture` 断言。
