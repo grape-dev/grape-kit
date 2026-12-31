@@ -721,7 +721,7 @@ test('Issue #103 README 双语 / 引导面 / CHANGELOG 同步 Grape 会话 6 工
   assert.match(body, /\b50\b/, 'CHANGELOG #103 应同步默认约 50 条')
 })
 
-test('#104 README 双语 / SKILL / mcp.json / CHANGELOG Unreleased 同步默认地址与归一化', () => {
+test('#104 README 双语 / SKILL / mcp.json / CHANGELOG 0.6.1-next.2 发布节同步默认地址与归一化', () => {
   for (const name of ['README.md', 'README.zh.md']) {
     const md = read(name)
     assert.match(md, /export GRAPE_BASE_URL=https:\/\/www\.grapedev\.cn\//, `${name} 环境变量示例默认地址应带尾斜杠`)
@@ -751,7 +751,7 @@ test('#104 README 双语 / SKILL / mcp.json / CHANGELOG Unreleased 同步默认�
 
 /* ── Issue #105：token 展示统一 *******（单源掩码 + 递归脱敏器 + auth init 占位） ── */
 
-test('#105 README 双语 / SKILL / CHANGELOG Unreleased 记录固定 ******* 展示口径与 auth init 占位说明', () => {
+test('#105 README 双语 / SKILL / CHANGELOG 0.6.1-next.2 发布节记录固定 ******* 展示口径与 auth init 占位说明', () => {
   for (const name of ['README.md', 'README.zh.md']) {
     const md = read(name)
     assert.ok(md.includes('*******'), `${name} 应写固定掩码 *******`)
@@ -784,22 +784,22 @@ test('#105 README 双语 / SKILL / CHANGELOG Unreleased 记录固定 ******* 展
     [/apiUpload|常规渲染/, '常规展示出口统一脱敏'],
     [/secret-display\.test\.mjs|setup\.test\.mjs/, '测试锚定'],
   ]) {
-    assert.match(body, re, `CHANGELOG Unreleased 应记录 ${what}`)
+    assert.match(body, re, `CHANGELOG 0.6.1-next.2 发布节应记录 ${what}`)
   }
   assert.doesNotMatch(body, /setx GRAPE_API_TOKEN=/, 'CHANGELOG 不得保留 setx = 写法')
 })
 
-/* ── Issue #107：issue 正文/事件时间线取消静默截断，双语 README + CHANGELOG Unreleased 同步 ── */
+/* ── Issue #107：issue 正文/事件时间线取消静默截断，双语 README + CHANGELOG 0.6.1-next.2 发布节同步 ── */
 
-test('Issue #107 CHANGELOG Unreleased 登记静默截断修复 + README 双语披露输出上限与全文出口', () => {
+test('Issue #107 CHANGELOG 0.6.1-next.2 发布节登记静默截断修复 + README 双语披露输出上限与全文出口', () => {
   const cl = read('CHANGELOG.md')
   const at = cl.search(/^## 0\.6\.1-next\.2 \(2026-12-31\)$/m)
   assert.ok(at >= 0, 'CHANGELOG.md 应有 0.6.1-next.2 候选节')
   const next = cl.slice(at + 1).search(/^## /m)
   const body = next === -1 ? cl.slice(at) : cl.slice(at, at + 1 + next)
-  assert.match(body, /#107/, 'Unreleased 段须登记 #107')
-  assert.match(body, /20000/, 'Unreleased 段须写明 20000 字上限')
-  assert.match(body, /grape_get_issue_events|事件时间线/, 'Unreleased 段须覆盖事件时间线截断')
+  assert.match(body, /#107/, '0.6.1-next.2 发布节须登记 #107')
+  assert.match(body, /20000/, '0.6.1-next.2 发布节须写明 20000 字上限')
+  assert.match(body, /grape_get_issue_events|事件时间线/, '0.6.1-next.2 发布节须覆盖事件时间线截断')
   for (const name of ['README.md', 'README.zh.md']) {
     const md = read(name)
     assert.match(md, /20000/, `${name} 须披露 issue 正文 20000 字上限`)
