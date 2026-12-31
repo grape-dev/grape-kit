@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { TOOL_NAMES } from '../src/tools.mjs'
+import { DEFAULT_BASE_URL } from '../src/api.mjs'
 
 /* ── Issue #17 / CONTRIBUTING §7：用户可见变更必须双语 README + CHANGELOG Unreleased 同 PR 同步 ── */
 
@@ -708,4 +709,31 @@ test('Issue #103 README 双语 / 引导面 / CHANGELOG 同步 Grape 会话 6 工
   assert.match(body, /error receipt|error_code/)
   assert.match(body, /3000/, 'CHANGELOG #103 应同步长正文 3000 字截断上限')
   assert.match(body, /\b50\b/, 'CHANGELOG #103 应同步默认约 50 条')
+})
+
+test('#104 README 双语 / SKILL / mcp.json / CHANGELOG Unreleased 同步默认地址与归一化', () => {
+  for (const name of ['README.md', 'README.zh.md']) {
+    const md = read(name)
+    assert.match(md, /export GRAPE_BASE_URL=https:\/\/www\.grapedev\.cn\//, `${name} 环境变量示例默认地址应带尾斜杠`)
+    assert.match(md, /auth init --token grape_xxx --base-url https:\/\/www\.grapedev\.cn\//, `${name} auth init 示例应带尾斜杠`)
+    assert.match(md, /GRAPE_BASE_URL[\s\S]{0,160}(?:默认|default)[\s\S]{0,40}https:\/\/www\.grapedev\.cn\//i, `${name} 应写明 base_url 优先级链与带尾斜杠默认值`)
+    assert.match(md, /normalize|归一化|trim/i, `${name} 应说明地址归一化口径`)
+  }
+  const skill = read('skills/grape-remote/SKILL.md')
+  assert.match(skill, /默认 `https:\/\/www\.grapedev\.cn\/`/, 'SKILL 默认地址应带尾斜杠')
+  assert.match(skill, /localhost:8000/, 'SKILL 应保留旧默认陷阱提示（已注入默认，不再回落）')
+  assert.match(skill, /export GRAPE_BASE_URL=https:\/\/www\.grapedev\.cn\//, 'SKILL 命令模板默认地址应带尾斜杠')
+  const mcp = JSON.parse(read('integrations/atomcode/plugins/grape-kit/mcp.json'))
+  assert.equal(mcp.mcpServers['grape-kit'].env.GRAPE_BASE_URL, DEFAULT_BASE_URL, 'atomcode 插件默认 env 与 DEFAULT_BASE_URL 一致')
+  const ref = read('integrations/atomcode/plugins/grape-kit/skills/grape-remote/references/install-and-auth.md')
+  assert.match(ref, /"GRAPE_BASE_URL": "https:\/\/www\.grapedev\.cn\/"/, 'atomcode 安装参考默认地址一致')
+
+  const md = read('CHANGELOG.md')
+  const at = md.search(/^## Unreleased$/m)
+  const firstVersion = md.search(/^## \d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)? \(/m)
+  const unreleased = md.slice(at, firstVersion)
+  assert.match(unreleased, /#104/, 'CHANGELOG Unreleased 应登记 #104')
+  assert.match(unreleased, /DEFAULT_BASE_URL|normalizeBaseUrl/, 'CHANGELOG 应披露单源常量/归一化')
+  assert.match(unreleased, /https:\/\/www\.grapedev\.cn\//, 'CHANGELOG 应写明带尾斜杠默认地址')
+  assert.match(unreleased, /test\/api\.test\.mjs|test\/setup\.test\.mjs|test\/cli\.test\.mjs/, 'CHANGELOG 应锚定新增/更新测试')
 })

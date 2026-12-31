@@ -19,7 +19,7 @@ import { join, dirname, resolve, basename } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { spawnSync } from 'node:child_process'
 import { checkUpdateStatus, formatUpdateNotice } from './src/update-check.mjs'
-import { resolveCredentials, getBaseUrl, grapeHome, readAuthChannel, npxCacheRoot, apiRequest, hintFor } from './src/api.mjs'
+import { resolveCredentials, getBaseUrl, normalizeBaseUrl, grapeHome, readAuthChannel, npxCacheRoot, apiRequest, hintFor } from './src/api.mjs'
 import { classifyRegQuery, REG_QUERY } from './src/registry.mjs'
 import { CREDENTIAL_ENV_KEYS, BACKUP_NAMESPACE, scanRcResidues, cleanCredentialChannels } from './src/credential-channels.mjs'
 import { changelogVersionCheck } from './src/changelog-check.mjs'
@@ -116,9 +116,9 @@ function credentialSourceCheck(opts = {}) {
  */
 function baseUrlInfo() {
   const base = getBaseUrl()
-  if (process.env.GRAPE_BASE_URL) return { base, source: '环境变量 GRAPE_BASE_URL' }
+  if (normalizeBaseUrl(process.env.GRAPE_BASE_URL)) return { base, source: '环境变量 GRAPE_BASE_URL' }
   const f = readAuthChannel()
-  if (f.cfg && (f.cfg.base_url || f.cfg.baseUrl)) return { base, source: `文件通道 ${f.authFile}` }
+  if (f.cfg && normalizeBaseUrl(f.cfg.base_url || f.cfg.baseUrl)) return { base, source: `文件通道 ${f.authFile}` }
   return { base, source: '默认' }
 }
 
@@ -201,7 +201,7 @@ function printInstallGuide() {
   if (!resolveCredentials(process.env).token) {
     console.log(`
 【凭据前置】尚未检测到 API Key（env 与 ~/.grape/config.json 均无 token）
-  1. 打开 ${getBaseUrl()}/app/#account/profile（自部署实例换成「你的地址/app/#account/profile」）
+  1. 打开 ${normalizeBaseUrl(getBaseUrl())}/app/#account/profile（自部署实例换成「你的地址/app/#account/profile」）
   2. 生成 API Key（grape_ 前缀，明文只显示一次，立即复制）
   3. export GRAPE_API_TOKEN=grape_你的Key（或写入 ~/.grape/config.json）`)
   }
@@ -230,7 +230,7 @@ const baseChecksWithCli = (opts = {}) => [nodeCheck(), cliCheck(), ...envChecks(
 function connectivityCheck(baseUrl) {
   const r = spawnSync(process.execPath, ['-e',
     `fetch(process.argv[1] + '/static/openapi.json').then(r => console.log('contract ' + r.status)).catch(() => console.log('contract unreachable'))`,
-    baseUrl], { encoding: 'utf8', timeout: 20_000 })
+    normalizeBaseUrl(baseUrl)], { encoding: 'utf8', timeout: 20_000 })
   const out = String(r.stdout).trim()
   const hit = /^contract (\d+)$/.exec(out)
   if (hit && Number(hit[1]) >= 200 && Number(hit[1]) < 300) return `ok（contract ${hit[1]}）`
@@ -2052,7 +2052,7 @@ async function doctorOpencode(probe) {
   const p = opencodePaths()
   // 与其它宿主共用 baseChecksWithCli / printChecks，避免文案与判定各写一份后漂移
   const checks = baseChecksWithCli()
-  const baseUrl = getBaseUrl()
+  const baseUrl = normalizeBaseUrl(getBaseUrl())
   const found = detectOpencode()
   checks.push(entryCheck('opencode mcp.grape 条目', found, 'node setup.mjs install --target opencode'))
   checks.push(['opencode skill 副本', existsSync(join(p.skillsDir, 'grape-remote', 'SKILL.md')) ? 'ok' : '未安装'])
@@ -2165,7 +2165,7 @@ const HOSTS = {
   1. 打开 https://www.grapedev.cn/app/#account/profile（自部署实例换成「你的地址/app/#account/profile」）
   2. 生成 API Key（grape_ 前缀），明文只显示一次，立即复制
   3. 写入环境变量（建议写进 shell 配置文件长期生效）：
-       export GRAPE_BASE_URL=https://www.grapedev.cn
+       export GRAPE_BASE_URL=https://www.grapedev.cn/
        export GRAPE_API_TOKEN=grape_你的Key
 【第 2 步 · 自检】
        npx -y @grape-dev/grape-kit doctor --probe
@@ -2400,6 +2400,7 @@ async function authInit() {
     process.exit(1)
   }
   if (!base) base = getBaseUrl(process.env)
+  else base = normalizeBaseUrl(base)
   if (!/^https?:\/\//.test(base)) {
     console.error(`平台地址不合法：${base}（需以 http:// 或 https:// 开头）`)
     process.exit(1)

@@ -42,12 +42,34 @@ function fileBaseUrl() {
 }
 
 /**
+ * 平台地址归一化本地副本（与 src/api.mjs 的 normalizeBaseUrl 逐字同语义）：
+ * trim、去多余尾斜杠、去结尾 /app；本文件是无依赖 skill 副本，无法 import src/api.mjs。
+ */
+function normalizeBaseUrlLocal(url) {
+  let s = String(url ?? '').trim()
+  if (!s) return ''
+  const m = /^([a-z][a-z0-9+.-]*:\/\/)(.*)$/i.exec(s)
+  if (m) {
+    let rest = m[2].replace(/\/+$/g, '')
+    rest = rest.replace(/\/app$/i, '').replace(/\/+$/g, '')
+    return m[1] + rest
+  }
+  s = s.replace(/\/+$/g, '')
+  s = s.replace(/\/app$/i, '')
+  return s.replace(/\/+$/g, '')
+}
+
+const DEFAULT_BASE_URL = 'https://www.grapedev.cn/'
+
+/**
  * 会话级凭据（report / request-finish）：env 优先，其次文件通道；用户级 token 一律不当会话凭据
  * （否则会话端点会 required_auth：tko_ 与 grape_ 是两套身份）。
  * @returns {{base: string, token: string, source: string, authFile: string}}
  */
 export function resolveCreds() {
-  const base = String(process.env.GRAPE_BASE_URL || fileBaseUrl() || 'https://www.grapedev.cn').replace(/\/$/, '')
+  const envBase = normalizeBaseUrlLocal(process.env.GRAPE_BASE_URL)
+  const fileBase = normalizeBaseUrlLocal(fileBaseUrl())
+  const base = envBase || fileBase || DEFAULT_BASE_URL
   const { authFile, cfg } = readAuthFile()
   const direct = String(process.env.GRAPE_SESSION_TOKEN || '').trim()
   if (direct && isSessionToken(direct)) return { base, token: direct, source: 'env:GRAPE_SESSION_TOKEN', authFile }
@@ -100,7 +122,7 @@ export function requireSession(opts, usage) {
 }
 
 export async function post(path, body, { token, base }, label) {
-  const r = await fetch(`${base}${path}`, {
+  const r = await fetch(`${normalizeBaseUrlLocal(base) || normalizeBaseUrlLocal(DEFAULT_BASE_URL)}${path}`, {
     method: 'POST',
     headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
