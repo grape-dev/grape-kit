@@ -452,5 +452,5 @@ test(`README 双语（当前 ${TOOL_NAMES.size} 工具）与 CHANGELOG 0.6.1-nex
   assert.match(body, /不自动提交/)
   assert.match(body, /kit\.voice\.submit|track\/voice/)
   const pkg = JSON.parse(read('package.json'))
-  assert.equal(pkg.version, '0.6.1-next.1', '本版 bump 为 0.6.1-next.1 next 通道候选版')
+  assert.equal(pkg.version, '0.6.1-next.2', '本版 bump 为 0.6.1-next.2 next 通道候选版')
 })
