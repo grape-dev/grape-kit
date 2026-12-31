@@ -663,6 +663,15 @@ test('Issue #101 README 双语遥测传输契约：统一 app/版本/条件契�
     assert.match(telem, /app\.channel/, `${name} 应写明遥测信封 app.channel`)
     assert.match(telem, /app\.channel[^\n]*mcp|mcp[^\n]*app\.channel|app: \{[^}]*channel: 'mcp'/, `${name} 应写明信封 app.channel='mcp'`)
   }
+  // #101 随 0.6.1-next.2 首次发布：发布节内不得残留「不发布 / 不合入」旧口径，与节首导语/双语 README 账实一致
+  const changelog = read('CHANGELOG.md')
+  const at = changelog.search(/^## 0\.6\.1-next\.2 \(2026-12-31\)$/m)
+  assert.ok(at >= 0, 'CHANGELOG 应有 0.6.1-next.2 候选节')
+  const next = changelog.slice(at + 1).search(/^## /m)
+  const body = next === -1 ? changelog.slice(at) : changelog.slice(at, at + 1 + next)
+  assert.doesNotMatch(body, /不发布|不合入/, '0.6.1-next.2 发布节内不得残留「不发布 / 不合入」旧口径')
+  assert.doesNotMatch(body, /代码准备不发布/, '0.6.1-next.2 发布节内 #101 标题不得再写「代码准备不发布」')
+  assert.match(body, /#101[^\n]*首次随本候选版发布|#101[^\n]*首次发布/, '0.6.1-next.2 发布节内 #101 条目须明示随本候选版首次发布')
 })
 
 /* ── Issue #103：Grape 会话工具组（6 工具，59→65）文档/引导面同步 ── */
